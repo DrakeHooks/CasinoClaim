@@ -1241,7 +1241,7 @@ async def americanluck_uc(
 
             # ── Step 4: claim only Daily Bonus ──
 
-            before_signatures = reward_success_signatures(sb)
+            before_signatures = reward_success_signatures(sb, allow_congratulations=True)
             before_unavailable = _appears_already_claimed(sb)
             collected = False
             if not before_unavailable:
@@ -1258,6 +1258,7 @@ async def americanluck_uc(
                 verified = wait_for_daily_confirmation(
                     sb, before_signatures,
                     lambda: not before_unavailable and _appears_already_claimed(sb),
+                    allow_congratulations=True,
                 )
                 await _send_shot(
                     sb,

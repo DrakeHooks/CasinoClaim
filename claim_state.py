@@ -111,9 +111,10 @@ def close_google_prompt(sb):
         return False
 
 
-def reward_success_signatures(sb):
+def reward_success_signatures(sb, *, allow_congratulations=False):
     """Capture compact, visible receipts; compare before and after the click."""
-    return set(_scan(sb, r"""
+    allow_short_receipt = "true" if allow_congratulations else "false"
+    return set(_scan(sb, f"const allowShortReceipt = {allow_short_receipt};\n" + r"""
         const nodes = [...document.querySelectorAll('div, section, dialog, [role="status"], [role="alert"]')].filter(visible);
         const matches = nodes.filter(e => {
             const t = text(e);
@@ -122,9 +123,11 @@ def reward_success_signatures(sb):
             const receipt = /congratulations/.test(t) &&
                 /you have received free (gc and sc|sc and gc|gc|sc)\b/.test(t);
             const explicit = /daily bonus (has been |was |is )?(successfully )?(claimed|collected)|successfully (claimed|collected) (your |the )?daily bonus/.test(t);
-            return (receipt || explicit) && (overlay(e) ||
-                e.matches('[role="status"], [role="alert"], [class*="toast" i]') ||
-                (receipt && /start playing/.test(t)));
+            // Some sites (opt-in) show a short receipt without the reward amount.
+            const shortReceipt = allowShortReceipt && /^congratulations!(?:\s|$)/.test(t);
+            return ((receipt || explicit || shortReceipt) && (overlay(e) ||
+                e.matches('[role="status"], [role="alert"], [class*="toast" i]'))) ||
+                (receipt && /start playing/.test(t));
         });
         return [...new Set(matches.filter(e => !matches.some(other =>
             other !== e && e.contains(other))).map(text))];
@@ -170,11 +173,16 @@ def daily_card_snapshot(sb):
     """, {"count": 0, "card": None})
 
 
-def wait_for_daily_confirmation(sb, before_signatures, observe_card, seconds=12):
+def wait_for_daily_confirmation(
+    sb, before_signatures, observe_card, seconds=12, *, allow_congratulations=False,
+):
     """Require a new receipt or a persistent explicit daily-card transition."""
     stable = 0
     for _ in range(int(seconds * 2)):
-        if reward_success_signatures(sb) - before_signatures:
+        signatures = reward_success_signatures(
+            sb, allow_congratulations=allow_congratulations,
+        )
+        if signatures - before_signatures:
             return True
         if observe_card():
             stable += 1
