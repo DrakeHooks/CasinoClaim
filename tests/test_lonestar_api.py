@@ -193,7 +193,7 @@ class LoneStarFlowTests(unittest.IsolatedAsyncioTestCase):
         launcher = Element()
         driver = Driver({"loginEntry": launcher})
         driver.access_page = DENIED_PAGE
-        self.assertEqual(await self.run_api(driver), (api.BLOCKED, "lonestar_access_blocked.png"))
+        self.assertEqual(await self.run_api(driver), ("[Lone Star Casino] Access Blocked by Site.", "lonestar_access_blocked.png"))
         self.assertEqual(launcher.clicks, 0)
         self.assertEqual(driver.visits, [])
 

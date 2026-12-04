@@ -63,37 +63,48 @@ volumes:
 
 
 # Supported Casinos ✅
-| Casino            | Auto Claim | Countdown Timer | Backend API | Bonus (SC)            | Trusted? (payment proof) |
-|-------------------|------------|-----------------|-----------------------------|------------------|---------|
-| JefeBet           | ✓          | ✓              | No                          | $0.20 every 6 hours              | Yes     |
-| Global Poker      | ✓          | ✓              | No                          | $0.00-$4.00 Daily                | Yes     |
-| Jumbo             | ✓          | ✓              | No                          | Up to 5 SC Daily Spin            | No      |
-| Spree             | ✓          | ✓              | No                          | $0.30 Daily                      | Yes     |
-| FortuneWheelz     | ✓          | ✗              | No                          | $0.20 Average Daily              | Yes     |
-| Cashoomo          | ✓          | ✗              | No                          | $0.25 Daily                      | Yes     |
-| TaoFortune        | ✓          | ✗              | No                          | $0.14 Average Daily              | No      |
-| Gains             | ✓          | ✗              | No                          | $0.10 Daily                      | No      |
-| Stormrush         | ✓          | ✗              | No                          | $0.43 Average Daily              | No      |
-| Scarlet Sands     | ✓          | ✗              | No                          | $0.17 Average Daily              | No      |
-| Playtana          | ✓          | ✗              | No                          | Free Plays                       | No      |
-| RealPrize         | ✓          | ✗              | No                          | $0.20-$0.40 Daily                | Yes     |
-| LoneStar          | ✗          | ✗              | No                          | $0.20-$0.40 Daily                | Yes     |
-| Funrize           | ✓          | ✗              | No                          | $0.17 Average Daily              | Yes     |
-| Sweepico          | ✓          | ✗              | No                          | $0.24 Average Daily              | No      |
-| Sweepshark        | ✓          | ✗              | No                          | $0.06 Average Daily              | No      |
-| SweepJungle       | ✓          | ✗              | No                          | $0.07 Average Daily              | No      |
-| Zumo              | ✓          | ✗              | No                          | $0.11 Average Daily              | No      |
-| Jolly Sweeps      | ✓          | ✗              | No                          | $0.20 Daily                      | No      |
-| Gleaming          | ✓          | ✗              | No                          | $0.24 Average Daily              | No      |
-| Rolling Riches    | ✓          | ✗              | No                          | $0.20 Daily                      | Yes     |
-| American Luck     | ✓          | ✗              | No                          | $0.60 Average Daily              | Yes     |
-| Fortune Wins      | ✓          | ✗              | No                          | $0.46 Average Daily              | Yes     |
-| Zula              | ✓          | ✗              | No                          | $1.00 Daily                      | Yes     |
-| Sportzino         | ✓          | ✗              | No                          | $0.76 Average Daily              | Yes     |
-| Yay Casino        | ✓          | ✗              | No                          | $0.50 Average Daily              | Yes     |
-| Chipnwin          | ✓          | ✓              | No                          | $0.29 Average Daily              | Yes     |
-| Luck Party        | ✓          | ✗              | No                          | $0.46 Average Daily              | Yes     |
-| Win Bonanza       | ✓          | ✗              | No                          | $0.50 Average Daily              | Yes     |
+| Casino | Bot claim mode | Site countdown in Discord | Recurring reward (SC = Sweeps Coins, GC = Gold Coins) |
+| --- | --- | :---: | --- |
+| American Luck | Scheduled | — | [Progressive 24-hour login streak](https://americanluck.com/promotions/promo/login-bonus); missing a day resets it |
+| Cashoomo | Scheduled | — | Daily reward; check the account for the amount |
+| Chip’n WIN | Scheduled | ✓ | [Daily GC, SC and Crystals](https://chipnwin.com/promotions); consecutive claims from Monday unlock the day-six reward |
+| Fortune Wheelz | Scheduled | ✓ | Daily bonus; check the account for the amount |
+| Fortune Wins | Scheduled | — | [Daily GC + Fortune Coins](https://fortunewins.com/promotions/promo/daily-bonus); larger day-seven reward, missed day resets |
+| Funrize | Scheduled; stops at human verification or a block | ✓ | Daily bonus; check the account for the amount |
+| Gains | Scheduled | — | [0.10–2.50 SC daily by eligible VIP tier](https://gains.com/vip) |
+| Global Poker | Scheduled | ✓ | [Daily SC for eligible verified accounts](https://media.globalpoker.com/vgwholdings89e8-vgw-prod-817c/media/261030-POL-POK-Sweeps-Rules-26-0.pdf#page=2); increases over seven consecutive claims, then resets |
+| JefeBet | Scheduled | ✓ | Six-hour bonus; check the account for the amount |
+| Jolly Sweeps | Scheduled | — | Daily bonus; check the account for the amount |
+| Jumbo88 | Scheduled | — | [Daily spin](https://jumbo88.com/faq); reward varies |
+| Lone Star Casino | Scheduled; stops at a block or human verification | — | [Daily reward every 24h](https://lonestarcasino.com/pages/ssr); [VIP boosts GC](https://blog.lonestarcasino.com/lonestar-vip-program-guide/); SC tier amounts not published |
+| Luck Party | Scheduled | — | [Progressive daily GC + SC streak](https://luckparty.com/promotions/promo/daily-bonus); amount varies |
+| NoLimitCoins | Scheduled | ✓ | [Daily login reward](https://nolimitcoins.com/); check the account for the amount |
+| Playtana | Scheduled | — | [Daily rewards](https://playtana.com/); no fixed SC amount verified |
+| RealPrize | Scheduled | — | [Daily prize every 24h](https://realprize.com/pages/ppr); check the account for the amount |
+| Rolling Riches | Scheduled | — | Daily GC + SC; [some VIP ranks increase the login reward](https://rollingricheshelp.zendesk.com/hc/en-us/articles/40879434549261-Loyalty-VIP-Program), with no public SC schedule |
+| Scarlet Sands | Scheduled | — | [Daily Blaze seven-day track](https://scarletsands.com/page/daily-blaze/); GC varies, no fixed SC amount verified |
+| SpinQuest | Scheduled | ✓ | [Daily free coins](https://spinquest.com/sweepstakes-rules); check the account for the amount |
+| Sportzino | Scheduled | — | [0.20–2 SC over a seven-day streak](https://sportzino.com/promotions/promo/daily-login-bonus); first streak starts at 1 SC |
+| Spree | Scheduled | ✓ | [Daily login bonus](https://spree.com/casino); [loyalty wheel](https://support.spree.com/hc/en-us/articles/37658329115154-Understanding-Loyalty-Tiers) is separate |
+| Stormrush | Scheduled | — | Daily bonus; check the account for the amount |
+| Sweepico | Scheduled | — | [Daily rewards](https://sweepico.com/); check the account for the amount |
+| SweepJungle | Scheduled | — | [Daily GC + SC at all listed VIP tiers](https://sweepjungle.com/); no tier-by-tier daily amounts published |
+| Sweepshark | Scheduled | — | [Daily SC when eligible](https://sweepshark.com/page/play-through-policy); 24h from last claim |
+| TaoFortune | Scheduled | — | Daily bonus; check the account for the amount |
+| Wild World | Scheduled | — | [Up to 2.5 SC daily](https://wildworldcasino.com/sweepstakes-rules/); increases with daily logins |
+| Win Bonanza | Scheduled | — | [Daily reward](https://winbonanza.com/promotions); check the account for the amount |
+| Yay Casino | Scheduled; stops on off-site navigation | — | [Daily reset; consecutive logins affect rewards](https://support.yaycasino.com/portal/en/kb/articles/yay-how-to-get-free-bonus-coins); amount not published |
+| Zula Casino | Scheduled | — | [Up to 1 SC daily](https://www.zulacasino.com/), subject to [eligibility](https://www.zulacasino.com/api/Document/ContentPage/sweeps-rules.pdf#page=4) |
+| Zumo | Scheduled | — | [Daily bonus](https://zumo.us/); check the account for the amount |
+| Chanced | Command only | ✓ | [Daily Boost every 24h](https://chanced.com/sweeps-rules/); check the account for the amount |
+| Chumba Casino | Command only | ✓ | [Daily bonus](https://www.chumbacasino.com/promotions); [streak chests](https://www.chumbacasino.com/promotions/chests) are separate |
+| Crown Coins Casino | Command only | ✓ | [Daily coin bonus](https://crowncoinscasino.com/blog/slot-lingo-demystified-lines-win-amounts-wintables-and-more/); check the account for the amount |
+| Modo | Command only | ✓ | [Daily SC varies by day](https://modo.us/promo-rules.pdf#page=2); [wheel every seventh streak day](https://blog.modo.us/blog/new-daily-bonus-rewards-are-here) |
+| Smiles Casino | Command only | — | [Daily wheel](https://smilescasino.com/frequently-asked-questions); Smile Coins or GC vary by spin |
+| SpinPals | Command only | ✓ | [Daily SC when eligible](https://assets.spinpals.com/production/assets/desktop/cms/sweepstake-rules-1749032322239.pdf#page=3); check the account for the amount |
+| Stake.us | Command exists; site prohibits automation | ✓ | [Daily Stake Cash + GC](https://stake.us/policies/terms); check the account for the amount |
+| Gleaming | Module only; no command or schedule | — | [Daily GC + SC](https://www.gleamingcasino.com/how/); [resets at 00:00 UTC](https://www.gleamingcasino.com/sr/) |
+| LuckyLand Slots | Legacy; login only, no claim | — | [U.S. operations ended](https://media.ark.org/ag/2026-11-04-VGW-Complaint.pdf#page=1) |
 
 
 # Support 🔮 

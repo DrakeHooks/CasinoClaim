@@ -174,7 +174,7 @@ async def _report_access_stop(driver, channel, *, before_navigation=False):
     if state == ACCESS_DENIED:
         await channel.send("Funrize Access Blocked by Site. No further attempts this run.")
     elif state == HUMAN_VERIFICATION:
-        await channel.send("Funrize Human Verification Required. No further attempts this run.")
+        await channel.send("[Funrize] Human Verification Required. No further attempts this run.")
     else:
         return False
     return True
@@ -317,7 +317,7 @@ async def funrize_casino(ctx, driver, channel):
     except TimeoutException:
         if await _report_access_stop(driver, channel):
             return
-        await channel.send("Funrize login timed out, will retry later.")
+        await channel.send("[Funrize] login timed out, will retry later.")
         await send_screenshot(channel, driver, "funrize_login_error.png")
 
 # ───────────────────────────────────────────────────────────

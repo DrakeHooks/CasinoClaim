@@ -30,7 +30,7 @@ CLAIMED = "LoneStar Casino Daily Bonus Claimed!"
 UNAVAILABLE = "LoneStar Casino Daily Bonus Unavailable."
 UNVERIFIED = "LoneStar Casino Daily Bonus Unverified."
 LOGIN_FAILED = "LoneStar Casino Login Failed."
-BLOCKED = "LoneStar Casino Access Blocked by Site. The bot stopped."
+BLOCKED = "[Lone Star Casino] Access Blocked by Site."
 VERIFICATION_REQUIRED = "LoneStar Casino Human Verification Required. The bot stopped."
 
 _ACCESS_STATUS = {ACCESS_DENIED: BLOCKED, HUMAN_VERIFICATION: VERIFICATION_REQUIRED}

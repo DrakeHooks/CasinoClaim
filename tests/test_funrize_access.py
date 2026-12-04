@@ -37,7 +37,7 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
         wait.assert_not_called()
         self.assertEqual(driver.visits, [api.STORE_URL])
         self.channel.send.assert_awaited_once_with(
-            "Funrize Human Verification Required. No further attempts this run."
+            "[Funrize] Human Verification Required. No further attempts this run."
         )
 
     async def test_already_blocked_same_site_is_not_reloaded(self):
@@ -69,8 +69,16 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
             await api.funrize_casino(None, driver, self.channel)
         self.assertEqual(driver.visits, [api.SITE_URL])
         self.channel.send.assert_awaited_once_with(
-            "Funrize Human Verification Required. No further attempts this run."
+            "[Funrize] Human Verification Required. No further attempts this run."
         )
+
+    async def test_login_timeout_uses_bracketed_label(self):
+        driver = Driver({})
+        with (patch.object(api, "wait_clickable", side_effect=TimeoutException()),
+              patch.object(api, "send_screenshot", new_callable=AsyncMock) as screenshot):
+            await api.funrize_casino(None, driver, self.channel)
+        self.channel.send.assert_awaited_once_with("[Funrize] login timed out, will retry later.")
+        screenshot.assert_awaited_once()
 
     async def test_login_stops_after_redirect_before_touching_fields(self):
         driver = Driver({})
