@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 import discord
 from dotenv import load_dotenv
 
+from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
+
 
 # ───────────────────────────────────────────────────────────
 # Config & Constants
@@ -28,6 +30,10 @@ CLAIMED = "LoneStar Casino Daily Bonus Claimed!"
 UNAVAILABLE = "LoneStar Casino Daily Bonus Unavailable."
 UNVERIFIED = "LoneStar Casino Daily Bonus Unverified."
 LOGIN_FAILED = "LoneStar Casino Login Failed."
+BLOCKED = "LoneStar Casino Access Blocked by Site. The bot stopped."
+VERIFICATION_REQUIRED = "LoneStar Casino Human Verification Required. The bot stopped."
+
+_ACCESS_STATUS = {ACCESS_DENIED: BLOCKED, HUMAN_VERIFICATION: VERIFICATION_REQUIRED}
 
 
 # ───────────────────────────────────────────────────────────
@@ -226,6 +232,10 @@ def _on_site(driver):
         return False
 
 
+def _site_stop_status(driver):
+    return _ACCESS_STATUS.get(observe_site_access(driver))
+
+
 def _observe(driver):
     if not _on_site(driver):
         return {}
@@ -258,19 +268,25 @@ async def _pause():
 # Login Flow
 # ───────────────────────────────────────────────────────────
 async def _login(driver, username, password):
+    if _on_site(driver) and (stop_status := _site_stop_status(driver)):
+        return stop_status
     driver.get(SITE_URL)
     opened_login = opened_email = submitted = direct_login = False
     filled_fields = None
     last_navigation = 0
 
     for attempt in range(LOGIN_POLLS):
+        if stop_status := _site_stop_status(driver):
+            return stop_status
         if not _on_site(driver):
             print("[LoneStar Casino] Navigation left the expected host.")
             return False
         state = _observe(driver)
+        if state.get("challenge"):
+            return VERIFICATION_REQUIRED
         if state.get("loggedIn"):
             return True
-        if state.get("challenge") or (submitted and state.get("loginError")):
+        if submitted and state.get("loginError"):
             return False
 
         if not submitted:
@@ -307,6 +323,8 @@ async def _login(driver, username, password):
                     last_navigation = attempt
 
             if not form and filled_fields is None and not direct_login and attempt - last_navigation >= 5:
+                if stop_status := _site_stop_status(driver):
+                    return stop_status
                 # An enabled-looking launcher sometimes does not mount the login modal.
                 if urlparse(driver.current_url).fragment == "!login":
                     driver.refresh()
@@ -334,8 +352,12 @@ async def _claim(driver):
     stable_terminal = 0
 
     for _ in range(BONUS_POLLS):
+        if stop_status := _site_stop_status(driver):
+            return stop_status
         state = _observe(driver)
-        if not _on_site(driver) or state.get("challenge") or state.get("form"):
+        if state.get("challenge"):
+            return VERIFICATION_REQUIRED
+        if not _on_site(driver) or state.get("form"):
             return UNVERIFIED
 
         if clicked_phase:
@@ -420,6 +442,8 @@ async def _send_result(channel, driver, status):
                     UNAVAILABLE: "lonestar_unavailable.png",
                     UNVERIFIED: "lonestar_unverified.png",
                     LOGIN_FAILED: "lonestar_login_failed.png",
+                    BLOCKED: "lonestar_access_blocked.png",
+                    VERIFICATION_REQUIRED: "lonestar_human_verification.png",
                 }[status]
                 attachment = discord.File(io.BytesIO(image), filename=filename)
                 try:
@@ -449,8 +473,9 @@ async def lonestar_casino(ctx, driver, channel):
     except Exception as error:
         print(f"[LoneStar Casino] Login failed: {type(error).__name__}")
         logged_in = False
-    if not logged_in:
-        await _send_result(channel, driver, LOGIN_FAILED)
+    if logged_in is not True:
+        status = logged_in or _site_stop_status(driver) or LOGIN_FAILED
+        await _send_result(channel, driver, status)
         return
 
     await claim_lonestar_bonus(ctx, driver, channel)
@@ -462,4 +487,6 @@ async def claim_lonestar_bonus(ctx, driver, channel):
     except Exception as error:
         print(f"[LoneStar Casino] Claim verification failed: {type(error).__name__}")
         status = UNVERIFIED
+    if status == UNVERIFIED:
+        status = _site_stop_status(driver) or status
     await _send_result(channel, driver, status)

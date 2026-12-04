@@ -6,6 +6,10 @@ import lonestarAPI as api
 
 
 PNG = b"\x89PNG\r\n\x1a\nfixture"
+DENIED_PAGE = {
+    "title": "Attention Required! | Cloudflare",
+    "body": "Sorry, you have been blocked. You are unable to access LoneStarCasino.com.",
+}
 
 
 class Element:
@@ -42,6 +46,7 @@ class Driver:
         self.captures = 0
         self.screenshot_error = False
         self.masked = False
+        self.access_page = {}
 
     def get(self, url):
         self.visits.append(url)
@@ -50,6 +55,8 @@ class Driver:
     def execute_script(self, script, *args):
         if script == api._STATE_SCRIPT:
             return self.state
+        if 'challengeForm:' in script:
+            return self.access_page
         if "setProperty('visibility', 'hidden'" in script:
             self.masked = True
         if "for (const [e, value, priority]" in script:
@@ -176,11 +183,56 @@ class LoneStarFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(initial.clicks, 1)
         self.assertEqual(final.clicks, 1)
 
-    async def test_challenge_is_not_attempted_and_attaches_failure_screenshot(self):
+    async def test_challenge_is_not_attempted_and_attaches_verification_screenshot(self):
         submit = Element()
         driver = Driver({"challenge": True, "form": {"submit": submit}})
-        self.assertEqual(await self.run_api(driver), (api.LOGIN_FAILED, "lonestar_login_failed.png"))
+        self.assertEqual(await self.run_api(driver), (api.VERIFICATION_REQUIRED, "lonestar_human_verification.png"))
         self.assertEqual(submit.clicks, 0)
+
+    async def test_existing_site_block_is_not_reloaded(self):
+        launcher = Element()
+        driver = Driver({"loginEntry": launcher})
+        driver.access_page = DENIED_PAGE
+        self.assertEqual(await self.run_api(driver), (api.BLOCKED, "lonestar_access_blocked.png"))
+        self.assertEqual(launcher.clicks, 0)
+        self.assertEqual(driver.visits, [])
+
+    async def test_site_block_on_initial_navigation_prevents_login(self):
+        email, password, submit = Element(), Element(), Element()
+
+        class BlockedDriver(Driver):
+            def get(self, url):
+                super().get(url)
+                self.access_page = DENIED_PAGE
+
+        driver = BlockedDriver({"form": {"email": email, "password": password, "submit": submit}})
+        self.assertEqual(await self.run_api(driver), (api.BLOCKED, "lonestar_access_blocked.png"))
+        self.assertEqual(driver.visits, [api.SITE_URL])
+        self.assertEqual(email.values, [])
+        self.assertEqual(password.values, [])
+        self.assertEqual(submit.clicks, 0)
+
+    async def test_block_after_first_collect_prevents_second_collect(self):
+        driver = Driver()
+        second = Element()
+
+        def show_block():
+            driver.state = {"loggedIn": True, "claim": second, "claimPhase": "dialog"}
+            driver.access_page = DENIED_PAGE
+
+        initial = Element(show_block)
+        driver.state = {"loggedIn": True, "claim": initial, "claimPhase": "initial"}
+        self.assertEqual(await self.run_api(driver), (api.BLOCKED, "lonestar_access_blocked.png"))
+        self.assertEqual(initial.clicks, 1)
+        self.assertEqual(second.clicks, 0)
+        self.assertEqual(driver.visits, [api.SITE_URL])
+
+    async def test_block_screenshot_failure_preserves_block_status(self):
+        driver = Driver()
+        driver.access_page = DENIED_PAGE
+        driver.screenshot_error = True
+        self.assertEqual(await self.run_api(driver), (api.BLOCKED, None))
+        self.assertEqual(driver.visits, [])
 
     async def test_unavailable_screenshot_falls_back_to_same_status(self):
         driver = Driver({"loggedIn": True})

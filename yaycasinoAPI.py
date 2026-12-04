@@ -5,8 +5,10 @@
 
 import os
 import tempfile
+from urllib.parse import urlsplit
 import discord
 from dotenv import load_dotenv
+from selenium.webdriver.common.keys import Keys
 from seleniumbase import SB
 from claim_state import (
     accept_cookie_banner, close_google_prompt, daily_card_snapshot,
@@ -22,25 +24,53 @@ YAY_CRED = os.getenv("YAYCASINO", "")
 # Constants
 # ───────────────────────────────────────────────────────────
 LOGIN_URL = "https://www.yaycasino.com/login"
-LOBBY_URL = "https://www.yaycasino.com/lobby"
+YAY_HOSTS = frozenset({"yaycasino.com", "www.yaycasino.com"})
+UNEXPECTED_NAVIGATION = "Yay Casino Stopped: Unexpected Navigation."
 
 # Auth fields
 EMAIL_ID = "emailAddress"
 PASSWORD_ID = "password"
 
 # Buttons / XPaths
-LOGIN_BTN_XPATH = "/html/body/div[1]/div[2]/div[1]/div[2]/div/div/div[1]/form/div[5]/button"
 COIN_STORE_BTN_XPATH = "/html/body/div[1]/div[2]/main/div[1]/div/nav/div[2]/button"
-COLLECT_BTN_XPATH = "/html/body/div[5]/div/div[1]/div/div/div[2]/div[1]/div[2]/div[1]/div/div[5]/button[1]"
-COMMON_POPUP_CLOSE_XPATH = "/html/body/div[1]/div[1]/div/div/div[1]/button"
+LOGIN_SUBMIT_XPATH = (
+    "//form[.//input[@id='emailAddress'] and .//input[@id='password']]"
+    "//button[@type='submit' and ("
+    "translate(normalize-space(.),'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='log in' or "
+    "translate(normalize-space(.),'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='login' or "
+    "translate(normalize-space(.),'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='sign in')]"
+)
 
 # ───────────────────────────────────────────────────────────
-# YAY Casino Helpers 
+# First-party navigation and screenshot helpers
 # ───────────────────────────────────────────────────────────
+
+class UnexpectedYayNavigation(Exception):
+    """Raised before interacting with a page outside Yay's HTTPS origins."""
+
+
+def _require_yay_origin(sb: SB):
+    try:
+        location = urlsplit(sb.get_current_url())
+        accepted = (
+            location.scheme == "https"
+            and location.hostname in YAY_HOSTS
+            and location.port in (None, 443)
+            and location.username is None
+            and location.password is None
+        )
+    except Exception:
+        accepted = False
+    if not accepted:
+        raise UnexpectedYayNavigation()
+
+
 async def _send_post_claim(sb: SB, channel: discord.abc.Messageable, path: str, caption: str):
     """Only used on successful claim to avoid screenshot spam."""
+    _require_yay_origin(sb)
     try:
         sb.save_screenshot(path)
+        _require_yay_origin(sb)
         await channel.send(caption, file=discord.File(path))
     finally:
         try:
@@ -54,12 +84,17 @@ async def _send_status_shot(sb: SB, channel: discord.abc.Messageable, caption: s
     One-off screenshot for 'unavailable' or 'error' states.
     Creates a temp file, attaches it, and cleans up.
     """
+    _require_yay_origin(sb)
     fd, tmp_path = tempfile.mkstemp(prefix=f"{prefix}_", suffix=".png", dir="/tmp")
     os.close(fd)
     try:
         sb.save_screenshot(tmp_path)
+        _require_yay_origin(sb)
         await channel.send(caption, file=discord.File(tmp_path))
+    except UnexpectedYayNavigation:
+        raise
     except Exception:
+        _require_yay_origin(sb)
         # Fallback to text-only if screenshot fails
         try:
             await channel.send(caption)
@@ -73,30 +108,37 @@ async def _send_status_shot(sb: SB, channel: discord.abc.Messageable, caption: s
             pass
 
 def _force_click_xpath(sb: SB, xpath: str, timeout: float = 12) -> bool:
-    """Robust click chain for stubborn elements."""
+    """Click an element bound to the guarded document, not a fresh lookup."""
+    _require_yay_origin(sb)
     try:
-        sb.wait_for_element_visible(xpath, timeout=timeout)
+        element = sb.wait_for_element_visible(xpath, timeout=timeout)
+        _require_yay_origin(sb)
+        element.click()
+    except UnexpectedYayNavigation:
+        raise
     except Exception:
+        _require_yay_origin(sb)
         return False
-    try:
-        sb.scroll_to(xpath)
-    except Exception:
-        pass
-    for mode in ("click", "slow", "js", "directjs"):
-        try:
-            if mode == "click":
-                sb.click_xpath(xpath, timeout=2)
-            elif mode == "slow":
-                sb.slow_click(xpath)
-            elif mode == "js":
-                sb.js_click(xpath)
-            else:
-                el = sb.find_element(xpath)
-                sb.execute_script("arguments[0].click();", el)
-            return True
-        except Exception:
-            continue
-    return False
+    _require_yay_origin(sb)
+    return True
+
+
+def _fill_login_field(sb: SB, field_id: str, value: str):
+    _require_yay_origin(sb)
+    selector = (
+        "//form[.//input[@id='emailAddress'] and .//input[@id='password']]"
+        f"//input[@id='{field_id}']"
+    )
+    field = sb.wait_for_element_visible(selector, timeout=10)
+    _require_yay_origin(sb)
+    field.clear()
+    _require_yay_origin(sb)
+    # If the document changes after the check, this WebElement goes stale;
+    # Selenium cannot resolve the same selector on a different website.
+    field.send_keys(value)
+    _require_yay_origin(sb)
+    return field
+
 
 def _try_click_any(sb: SB, xpaths, timeout_each=10) -> bool:
     for xp in xpaths:
@@ -107,8 +149,11 @@ def _try_click_any(sb: SB, xpaths, timeout_each=10) -> bool:
 def _close_popups_flexible(sb: SB):
     """Dismiss consent and unrelated Google offers, not reward receipts."""
     for _ in range(3):
+        _require_yay_origin(sb)
         accepted = accept_cookie_banner(sb, passes=1)
+        _require_yay_origin(sb)
         closed = close_google_prompt(sb)
+        _require_yay_origin(sb)
         if not accepted and not closed:
             break
 
@@ -118,12 +163,14 @@ def _close_popups_flexible(sb: SB):
 # ───────────────────────────────────────────────────────────
 
 def _daily_unavailable(sb: SB) -> bool:
+    _require_yay_origin(sb)
     card = daily_card_snapshot(sb).get("card")
     return bool(card and card["unavailable"] and not card["enabled"])
 
 
 def _find_daily_card(sb: SB):
     for _ in range(8):
+        _require_yay_origin(sb)
         observation = daily_card_snapshot(sb)
         card = observation.get("card")
         if card is not None:
@@ -155,65 +202,47 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
         with SB(uc=True, headed=True) as sb:
             # 1) Login
             sb.uc_open_with_reconnect(LOGIN_URL, 4)
+            _require_yay_origin(sb)
             sb.wait_for_ready_state_complete()
+            _require_yay_origin(sb)
             print("[YayCasino] Login page loaded.")
-            accept_cookie_banner(sb)
+            accept_cookie_banner(sb, passes=1)
+            _require_yay_origin(sb)
 
             try:
-                sb.type(f"input[id='{EMAIL_ID}']", username)
-                sb.wait(5)
-                sb.type(f"input[id='{PASSWORD_ID}']", password)
-                try:
-                    sb.wait(5)
-                    sb.uc_gui_click_captcha()
-                    sb.wait(5)
-                except Exception:
-                    pass
-            except Exception as e:
-                print(f"[YayCasino][ERROR] Login fields not found: {e}")
-                await _send_status_shot(sb, channel, "Yay Casino Login Failed.", "yaycasino_unavailable")
+                _fill_login_field(sb, EMAIL_ID, username)
+                password_field = _fill_login_field(sb, PASSWORD_ID, password)
+            except UnexpectedYayNavigation:
+                raise
+            except Exception as error:
+                print(f"[YayCasino][ERROR] Login fields not found: {type(error).__name__}")
+                _require_yay_origin(sb)
+                await channel.send("Yay Casino Login Failed.")
                 return
 
-            # Submit login (Enter on password; fallback to explicit button)
-            submitted = False
+            # Submit only the first-party email/password form. Do not use
+            # the global GUI click, which may target a different browser tab.
+            _require_yay_origin(sb)
             try:
-                sb.press_keys(f"input[id='{PASSWORD_ID}']", "\n")
-                submitted = True
+                password_field.send_keys(Keys.ENTER)
             except Exception:
-                pass
-            if not submitted:
-                submitted = _try_click_any(sb, [LOGIN_BTN_XPATH, "//button[@type='submit']"], timeout_each=10)
+                _require_yay_origin(sb)
+                if not _force_click_xpath(sb, LOGIN_SUBMIT_XPATH, timeout=10):
+                    print("[YayCasino][ERROR] Could not submit login.")
+                    _require_yay_origin(sb)
+                    await channel.send("Yay Casino Login Failed.")
+                    return
+            _require_yay_origin(sb)
 
-            if not submitted:
-                print("[YayCasino][ERROR] Could not submit login.")
-                await _send_status_shot(sb, channel, "Yay Casino Login Failed.", "yaycasino_unavailable")
-                return
-
-
-            # 2) Post login settle breaking Yay Casino claim function, so commented out for now.
-
-
-            # 2) Post-login settle and refresh into lobby
-            # sb.wait(8)
-            # sb.refresh_page()
-            # sb.wait_for_ready_state_complete()
-            # print("[YayCasino] Post-login refresh complete (lobby expected).")
-
-            # # (Optional) Force open lobby URL
-            # try:
-            #     sb.open(LOBBY_URL)
-            #     sb.wait_for_ready_state_complete()
-            # except Exception:
-            #     pass
-
-            # 3) Close popups
+            # 2) Verify login and close popups
             sb.wait(3)
             _close_popups_flexible(sb)
             if login_form_visible(sb):
-                await _send_status_shot(sb, channel, "Yay Casino Login Failed.", "yaycasino_login_failed")
+                _require_yay_origin(sb)
+                await channel.send("Yay Casino Login Failed.")
                 return
 
-            # 4) Open Rewards / Get Coins
+            # 3) Open Rewards / Get Coins
             opened_rewards = _try_click_any(
                 sb,
                 [
@@ -230,7 +259,7 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
             sb.wait(10)  # allow the rewards modal to render fully
             print("[YayCasino] Rewards modal should be open (proceeding).")
 
-            # 5) Click Collect / Claim only inside an identified Daily Bonus card
+            # 4) Click Collect / Claim only inside an identified Daily Bonus card
             _close_popups_flexible(sb)
             card = _find_daily_card(sb)
             if card is None:
@@ -245,7 +274,9 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
                 await _send_status_shot(sb, channel, "Yay Casino Daily Bonus Unverified.", "yaycasino_no_candidate")
                 return
 
+            _require_yay_origin(sb)
             before = reward_success_signatures(sb)
+            _require_yay_origin(sb)
             try:
                 # A real Selenium click respects an obstructing overlay.
                 card["button"].click()
@@ -254,8 +285,10 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
                 await _send_status_shot(sb, channel, "Yay Casino Daily Bonus Unverified.", "yaycasino_click_failed")
                 return
 
-            # 6) Require actual confirmation, not merely a successful click.
+            # 5) Require actual confirmation, not merely a successful click.
+            _require_yay_origin(sb)
             verified = wait_for_daily_confirmation(sb, before, _daily_unavailable)
+            _require_yay_origin(sb)
             if verified:
                 await _send_post_claim(sb, channel, "yaycasino_claimed.png", "Yay Casino Daily Bonus Claimed!")
                 print("[YayCasino] Daily Bonus confirmed.")
@@ -263,10 +296,10 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
                 print("[YayCasino] Daily Bonus click had no verified confirmation.")
                 await _send_status_shot(sb, channel, "Yay Casino Daily Bonus Unverified.", "yaycasino_unverified")
 
-    except Exception as e:
-        print(f"[YayCasino][ERROR] Exception during automation: {e}")
-        try:
-            with SB(uc=True, headed=True) as sb_fallback:
-                await _send_status_shot(sb_fallback, channel, "Yay Casino Daily Bonus Unverified.", "yaycasino_error")
-        except Exception:
-            await channel.send("Yay Casino Daily Bonus Unverified.")
+    except UnexpectedYayNavigation:
+        # Untrusted pages may display Google credentials or other private text.
+        print("[YayCasino] Stopped after leaving the configured Yay Casino origin.")
+        await channel.send(UNEXPECTED_NAVIGATION)
+    except Exception as error:
+        print(f"[YayCasino][ERROR] Exception during automation: {type(error).__name__}")
+        await channel.send("Yay Casino Daily Bonus Unverified.")

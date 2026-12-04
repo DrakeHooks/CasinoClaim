@@ -1,0 +1,122 @@
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import yaycasinoAPI as api
+
+
+class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.sb = MagicMock()
+        self.sb.__enter__.return_value = self.sb
+        self.url = api.LOGIN_URL
+        self.sb.get_current_url.side_effect = lambda: self.url
+        self.email = MagicMock()
+        self.password = MagicMock()
+        self.rewards = MagicMock()
+        self.sb.wait_for_element_visible.side_effect = lambda xpath, **kwargs: (
+            self.email if xpath.endswith("//input[@id='emailAddress']") else
+            self.password if xpath.endswith("//input[@id='password']") else
+            self.rewards
+        )
+        self.channel = AsyncMock()
+        self.collect = MagicMock()
+        replacements = {
+            "SB": MagicMock(return_value=self.sb),
+            "YAY_CRED": "person@example.test:sample:password",
+            "accept_cookie_banner": MagicMock(return_value=False),
+            "close_google_prompt": MagicMock(return_value=False),
+            "login_form_visible": MagicMock(return_value=False),
+            "daily_card_snapshot": MagicMock(return_value={
+                "card": {"button": self.collect, "enabled": 1, "unavailable": False},
+            }),
+            "reward_success_signatures": MagicMock(return_value=set()),
+            "wait_for_daily_confirmation": MagicMock(return_value=True),
+            "_send_post_claim": AsyncMock(),
+        }
+        self.replacements = replacements
+        patches = patch.multiple(api, **replacements)
+        patches.start()
+        self.addCleanup(patches.stop)
+
+    async def test_initial_google_redirect_stops_without_typing_or_screenshot(self):
+        self.url = "https://accounts.google.com/"
+        await api.yaycasino_uc(None, self.channel)
+        self.email.send_keys.assert_not_called()
+        self.password.send_keys.assert_not_called()
+        self.sb.save_screenshot.assert_not_called()
+        self.replacements["accept_cookie_banner"].assert_not_called()
+        self.channel.send.assert_awaited_with(api.UNEXPECTED_NAVIGATION)
+
+    async def test_redirect_during_lookup_does_not_fill_returned_element(self):
+        def redirected(*args, **kwargs):
+            self.url = "https://accounts.google.com/"
+            return self.email
+        self.sb.wait_for_element_visible.side_effect = redirected
+        await api.yaycasino_uc(None, self.channel)
+        self.email.clear.assert_not_called()
+        self.email.send_keys.assert_not_called()
+        self.password.send_keys.assert_not_called()
+        self.channel.send.assert_awaited_with(api.UNEXPECTED_NAVIGATION)
+
+    async def test_redirect_after_email_stops_before_password(self):
+        self.email.send_keys.side_effect = lambda *_: setattr(self, "url", "https://accounts.google.com/")
+        await api.yaycasino_uc(None, self.channel)
+        self.email.send_keys.assert_called_once_with("person@example.test")
+        self.password.send_keys.assert_not_called()
+        self.sb.save_screenshot.assert_not_called()
+        self.channel.send.assert_awaited_with(api.UNEXPECTED_NAVIGATION)
+
+    async def test_redirect_from_rewards_does_not_scan_or_collect(self):
+        self.rewards.click.side_effect = lambda: setattr(self, "url", "https://www.google.com/")
+        await api.yaycasino_uc(None, self.channel)
+        self.replacements["daily_card_snapshot"].assert_not_called()
+        self.collect.click.assert_not_called()
+        self.sb.save_screenshot.assert_not_called()
+        self.channel.send.assert_awaited_with(api.UNEXPECTED_NAVIGATION)
+
+    async def test_country_gate_or_auth_redirect_before_confirmation_is_reported_as_navigation(self):
+        self.collect.click.side_effect = lambda: setattr(self, "url", "https://accounts.google.com/")
+        await api.yaycasino_uc(None, self.channel)
+        self.collect.click.assert_called_once()
+        self.replacements["wait_for_daily_confirmation"].assert_not_called()
+        self.replacements["_send_post_claim"].assert_not_awaited()
+        self.channel.send.assert_awaited_with(api.UNEXPECTED_NAVIGATION)
+
+    async def test_normal_first_party_email_and_claim_flow(self):
+        self.password.send_keys.side_effect = lambda value: setattr(self, "url", "https://yaycasino.com/lobby") if value == api.Keys.ENTER else None
+        await api.yaycasino_uc(None, self.channel)
+        self.email.send_keys.assert_called_once_with("person@example.test")
+        self.assertEqual([c.args[0] for c in self.password.send_keys.call_args_list], ["sample:password", api.Keys.ENTER])
+        self.sb.uc_gui_click_captcha.assert_not_called()
+        self.collect.click.assert_called_once()
+        self.replacements["_send_post_claim"].assert_awaited_once_with(
+            self.sb, self.channel, "yaycasino_claimed.png", "Yay Casino Daily Bonus Claimed!"
+        )
+
+    async def test_first_party_login_failure_does_not_send_login_screen(self):
+        self.replacements["login_form_visible"].return_value = True
+        await api.yaycasino_uc(None, self.channel)
+        self.sb.save_screenshot.assert_not_called()
+        self.channel.send.assert_awaited_with("Yay Casino Login Failed.")
+        self.collect.click.assert_not_called()
+
+    def test_origin_validation_is_exact(self):
+        for url in (
+            "http://www.yaycasino.com/login",
+            "https://yaycasino.com.evil.test/login",
+            "https://evil.test/yaycasino.com",
+            "https://www.yaycasino.com:8443/login",
+            "https://someone@www.yaycasino.com/login",
+            "about:blank",
+        ):
+            with self.subTest(url=url), self.assertRaises(api.UnexpectedYayNavigation):
+                self.url = url
+                api._require_yay_origin(self.sb)
+        for url in ("https://yaycasino.com/login", "https://www.yaycasino.com:443/lobby"):
+            with self.subTest(url=url):
+                self.url = url
+                api._require_yay_origin(self.sb)
+
+
+if __name__ == "__main__":
+    unittest.main()
