@@ -33,12 +33,10 @@ PASSWORD_ID = "password"
 
 # Buttons / XPaths
 COIN_STORE_BTN_XPATH = "/html/body/div[1]/div[2]/main/div[1]/div/nav/div[2]/button"
+LOGIN_BTN_XPATH = "/html/body/div[1]/div[2]/div[1]/div[2]/div/div/div[1]/form/div[5]/button"
 LOGIN_SUBMIT_XPATH = (
     "//form[.//input[@id='emailAddress'] and .//input[@id='password']]"
-    "//button[@type='submit' and ("
-    "translate(normalize-space(.),'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='log in' or "
-    "translate(normalize-space(.),'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='login' or "
-    "translate(normalize-space(.),'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='sign in')]"
+    "//button[@type='submit']"
 )
 
 # ───────────────────────────────────────────────────────────
@@ -125,10 +123,7 @@ def _force_click_xpath(sb: SB, xpath: str, timeout: float = 12) -> bool:
 
 def _fill_login_field(sb: SB, field_id: str, value: str):
     _require_yay_origin(sb)
-    selector = (
-        "//form[.//input[@id='emailAddress'] and .//input[@id='password']]"
-        f"//input[@id='{field_id}']"
-    )
+    selector = f"input[id='{field_id}']"
     field = sb.wait_for_element_visible(selector, timeout=10)
     _require_yay_origin(sb)
     field.clear()
@@ -202,16 +197,18 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
         with SB(uc=True, headed=True) as sb:
             # 1) Login
             sb.uc_open_with_reconnect(LOGIN_URL, 4)
-            _require_yay_origin(sb)
             sb.wait_for_ready_state_complete()
             _require_yay_origin(sb)
             print("[YayCasino] Login page loaded.")
-            accept_cookie_banner(sb, passes=1)
+            accept_cookie_banner(sb)
             _require_yay_origin(sb)
 
             try:
+                # Restore the original field selectors and let the form settle.
                 _fill_login_field(sb, EMAIL_ID, username)
+                sb.wait(5)
                 password_field = _fill_login_field(sb, PASSWORD_ID, password)
+                sb.wait(5)
             except UnexpectedYayNavigation:
                 raise
             except Exception as error:
@@ -220,14 +217,14 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
                 await channel.send("Yay Casino Login Failed.")
                 return
 
-            # Submit only the first-party email/password form. Do not use
-            # the global GUI click, which may target a different browser tab.
+            # Restore the previous submit fallback. Keep the first-party guard
+            # and do not click or try to solve a human-verification challenge.
             _require_yay_origin(sb)
             try:
                 password_field.send_keys(Keys.ENTER)
             except Exception:
                 _require_yay_origin(sb)
-                if not _force_click_xpath(sb, LOGIN_SUBMIT_XPATH, timeout=10):
+                if not _try_click_any(sb, [LOGIN_BTN_XPATH, LOGIN_SUBMIT_XPATH], timeout_each=10):
                     print("[YayCasino][ERROR] Could not submit login.")
                     _require_yay_origin(sb)
                     await channel.send("Yay Casino Login Failed.")

@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import yaycasinoAPI as api
 
@@ -13,11 +13,12 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.email = MagicMock()
         self.password = MagicMock()
         self.rewards = MagicMock()
-        self.sb.wait_for_element_visible.side_effect = lambda xpath, **kwargs: (
-            self.email if xpath.endswith("//input[@id='emailAddress']") else
-            self.password if xpath.endswith("//input[@id='password']") else
-            self.rewards
-        )
+        self.submit = MagicMock()
+        self.sb.wait_for_element_visible.side_effect = lambda selector, **kwargs: {
+            "input[id='emailAddress']": self.email,
+            "input[id='password']": self.password,
+            api.LOGIN_BTN_XPATH: self.submit,
+        }.get(selector, self.rewards)
         self.channel = AsyncMock()
         self.collect = MagicMock()
         replacements = {
@@ -87,11 +88,31 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         await api.yaycasino_uc(None, self.channel)
         self.email.send_keys.assert_called_once_with("person@example.test")
         self.assertEqual([c.args[0] for c in self.password.send_keys.call_args_list], ["sample:password", api.Keys.ENTER])
+        self.sb.wait.assert_has_calls([call(5), call(5)], any_order=False)
         self.sb.uc_gui_click_captcha.assert_not_called()
         self.collect.click.assert_called_once()
         self.replacements["_send_post_claim"].assert_awaited_once_with(
             self.sb, self.channel, "yaycasino_claimed.png", "Yay Casino Daily Bonus Claimed!"
         )
+
+    async def test_password_submit_failure_uses_original_login_button(self):
+        def send_keys(value):
+            if value == api.Keys.ENTER:
+                raise RuntimeError("fixture: Enter was not sent")
+
+        self.password.send_keys.side_effect = send_keys
+        self.submit.click.side_effect = lambda: setattr(self, "url", "https://www.yaycasino.com/lobby")
+        await api.yaycasino_uc(None, self.channel)
+        self.submit.click.assert_called_once()
+        self.collect.click.assert_called_once()
+        self.sb.uc_gui_click_captcha.assert_not_called()
+
+    async def test_waits_until_ready_before_checking_origin(self):
+        self.url = "about:blank"
+        self.sb.wait_for_ready_state_complete.side_effect = lambda: setattr(self, "url", api.LOGIN_URL)
+        await api.yaycasino_uc(None, self.channel)
+        self.email.send_keys.assert_called_once_with("person@example.test")
+        self.collect.click.assert_called_once()
 
     async def test_first_party_login_failure_does_not_send_login_screen(self):
         self.replacements["login_form_visible"].return_value = True
