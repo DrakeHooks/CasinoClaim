@@ -3,6 +3,7 @@
 # YayCasino API (SeleniumBase UC) — modeled after Zula flow
 # Exposes: async def yaycasino_uc(ctx, channel)
 
+import io
 import os
 import tempfile
 from urllib.parse import urlsplit
@@ -105,6 +106,67 @@ async def _send_status_shot(sb: SB, channel: discord.abc.Messageable, caption: s
         except Exception:
             pass
 
+# Hide editable fields and embedded documents without covering the site's
+# error messages. Verify the mask stayed in the captured document.
+_LOGIN_SHOT_MASK = """
+const selector = 'input, textarea, [contenteditable], iframe, object, embed';
+const style = document.createElement('style');
+style.textContent = selector + ' { visibility: hidden !important; }';
+document.documentElement.appendChild(style);
+return style;
+"""
+_LOGIN_SHOT_MASK_ACTIVE = """
+return !!arguments[0]?.isConnected &&
+    [...document.querySelectorAll('input, textarea, [contenteditable], iframe, object, embed')]
+        .every(e => ['hidden', 'collapse'].includes(getComputedStyle(e).visibility));
+"""
+
+
+async def _send_login_failure(sb: SB, channel: discord.abc.Messageable):
+    caption = "Yay Casino Login Failed."
+    mask = None
+    attachment = None
+    _require_yay_origin(sb)
+    try:
+        mask = sb.execute_script(_LOGIN_SHOT_MASK)
+        if sb.execute_script(_LOGIN_SHOT_MASK_ACTIVE, mask) is not True:
+            raise RuntimeError("Could not hide login fields")
+        _require_yay_origin(sb)
+        image = sb.driver.get_screenshot_as_png()
+        _require_yay_origin(sb)
+        if sb.execute_script(_LOGIN_SHOT_MASK_ACTIVE, mask) is not True:
+            raise RuntimeError("Login screenshot mask was lost")
+        if not image or not image.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise RuntimeError("Could not capture a PNG")
+        attachment = discord.File(io.BytesIO(image), filename="yaycasino_login_failed.png")
+    except UnexpectedYayNavigation:
+        raise
+    except Exception as error:
+        _require_yay_origin(sb)
+        print(f"[YayCasino] Login screenshot unavailable: {type(error).__name__}")
+    finally:
+        if mask is not None:
+            try:
+                _require_yay_origin(sb)
+                sb.execute_script("arguments[0].remove();", mask)
+            except Exception:
+                pass
+
+    try:
+        _require_yay_origin(sb)
+        if attachment is None:
+            await channel.send(caption)
+        else:
+            try:
+                await channel.send(caption, file=attachment)
+            except Exception:
+                _require_yay_origin(sb)
+                await channel.send(caption)
+    finally:
+        if attachment is not None:
+            attachment.close()
+
+
 def _force_click_xpath(sb: SB, xpath: str, timeout: float = 12) -> bool:
     """Click an element bound to the guarded document, not a fresh lookup."""
     _require_yay_origin(sb)
@@ -195,48 +257,41 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
 
     try:
         with SB(uc=True, headed=True) as sb:
-            # 1) Login
-            sb.uc_open_with_reconnect(LOGIN_URL, 4)
-            sb.wait_for_ready_state_complete()
-            _require_yay_origin(sb)
-            print("[YayCasino] Login page loaded.")
-            accept_cookie_banner(sb)
-            _require_yay_origin(sb)
-
+            # 1) Open the login page and submit the first-party form
             try:
-                # Restore the original field selectors and let the form settle.
+                sb.uc_open_with_reconnect(LOGIN_URL, 4)
+                sb.wait_for_ready_state_complete()
+                _require_yay_origin(sb)
+                print("[YayCasino] Login page loaded.")
+                accept_cookie_banner(sb)
+                _require_yay_origin(sb)
                 _fill_login_field(sb, EMAIL_ID, username)
                 sb.wait(5)
                 password_field = _fill_login_field(sb, PASSWORD_ID, password)
                 sb.wait(5)
+
+                _require_yay_origin(sb)
+                try:
+                    password_field.send_keys(Keys.ENTER)
+                except Exception:
+                    _require_yay_origin(sb)
+                    if not _try_click_any(sb, [LOGIN_BTN_XPATH, LOGIN_SUBMIT_XPATH], timeout_each=10):
+                        raise RuntimeError("Could not submit Yay login")
+                _require_yay_origin(sb)
+
+                # 2) Verify login and close popups
+                sb.wait(3)
+                _close_popups_flexible(sb)
+                still_on_login = login_form_visible(sb)
             except UnexpectedYayNavigation:
                 raise
             except Exception as error:
-                print(f"[YayCasino][ERROR] Login fields not found: {type(error).__name__}")
-                _require_yay_origin(sb)
-                await channel.send("Yay Casino Login Failed.")
+                print(f"[YayCasino] Login failed: {type(error).__name__}")
+                await _send_login_failure(sb, channel)
                 return
 
-            # Restore the previous submit fallback. Keep the first-party guard
-            # and do not click or try to solve a human-verification challenge.
-            _require_yay_origin(sb)
-            try:
-                password_field.send_keys(Keys.ENTER)
-            except Exception:
-                _require_yay_origin(sb)
-                if not _try_click_any(sb, [LOGIN_BTN_XPATH, LOGIN_SUBMIT_XPATH], timeout_each=10):
-                    print("[YayCasino][ERROR] Could not submit login.")
-                    _require_yay_origin(sb)
-                    await channel.send("Yay Casino Login Failed.")
-                    return
-            _require_yay_origin(sb)
-
-            # 2) Verify login and close popups
-            sb.wait(3)
-            _close_popups_flexible(sb)
-            if login_form_visible(sb):
-                _require_yay_origin(sb)
-                await channel.send("Yay Casino Login Failed.")
+            if still_on_login:
+                await _send_login_failure(sb, channel)
                 return
 
             # 3) Open Rewards / Get Coins

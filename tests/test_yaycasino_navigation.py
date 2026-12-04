@@ -4,6 +4,9 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 import yaycasinoAPI as api
 
 
+PNG = b"\x89PNG\r\n\x1a\nfixture"
+
+
 class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.sb = MagicMock()
@@ -20,6 +23,11 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
             api.LOGIN_BTN_XPATH: self.submit,
         }.get(selector, self.rewards)
         self.channel = AsyncMock()
+        self.mask = object()
+        self.sb.execute_script.side_effect = lambda script, *_: (
+            self.mask if script == api._LOGIN_SHOT_MASK else True
+        )
+        self.sb.driver.get_screenshot_as_png.return_value = PNG
         self.collect = MagicMock()
         replacements = {
             "SB": MagicMock(return_value=self.sb),
@@ -45,6 +53,7 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.email.send_keys.assert_not_called()
         self.password.send_keys.assert_not_called()
         self.sb.save_screenshot.assert_not_called()
+        self.sb.driver.get_screenshot_as_png.assert_not_called()
         self.replacements["accept_cookie_banner"].assert_not_called()
         self.channel.send.assert_awaited_with(api.UNEXPECTED_NAVIGATION)
 
@@ -114,12 +123,71 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.email.send_keys.assert_called_once_with("person@example.test")
         self.collect.click.assert_called_once()
 
-    async def test_first_party_login_failure_does_not_send_login_screen(self):
+    def assert_login_attachment(self):
+        message = self.channel.send.await_args
+        self.assertEqual(message.args, ("Yay Casino Login Failed.",))
+        self.assertEqual(message.kwargs["file"].filename, "yaycasino_login_failed.png")
+
+    async def test_login_form_still_visible_sends_masked_screenshot(self):
         self.replacements["login_form_visible"].return_value = True
+
+        def capture():
+            self.sb.execute_script.assert_has_calls([
+                call(api._LOGIN_SHOT_MASK),
+                call(api._LOGIN_SHOT_MASK_ACTIVE, self.mask),
+            ])
+            return PNG
+
+        self.sb.driver.get_screenshot_as_png.side_effect = capture
         await api.yaycasino_uc(None, self.channel)
-        self.sb.save_screenshot.assert_not_called()
-        self.channel.send.assert_awaited_with("Yay Casino Login Failed.")
+        self.sb.driver.get_screenshot_as_png.assert_called_once()
+        self.sb.execute_script.assert_called_with("arguments[0].remove();", self.mask)
+        self.assert_login_attachment()
         self.collect.click.assert_not_called()
+
+    async def test_missing_login_field_sends_screenshot(self):
+        self.sb.wait_for_element_visible.side_effect = RuntimeError("fixture: missing field")
+        await api.yaycasino_uc(None, self.channel)
+        self.assert_login_attachment()
+        self.collect.click.assert_not_called()
+
+    async def test_submit_fallback_failure_sends_screenshot(self):
+        def send_keys(value):
+            if value == api.Keys.ENTER:
+                raise RuntimeError("fixture: Enter was not sent")
+
+        self.password.send_keys.side_effect = send_keys
+        self.submit.click.side_effect = RuntimeError("fixture: Click blocked")
+        self.rewards.click.side_effect = RuntimeError("fixture: Click blocked")
+        await api.yaycasino_uc(None, self.channel)
+        self.assert_login_attachment()
+        self.collect.click.assert_not_called()
+
+    async def test_mask_failure_sends_text_without_capturing(self):
+        self.replacements["login_form_visible"].return_value = True
+        self.sb.execute_script.side_effect = [self.mask, False, None]
+        await api.yaycasino_uc(None, self.channel)
+        self.sb.driver.get_screenshot_as_png.assert_not_called()
+        self.channel.send.assert_awaited_with("Yay Casino Login Failed.")
+
+    async def test_screenshot_failure_sends_text_and_removes_mask(self):
+        self.replacements["login_form_visible"].return_value = True
+        self.sb.driver.get_screenshot_as_png.side_effect = RuntimeError("fixture: capture failed")
+        await api.yaycasino_uc(None, self.channel)
+        self.sb.execute_script.assert_called_with("arguments[0].remove();", self.mask)
+        self.channel.send.assert_awaited_with("Yay Casino Login Failed.")
+
+    async def test_redirect_during_screenshot_discards_attachment(self):
+        self.replacements["login_form_visible"].return_value = True
+
+        def capture():
+            self.url = "https://accounts.google.com/"
+            return PNG
+
+        self.sb.driver.get_screenshot_as_png.side_effect = capture
+        await api.yaycasino_uc(None, self.channel)
+        self.channel.send.assert_awaited_with(api.UNEXPECTED_NAVIGATION)
+        self.assertTrue(all(not message.kwargs for message in self.channel.send.await_args_list))
 
     def test_origin_validation_is_exact(self):
         for url in (
