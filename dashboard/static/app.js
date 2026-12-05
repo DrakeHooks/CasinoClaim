@@ -2,10 +2,10 @@
 
 const $ = id => document.getElementById(id);
 const currency = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-let state, mutating = false, dragged = null, noticeTimeout, siteDrag = null, ignoreSiteClickUntil = 0;
+let state, mutating = false, noticeTimeout, siteDrag = null, ignoreSiteClickUntil = 0;
+const splitViews = new Map();
 const chartLabels = { balance: 'Account balance by site', redeemable: 'Redeemable balance by site', trend: 'Recorded balance history', countdowns: 'Unlocks in the next 24h' };
 const defaultLayout = [{ id: 'account-split', type: 'balance', zone: 'top', pinned: false }, { id: 'balance-trend', type: 'trend', zone: 'main', pinned: false }, { id: 'unlock-window', type: 'countdowns', zone: 'bottom', pinned: false }];
-const shades = ['#254c3d', '#759381', '#a6b6a7', '#45524a', '#c5ccb9', '#597761', '#9c9b84', '#697971', '#d7d8c7'];
 const units = n => n == null ? '—' : currency.format(n) + ' SC';
 const labelize = s => s.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 const finite = n => typeof n === 'number' && Number.isFinite(n);
@@ -379,7 +379,6 @@ function openAll(manualOnly = false) {
 
 const currentLayout = () => Array.isArray(state.layout) ? state.layout : defaultLayout;
 const writeLayout = layout => save('/api/layout', { layout });
-const zoneOf = item => item.zone || 'main';
 
 function changeChart(id, change) {
   const layout = clone(currentLayout());
@@ -389,31 +388,12 @@ function changeChart(id, change) {
   if (change === 'remove') layout.splice(index, 1);
   else if (change === 'pin') chart.pinned = !chart.pinned;
   else if (change === 'overrides') chart.include_overrides = !chart.include_overrides;
-  else if (['up', 'down'].includes(change)) {
-    const inZone = layout.filter(c => zoneOf(c) === zoneOf(chart) && !!c.pinned === !!chart.pinned);
-    const neighbor = inZone[inZone.findIndex(c => c.id === id) + (change === 'up' ? -1 : 1)];
-    if (!neighbor) return;
-    const target = layout.indexOf(neighbor);
-    [layout[index], layout[target]] = [layout[target], layout[index]];
-  } else chart.zone = change;
-  return writeLayout(layout);
-}
-function dropChart(target) {
-  if (!dragged || dragged === target.id) return;
-  const layout = clone(currentLayout());
-  const from = layout.findIndex(c => c.id === dragged);
-  if (from < 0) return;
-  const [chart] = layout.splice(from, 1);
-  const targetIndex = layout.findIndex(c => c.id === target.id);
-  if (targetIndex < 0) return;
-  chart.zone = zoneOf(target);
-  layout.splice(targetIndex, 0, chart);
-  dragged = null;
+  else return;
   return writeLayout(layout);
 }
 function addChart() {
   const choices = el('select', { name: 'type', required: true }, Object.entries(chartLabels).map(([k, v]) => option(k, v)));
-  dialogForm('Add chart', 'Choose a chart to add to this dashboard. Move it to another section or pin it to the front of its section.',
+  dialogForm('Add chart', 'Add it to the dashboard, then use Edit layout to place and size it.',
     [selectField('Chart type', choices)], 'Add chart', data => {
       const id = 'chart-' + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36));
       return save('/api/layout', { layout: [...currentLayout(), { id, type: data.get('type'), zone: 'main', pinned: false }] }, 'Chart added.', { dialog: true });
@@ -424,80 +404,22 @@ function svg(tag, attrs = {}) {
   for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
   return element;
 }
-function svgText(parent, text, options) {
-  const node = svg('text', options);
-  node.textContent = text;
-  parent.append(node);
-}
 function splitChart(kind, includeOverrides) {
   const data = (state.sites || []).map(site => ({
     name: site.name, ...(includeOverrides ? effective(site, kind) : {
       value: kind === 'balance' ? site.recorded_balance : site.recorded_redeemable, overridden: false,
     }),
-  })).filter(s => finite(s.value)).sort((a, b) => b.value - a.value);
-  const total = sumKnown(data.map(row => row.value));
-  if (total == null) return el('p', { class: 'empty' }, 'No ' + (kind === 'balance' ? 'account' : 'redeemable') + ' balances recorded yet.');
-  const pie = svg('svg', { viewBox: '0 0 180 180', class: 'pie', role: 'img', 'aria-label': kind === 'balance' ? 'Account balance distribution' : 'Redeemable balance distribution' });
-  const r = 71; const length = 2 * Math.PI * r;
-  pie.append(svg('circle', { cx: 90, cy: 90, r, fill: 'none', stroke: '#dededa', 'stroke-width': 22 }));
-  let offset = 0;
-  if (total > 0) {
-    for (const [index, row] of data.entries()) {
-      if (!row.value) continue;
-      const segment = row.value / total * length;
-      const gap = row.value < total ? Math.min(3, segment * .35) : 0;
-      pie.append(svg('circle', {
-        cx: 90, cy: 90, r, fill: 'none', stroke: shades[index % shades.length], 'stroke-width': 22,
-        'stroke-dasharray': Math.max(0, segment - gap) + ' ' + (length + gap),
-        'stroke-dashoffset': -offset, transform: 'rotate(-90 90 90)',
-      }));
-      offset += segment;
-    }
-  }
-  svgText(pie, new Intl.NumberFormat(undefined, { notation: total >= 10000 ? 'compact' : 'standard', maximumFractionDigits: 2 }).format(total),
-    { x: 90, y: 90, 'text-anchor': 'middle', fill: '#191919', 'font-size': 25, 'font-weight': 700 });
-  svgText(pie, 'TOTAL SC', { x: 90, y: 107, 'text-anchor': 'middle', fill: '#626262', 'font-size': 9, 'letter-spacing': 2 });
-  const legend = el('ul', { class: 'legend' }, data.map((row, i) => {
-    const dot = svg('svg', { class: 'legend-dot', viewBox: '0 0 8 8', 'aria-hidden': 'true' });
-    dot.append(svg('rect', { width: 8, height: 8, fill: shades[i % shades.length] }));
-    return el('li', {}, dot, el('span', { class: 'label', title: row.overridden ? 'Manual override' : 'Recorded balance' }, row.name), el('strong', {}, units(row.value)));
   }));
-  return el('div', { class: 'chart-area' }, pie, legend);
+  return CCVisuals.donut(data,{kind});
 }
-function trendChart() {
-  const history = [...(state.history || [])].sort((a, b) => String(a.date).localeCompare(String(b.date))).slice(-30);
-  const known = history.flatMap(row => [row.total_balance, row.total_redeemable]).filter(finite);
-  if (!known.length) return el('p', { class: 'empty' }, 'Record balances to start a daily history. Overrides don’t change past snapshots.');
-  const chart = svg('svg', { viewBox: '0 0 380 184', class: 'trend', role: 'img', 'aria-label': 'Daily recorded account and redeemable balances' });
-  const end = 371, left = 63, bottom = 153, top = 16;
-  const max = Math.max(1, ...known);
-  const xp = index => left + (end - left) * (history.length === 1 ? .5 : index / (history.length - 1));
-  const yp = value => bottom - (bottom - top) * value / max;
-  for (const fraction of [0, .5, 1]) {
-    const y = yp(max * fraction);
-    chart.append(svg('line', { x1: left, x2: end, y1: y, y2: y, stroke: '#d6d6cf' }));
-    svgText(chart, new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(max * fraction),
-      { x: left - 8, y: y + 4, fill: '#626262', 'font-size': 11, 'text-anchor': 'end' });
-  }
-  for (const [key, color, dash] of [['total_balance', '#1a1a1a', 'none'], ['total_redeemable', '#777', '4 3']]) {
-    let group = [];
-    function flush() {
-      if (!group.length) return;
-      chart.append(svg('polyline', { points: group.join(' '), fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-dasharray': dash }));
-      for (const point of group) {
-        const [x,y] = point.split(',');
-        chart.append(svg('circle', { cx: x, cy: y, r: 2.5, fill: color }));
-      }
-      group = [];
-    }
-    history.forEach((entry, i) => finite(entry[key]) ? group.push(xp(i) + ',' + yp(entry[key])) : flush());
-    flush();
-  }
-  svgText(chart, String(history[0].date), { x: left, y: 177, fill: '#626262', 'font-size': 10 });
-  if (history.length > 1)
-    svgText(chart, String(history.at(-1).date), { x: end, y: 177, fill: '#626262', 'font-size': 10, 'text-anchor': 'end' });
-  return el('div', {}, chart, el('div', { class: 'chart-key' }, el('span', {}, 'Recorded account balance'), el('span', { class: 'redeem-key' }, 'Recorded redeemable balance')));
+function trendChart() { return CCVisuals.trend(state.history || []); }
+function unlockChart() {
+  const timers = (state.sites || []).filter(site=>finite(site.available_at)).map(site=>({
+    site,time:site.available_at<1e12?site.available_at*1000:site.available_at,
+  }));
+  return el('div',{'data-unlock-chart':''},CCVisuals.unlock(timers,Date.now()));
 }
+
 function pinIcon() {
   const icon = svg('svg', {viewBox:'0 0 20 20', 'aria-hidden':'true', width:13, height:13});
   icon.append(svg('path', {d:'M7 3.5h6l-1 4 2.5 3v1H5.5v-1l2.5-3-1-4Z', stroke:'currentColor',
@@ -505,75 +427,49 @@ function pinIcon() {
     svg('path', {d:'M10 11.5v5', stroke:'currentColor', 'stroke-linecap':'round', fill:'none'}));
   return icon;
 }
-function unlockChart() {
-  const wrap = el('div', {class:'unlock-body', 'data-unlock-chart':''});
-  const now = Date.now();
-  const hour = 3600000;
-  const timers = (state.sites || []).filter(s => finite(s.available_at)).map(site => ({
-    site, time:site.available_at < 1e12 ? site.available_at * 1000 : site.available_at,
-  })).filter(r => r.time > now && r.time <= now + 24*hour).sort((a,b) => a.time - b.time);
-  if (!timers.length) {
-    wrap.append(el('p', {class:'empty'}, 'No recorded unlocks in the next 24 hours.'));
-    return wrap;
+function chartCard(item, i, first) {
+  const primaryBalance = item.type==='balance' && first.balance===item.id;
+  const primaryTimer = item.type==='countdowns' && first.countdowns===item.id;
+  const rank=primaryBalance?2:primaryTimer?5:10+i;
+  let body;
+  if (item.type==='balance') {
+    const views=el('div',{class:'chart-views',role:'group','aria-label':'Balance measure'});
+    const plot=el('div',{class:'distribution-plot'});
+    const choices=[['balance','Account SC'],['redeemable','Redeemable SC']];
+    function selectView(kind) {
+      splitViews.set(item.id,kind);
+      for (const control of views.querySelectorAll('button'))
+        control.setAttribute('aria-pressed',String(control.dataset.balanceView===kind));
+      plot.replaceChildren(splitChart(kind,item.include_overrides===true));
+    }
+    for (const [value,label] of choices) views.append(button(label,()=>selectView(value),
+      {'data-balance-view':value,'aria-pressed':'false'}));
+    selectView(splitViews.get(item.id)||'balance');
+    body=el('div',{class:'distribution'},views,plot);
+  } else {
+    body=item.type==='countdowns'?unlockChart():item.type==='trend'?trendChart():splitChart('redeemable',item.include_overrides===true);
   }
-  const counts = Array(6).fill(0);
-  for (const record of timers) counts[Math.min(5, Math.floor((record.time-now)/(4*hour)))]++;
-  const chart = svg('svg', {viewBox:'0 0 240 111', class:'unlock-bars', role:'img',
-    'aria-label':counts.map((count,i)=>`${i*4} to ${(i+1)*4} hours: ${count} unlocks`).join(', ')});
-  const high = Math.max(1,...counts);
-  chart.append(svg('line', {x1:8,y1:81,x2:232,y2:81,stroke:'#c7cfc6'}));
-  counts.forEach((count,i) => {
-    const x = 13+i*37, height = count ? 61*count/high : 1;
-    chart.append(svg('rect', {x,y:80-height,width:25,height,fill:count?'#638973':'#dce2da',rx:1}));
-    if (count) svgText(chart, count, {x:x+12.5,y:76-height,'text-anchor':'middle', class:'unlock-label'});
-    svgText(chart, (i*4) + 'h', {x:x+12.5,y:98,'text-anchor':'middle', class:'unlock-label'});
-  });
-  const exact = el('ul', {class:'unlock-next','aria-label':'Soonest recorded unlocks'},
-    timers.slice(0,4).map(({site,time}) => el('li',{},
-      safeURL(site.url) ? ext(site.name,site.url,'row-title') : el('span',{class:'row-title'},site.name),
-      el('span',{class:'timer','data-deadline':time},formatCountdown(time)))));
-  wrap.append(chart, el('p',{class:'small unlock-summary'},
-    timers.length + (timers.length===1?' recorded unlock':' recorded unlocks') + ' · 4-hour groups'), exact);
-  return wrap;
-}
-
-function chartCard(item, i, siblingCount) {
-  const movement = el('select', { 'aria-label': 'Move ' + chartLabels[item.type] + ' to another section' },
-    option('top', 'Balances'), option('main', 'API'), option('bottom', 'Timing'));
-  movement.value = zoneOf(item);
-  movement.addEventListener('change', () => changeChart(item.id, movement.value));
-  const grip = el('span', { class: 'small handle', draggable: true, title: 'Drag chart; keyboard users can use the buttons below',
-    ondragstart: event => { dragged = item.id; event.dataTransfer.setData('text/plain', item.id); event.dataTransfer.effectAllowed = 'move'; },
-    ondragend: () => { dragged = null; },
-  }, 'Drag to move');
-  return el('article', { class: 'chart-card',
-    ondragover: event => { if (dragged && dragged !== item.id) { event.preventDefault(); event.currentTarget.classList.add('dragover'); } },
-    ondragleave: event => event.currentTarget.classList.remove('dragover'),
-    ondrop: event => { event.preventDefault(); event.currentTarget.classList.remove('dragover'); dropChart(item); },
-  }, el('header', {},
-    el('div', {}, el('div', { class: 'eyebrow' }, item.type === 'countdowns' ? 'RECORDED TIMERS' : 'SC BALANCES'), title(chartLabels[item.type])),
-    grip),
-    item.type === 'countdowns' ? unlockChart() : item.type === 'trend' ? trendChart() : splitChart(item.type, item.include_overrides === true),
-    ['balance','redeemable'].includes(item.type) ? el('label', { class: 'chart-source' }, el('input', { type: 'checkbox',
-      checked: item.include_overrides === true, onchange: () => changeChart(item.id, 'overrides') }), 'Include manual overrides') : null,
-    el('div', { class: 'chart-controls' }, movement,
-      el('div', { class: 'card-actions' },
-        button('↑', () => changeChart(item.id, 'up'), { 'aria-label': 'Move chart up', disabled: i === 0 }),
-        button('↓', () => changeChart(item.id, 'down'), { 'aria-label': 'Move chart down', disabled: i === siblingCount - 1 }),
-        button(pinIcon(), () => changeChart(item.id, 'pin'), { class:'pin-button', 'aria-label':item.pinned ? 'Unpin chart' : 'Pin chart', title:item.pinned ? 'Unpin' : 'Pin', 'aria-pressed':item.pinned ? 'true' : 'false' }),
-        button('Remove', () => changeChart(item.id, 'remove'), { 'aria-label': 'Remove chart ' + chartLabels[item.type] }))));
+  const pin=button(pinIcon(),()=>changeChart(item.id,'pin'),{class:'pin-button chart-button',
+    'aria-label':item.pinned?'Unpin chart':'Pin chart',title:item.pinned?'Unpin chart to move or resize it':'Pin chart in this position',
+    'aria-pressed':String(!!item.pinned)});
+  const remove=button('×',()=>changeChart(item.id,'remove'),{class:'chart-button',
+    'aria-label':'Remove '+chartLabels[item.type],title:'Remove chart'});
+  return el('section',{class:'widget widget-chart', 'data-chart':'1','data-widget':'chart:'+item.id,
+    'data-label':chartLabels[item.type], 'data-rank':rank, 'data-width':5,
+    'data-height':primaryBalance?3:4,'data-locked':String(!!item.pinned)},
+    el('div',{class:'widget-heading'},title(item.type==='balance'?'Balance distribution':chartLabels[item.type],'h2'),el('div',{class:'chart-actions'},pin,remove)),
+    el('div',{class:'widget-scroll'},body,
+      ['balance','redeemable'].includes(item.type)?el('label',{class:'chart-source'},
+        el('input',{type:'checkbox', checked:item.include_overrides===true,
+          onchange:()=>changeChart(item.id,'overrides')}),'Include manual overrides'):null));
 }
 function renderCharts() {
-  const layout = currentLayout().filter(c => chartLabels[c.type]);
-  for (const zone of ['top', 'main', 'bottom']) {
-    const relevant = layout.filter(c => zoneOf(c) === zone).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
-    const cards = relevant.map(c => {
-      const group = relevant.filter(i => !!i.pinned === !!c.pinned);
-      return chartCard(c, group.indexOf(c), group.length);
-    });
-    if (!cards.length && zone === 'main' && !layout.length) cards.push(el('p', { class: 'empty' }, 'No charts yet. Add a balance split or history chart.'));
-    setNode('chart-' + zone, cards);
-  }
+  const list=currentLayout().filter(item=>chartLabels[item.type]);
+  const first=Object.fromEntries(['balance','countdowns'].map(kind=>
+    [kind,list.find(item=>item.type===kind)?.id]));
+  const board=$('workbench');
+  for (const tile of board.querySelectorAll(':scope > [data-chart]')) tile.remove();
+  board.append(...list.map((item,index)=>chartCard(item,index,first)));
 }
 
 const configGroups = {
@@ -668,6 +564,7 @@ function render(full = false) {
   }
   $('add-site').disabled = false;
   $('add-chart').disabled = false;
+  workbench.sync(state.workspace);
   tick();
 }
 $('add-site').disabled = true;
@@ -691,35 +588,9 @@ $('lobby-options').addEventListener('keydown', event => {
 });
 $('site-filter').addEventListener('input', () => { if (state) { renderSites(); tick(); } });
 
-const board = $('console');
-const sectionLinks = [...document.querySelectorAll('.section-nav a')];
-const panes = [...board.querySelectorAll('.pane')];
-const choosePanel = id => {
-  for (const link of sectionLinks) {
-    if (link.hash === '#' + id) link.setAttribute('aria-current', 'location');
-    else link.removeAttribute('aria-current');
-  }
-};
-choosePanel('balances');
-for (const link of sectionLinks) {
-  link.addEventListener('click', event => {
-    const pane = $(link.hash.slice(1));
-    if (!pane) return;
-    event.preventDefault();
-    pane.focus({ preventScroll: true });
-    choosePanel(pane.id);
-    if (board.scrollWidth > board.clientWidth + 5) {
-      const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
-      board.scrollTo({left: pane.offsetLeft, behavior});
-    }
-  });
-}
-board.addEventListener('scroll', event => {
-  if (event.target !== board || board.scrollWidth <= board.clientWidth + 5) return;
-  const closest = panes.reduce((best, pane) =>
-    Math.abs(pane.offsetLeft - board.scrollLeft) < Math.abs(best.offsetLeft - board.scrollLeft) ? pane : best);
-  choosePanel(closest.id);
-}, { passive: true });
+const workbench = new CCWorkbench('home',{
+  onSaved:data=>{ if(state) state.workspace=data.workspace; },
+});
 $('config-form').addEventListener('submit', submitConfig);
 $('config-details').addEventListener('toggle', () => {
   if (!state || !$('config-details').open) return;
@@ -730,12 +601,12 @@ $('dialog').addEventListener('close', () => { $('dialog-content').replaceChildre
 
 let refreshing = false;
 async function refresh() {
-  if (refreshing || mutating || siteDrag || activeDialog() || document.hidden) return;
+  if (refreshing || mutating || siteDrag || workbench.editing || activeDialog() || document.hidden) return;
   refreshing = true;
   try {
     const before = state;
     const next = await request('/api/state');
-    if (mutating || siteDrag || state !== before || activeDialog()) return;
+    if (mutating || siteDrag || workbench.editing || state !== before || activeDialog()) return;
     state = next;
     render(!before);
   } catch (error) {
@@ -749,8 +620,13 @@ refresh();
 setInterval(refresh, 12000);
 setInterval(tick, 1000);
 setInterval(() => {
-  if (!state || dragged || siteDrag || activeDialog() || document.hidden) return;
-  for (const box of document.querySelectorAll('[data-unlock-chart]')) box.replaceWith(unlockChart());
+  if (!state || siteDrag || workbench.editing || activeDialog() || document.hidden) return;
+  for (const box of document.querySelectorAll('[data-unlock-chart]')) {
+    const selected=[...box.querySelectorAll('.viz-bin-button')].findIndex(button=>button.getAttribute('aria-pressed')==='true');
+    const chart=unlockChart();
+    box.replaceWith(chart);
+    if (selected>=0) chart.querySelectorAll('.viz-bin-button')[selected]?.click();
+  }
   tick();
 }, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { greeting(); tick(); refresh(); } });

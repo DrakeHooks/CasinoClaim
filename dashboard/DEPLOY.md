@@ -116,3 +116,9 @@ The **Redemptions** page is a manual USD ledger. Cleared redemptions and refunds
 minus purchases and fees give the recorded net cash flow. Pending entries and
 casino account balances are excluded. The dashboard never submits a purchase or
 redemption. Keep the ledger in the same private backup as dashboard-state.json.
+
+Use **Edit layout** on Dashboard or Redemptions to arrange its panels. Drag a
+panel by its handle or move it with the up/down controls; resize from the lower
+corner or with the keyboard size controls. **Save layout** keeps each page's
+arrangement independently. Pinned charts stay put until unpinned. **Reset**
+previews the defaults without changing site data or ledger entries.

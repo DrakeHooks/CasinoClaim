@@ -36,9 +36,12 @@ STATIC = {
     "/redemptions.html": ("redemptions.html", "text/html; charset=utf-8"),
     "/redemptions.js": ("redemptions.js", "text/javascript; charset=utf-8"),
     "/redemptions.css": ("redemptions.css", "text/css; charset=utf-8"),
+    "/workspace.js": ("workspace.js", "text/javascript; charset=utf-8"),
+    "/visuals.js": ("visuals.js", "text/javascript; charset=utf-8"),
+    "/workbench.css": ("workbench.css", "text/css; charset=utf-8"),
     "/fonts/ibm-plex-mono-latin.woff2": ("fonts/ibm-plex-mono-latin.woff2", "font/woff2"),
 }
-MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions"))
+MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions", "/api/workspace"))
 SITE_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 CHART_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
 ENV_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
@@ -46,6 +49,11 @@ MAX_BODY = 65536
 MAX_SITES = 160
 MAX_HISTORY = 366
 MAX_CHARTS = 24
+MAX_WORKSPACE_WIDGETS = 32
+WORKSPACE_WIDGETS = {
+    "home": frozenset(("summary", "scheduler", "sites", "balances", "config")),
+    "redemptions": frozenset(("metrics", "trend", "entries", "filters")),
+}
 MAX_LEDGER = 3000
 LEDGER_ID = re.compile(r"[0-9a-f]{32}\Z")
 LEDGER_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
@@ -147,6 +155,32 @@ def _ledger_values(body):
         raise RequestError("Enter a note of at most 500 characters.")
     return {"site": site, "kind": kind, "date": date, "amount_cents": int(Decimal(amount) * 100),
             "status": status, "note": note.strip()}
+
+
+def _workspace_widgets(page, widgets, layout):
+    if not isinstance(page, str) or page not in WORKSPACE_WIDGETS:
+        raise RequestError("Select a valid workspace page.")
+    if not isinstance(widgets, list) or len(widgets) > MAX_WORKSPACE_WIDGETS:
+        raise RequestError("The workspace layout is invalid.")
+    allowed = set(WORKSPACE_WIDGETS[page])
+    if page == "home":
+        for chart in layout:
+            key = chart.get("id")
+            if isinstance(key, str) and CHART_ID.fullmatch(key):
+                allowed.add(f"chart:{key}")
+    clean = []
+    seen = set()
+    for widget in widgets:
+        if not isinstance(widget, dict) or set(widget) != {"id", "width", "height"}:
+            raise RequestError("The workspace layout is invalid.")
+        key, width, height = widget["id"], widget["width"], widget["height"]
+        if (not isinstance(key, str) or key not in allowed or key in seen or
+                type(width) is not int or not 3 <= width <= 12 or
+                type(height) is not int or not 1 <= height <= 8):
+            raise RequestError("The workspace layout is invalid.")
+        seen.add(key)
+        clean.append({"id": key, "width": width, "height": height})
+    return clean
 
 
 def _epoch_seconds(value):
@@ -391,6 +425,7 @@ class Dashboard:
             ],
             "countdowns_chart_seeded": True,
             "redemptions": [],
+            "workspace": {},
         }
 
     def _load_state(self):
@@ -408,6 +443,14 @@ class Dashboard:
                     any(not isinstance(row, dict) or not isinstance(row.get("date"), str) for row in ledger) or
                     any(not isinstance(chart, dict) for chart in data["layout"])):
                 raise ValueError
+            if "workspace" in data:
+                workspace = data["workspace"]
+                if not isinstance(workspace, dict) or not workspace.keys() <= WORKSPACE_WIDGETS.keys():
+                    raise ValueError
+                data["workspace"] = {
+                    page: _workspace_widgets(page, widgets, data["layout"])
+                    for page, widgets in workspace.items()
+                }
             ids = set()
             for site in data["sites"]:
                 key = site["id"]
@@ -485,6 +528,7 @@ class Dashboard:
                 "bot": {"state": self._bot_state}, "catalog": copy.deepcopy(list(self._catalog.values())),
                 "sites": public_sites, "history": copy.deepcopy(self._state["history"]),
                 "layout": copy.deepcopy(self._state["layout"]), "config": config,
+                "workspace": copy.deepcopy(self._state.get("workspace", {})),
             }
 
     def publish(self, *, connected=None, state=None, invite=None):
@@ -632,7 +676,28 @@ class Dashboard:
             clean.append({"id": key, "type": kind, "zone": zone, "pinned": pinned,
                           "include_overrides": include_overrides})
             ids.add(key)
-        self._mutate(lambda candidate: candidate.update(layout=clean))
+
+        def update(candidate):
+            candidate["layout"] = clean
+            workspace = candidate.get("workspace", {})
+            if "home" in workspace:
+                # Removing a chart also removes only that chart's geometry.
+                workspace["home"] = [
+                    widget for widget in workspace["home"]
+                    if not widget["id"].startswith("chart:") or widget["id"][6:] in ids
+                ]
+        self._mutate(update)
+
+    def _workspace(self, body):
+        if set(body) != {"page", "widgets"}:
+            raise RequestError("The workspace layout is invalid.")
+        page, widgets = body["page"], body["widgets"]
+
+        def update(candidate):
+            clean = _workspace_widgets(page, widgets, candidate["layout"])
+            candidate.setdefault("workspace", {})[page] = clean
+
+        self._mutate(update)
 
     def redemption_snapshot(self):
         with self._lock:
@@ -679,6 +744,8 @@ class Dashboard:
             self._balances(body)
         if path == "/api/layout":
             self._layout(body)
+        if path == "/api/workspace":
+            self._workspace(body)
         if path == "/api/control":
             action = body.get("action")
             if not isinstance(action, str) or action not in CONTROL:

@@ -289,6 +289,65 @@ class DashboardTests(unittest.TestCase):
                  "include_overrides": False}
         self.assertEqual(self.request("POST", "/api/layout", {"layout": [chart]})[2]["layout"], [chart])
 
+    def test_workspace_retains_order_and_size_for_each_page(self):
+        self.assertEqual(self.state()["workspace"], {})
+        self.assertFalse(self.state_file.exists())
+        layout = self.state()["layout"]
+        chart_id = f"chart:{layout[0]['id']}"
+        home = [
+            {"id": chart_id, "width": 7, "height": 5},
+            {"id": "summary", "width": 12, "height": 1},
+            {"id": "sites", "width": 8, "height": 2},
+        ]
+        ledger = [
+            {"id": "entries", "width": 9, "height": 5},
+            {"id": "metrics", "width": 3, "height": 2},
+        ]
+        path = "/api/workspace"
+        code, _, state = self.request("POST", path, {"page": "home", "widgets": home})
+        self.assertEqual(code, 200)
+        self.assertEqual(state["workspace"], {"home": home})
+        self.assertEqual(state["layout"], layout)
+        code, _, state = self.request("POST", path, {"page": "redemptions", "widgets": ledger})
+        self.assertEqual(code, 200)
+        self.assertEqual(state["workspace"], {"home": home, "redemptions": ledger})
+        self.assertEqual(self.new_dashboard().snapshot()["workspace"], state["workspace"])
+        self.assertEqual(stat.S_IMODE(self.state_file.stat().st_mode), 0o600)
+        code, _, state = self.request("POST", "/api/layout", {"layout": layout[1:]})
+        self.assertEqual(code, 200)
+        self.assertEqual(state["workspace"], {"home": home[1:], "redemptions": ledger})
+
+    def test_workspace_auth_and_strict_page_widget_schema(self):
+        for path in ("/workspace.js", "/visuals.js", "/workbench.css"):
+            self.assertEqual(self.request("GET", path, header=False)[0], 401)
+        valid = {"id": "summary", "width": 12, "height": 2}
+        body = {"page": "home", "widgets": [valid]}
+        path = "/api/workspace"
+        self.assertEqual(self.request("POST", path, body, header=False)[0], 401)
+        self.assertEqual(self.request("POST", path, body, extra={"Origin": "https://outside.test"})[0], 403)
+        for candidate in (
+            dict(body, page=[]), dict(body, page="elsewhere"), dict(body, extra="not allowed"),
+            dict(body, page="redemptions"), dict(body, widgets=[valid, valid]),
+            dict(body, widgets=[dict(valid, width=True)]),
+            dict(body, widgets=[dict(valid, width=3.5)]),
+            dict(body, widgets=[dict(valid, width=13)]),
+            dict(body, widgets=[dict(valid, height=0)]),
+            dict(body, widgets=[dict(valid, height=9)]),
+            dict(body, widgets=[dict(valid, extra=1)]),
+            dict(body, widgets=[dict(valid, id="chart:missing")]),
+            dict(body, widgets=[valid] * 33),
+        ):
+            with self.subTest(candidate=candidate):
+                self.assertEqual(self.request("POST", path, candidate)[0], 400)
+        self.assertEqual(self.state()["workspace"], {})
+
+    def test_workspace_keeps_existing_store_read_only_until_a_change(self):
+        previous = json.dumps({"sites": [], "history": [], "layout": [], "countdowns_chart_seeded": True})
+        self.state_file.write_text(previous)
+        reopened = self.new_dashboard()
+        self.assertEqual(reopened.snapshot()["workspace"], {})
+        self.assertEqual(self.state_file.read_text(), previous)
+
     def test_absent_password_disables_server(self):
         with patch.dict(os.environ, {"DASHBOARD_PASSWORD": ""}):
             self.assertFalse(self.new_dashboard().start())

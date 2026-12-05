@@ -191,3 +191,13 @@ request().then(data=>{ledger=data;render();}).catch(error=>{
   byId('ledger-table').replaceChildren(el('p',{class:'ledger-empty'},'The ledger is unavailable. Reload to try again.'));
   announce(error.message,true);
 });
+
+
+const layoutEditor = new CCWorkbench('redemptions');
+fetch('/api/state', {credentials:'same-origin', cache:'no-store'})
+  .then(async response => {
+    if (!response.ok) throw new Error('Could not load your layout.');
+    return response.json();
+  })
+  .then(data => layoutEditor.sync(data.workspace))
+  .catch(error => layoutEditor.announce(error.message));
