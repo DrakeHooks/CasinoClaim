@@ -9,6 +9,8 @@ import tempfile
 from urllib.parse import urlsplit
 import discord
 from dotenv import load_dotenv
+from selenium.common.exceptions import ElementClickInterceptedException, ElementNotInteractableException
+from selenium.webdriver import ActionChains
 from selenium.webdriver.common.keys import Keys
 from seleniumbase import SB
 from claim_state import (
@@ -33,15 +35,15 @@ EMAIL_ID = "emailAddress"
 PASSWORD_ID = "password"
 
 # Buttons / XPaths
-COIN_STORE_BTN_XPATH = "/html/body/div[1]/div[2]/main/div[1]/div/nav/div[2]/button"
 LOGIN_BTN_XPATH = "/html/body/div[1]/div[2]/div[1]/div[2]/div/div/div[1]/form/div[5]/button"
+COIN_STORE_BTN_XPATH = "/html/body/div[1]/div[2]/main/div[1]/div/nav/div[2]/button"
 LOGIN_SUBMIT_XPATH = (
     "//form[.//input[@id='emailAddress'] and .//input[@id='password']]"
     "//button[@type='submit']"
 )
 
 # ───────────────────────────────────────────────────────────
-# First-party navigation and screenshot helpers
+# Yay Casino Helpers
 # ───────────────────────────────────────────────────────────
 
 class UnexpectedYayNavigation(Exception):
@@ -168,19 +170,52 @@ async def _send_login_failure(sb: SB, channel: discord.abc.Messageable):
 
 
 def _force_click_xpath(sb: SB, xpath: str, timeout: float = 12) -> bool:
-    """Click an element bound to the guarded document, not a fresh lookup."""
+    """Scroll and click; retry a blocked control once after hover."""
     _require_yay_origin(sb)
     try:
         element = sb.wait_for_element_visible(xpath, timeout=timeout)
         _require_yay_origin(sb)
-        element.click()
     except UnexpectedYayNavigation:
         raise
     except Exception:
         _require_yay_origin(sb)
         return False
+    try:
+        sb.scroll_to(xpath)
+    except Exception:
+        pass
+
     _require_yay_origin(sb)
-    return True
+    try:
+        element.click()
+        return True
+    except (ElementClickInterceptedException, ElementNotInteractableException):
+        _require_yay_origin(sb)
+        try:
+            # As in the old slow-click fallback, let hover state settle first.
+            # A real pointer event still respects browser overlays.
+            actions = ActionChains(sb.driver).move_to_element(element).pause(0.2)
+            actions.perform()
+            _require_yay_origin(sb)
+            # Verify the pointer would hit the intended element, not an
+            # intervening dialog. Never synthesize a DOM click.
+            if sb.execute_script("""
+                const e = arguments[0], r = e.getBoundingClientRect();
+                const x = (Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2;
+                const y = (Math.max(0, r.top) + Math.min(innerHeight, r.bottom)) / 2;
+                return e.contains(document.elementFromPoint(x, y));
+            """, element) is not True:
+                return False
+            element.click()
+            return True
+        except UnexpectedYayNavigation:
+            raise
+        except Exception:
+            _require_yay_origin(sb)
+            return False
+    except Exception:
+        _require_yay_origin(sb)
+        return False
 
 
 def _fill_login_field(sb: SB, field_id: str, value: str):
@@ -257,29 +292,30 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
 
     try:
         with SB(uc=True, headed=True) as sb:
-            # 1) Open the login page and submit the first-party form
+            # 1) Open the original login route and fill the original fields.
             try:
                 sb.uc_open_with_reconnect(LOGIN_URL, 4)
                 sb.wait_for_ready_state_complete()
                 _require_yay_origin(sb)
                 print("[YayCasino] Login page loaded.")
                 accept_cookie_banner(sb)
-                _require_yay_origin(sb)
+
                 _fill_login_field(sb, EMAIL_ID, username)
                 sb.wait(5)
                 password_field = _fill_login_field(sb, PASSWORD_ID, password)
-                sb.wait(5)
-
+                # Keep the old form-settle time without clicking verification.
+                sb.wait(10)
                 _require_yay_origin(sb)
+
+                # Enter first, then the original login button as fallback.
                 try:
                     password_field.send_keys(Keys.ENTER)
                 except Exception:
                     _require_yay_origin(sb)
                     if not _try_click_any(sb, [LOGIN_BTN_XPATH, LOGIN_SUBMIT_XPATH], timeout_each=10):
                         raise RuntimeError("Could not submit Yay login")
-                _require_yay_origin(sb)
 
-                # 2) Verify login and close popups
+                # 2) Let the login settle before inspecting the active page.
                 sb.wait(3)
                 _close_popups_flexible(sb)
                 still_on_login = login_form_visible(sb)

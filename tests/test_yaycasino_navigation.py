@@ -97,12 +97,43 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         await api.yaycasino_uc(None, self.channel)
         self.email.send_keys.assert_called_once_with("person@example.test")
         self.assertEqual([c.args[0] for c in self.password.send_keys.call_args_list], ["sample:password", api.Keys.ENTER])
-        self.sb.wait.assert_has_calls([call(5), call(5)], any_order=False)
+        self.sb.wait.assert_has_calls([call(5), call(10), call(3)], any_order=False)
         self.sb.uc_gui_click_captcha.assert_not_called()
         self.collect.click.assert_called_once()
         self.replacements["_send_post_claim"].assert_awaited_once_with(
             self.sb, self.channel, "yaycasino_claimed.png", "Yay Casino Daily Bonus Claimed!"
         )
+
+    async def test_transient_navigation_after_enter_can_settle_before_rewards(self):
+        def enter(value):
+            if value == api.Keys.ENTER:
+                self.url = "about:blank"
+
+        def wait(seconds):
+            if seconds == 3:
+                self.url = "https://yaycasino.com/lobby"
+
+        self.password.send_keys.side_effect = enter
+        self.sb.wait.side_effect = wait
+        await api.yaycasino_uc(None, self.channel)
+        self.collect.click.assert_called_once()
+        self.sb.scroll_to.assert_called_with(api.COIN_STORE_BTN_XPATH)
+
+    async def test_rewards_native_click_can_retry_after_hover(self):
+        self.rewards.click.side_effect = [api.ElementClickInterceptedException("fixture: button moving"), None]
+        with patch.object(api, "ActionChains") as actions:
+            await api.yaycasino_uc(None, self.channel)
+        actions.return_value.move_to_element.assert_called_once_with(self.rewards)
+        self.assertEqual(self.rewards.click.call_count, 2)
+        self.collect.click.assert_called_once()
+
+    async def test_rewards_fallback_does_not_click_through_overlay(self):
+        self.rewards.click.side_effect = api.ElementClickInterceptedException()
+        self.sb.execute_script.return_value = False
+        self.sb.execute_script.side_effect = None
+        with patch.object(api, "ActionChains"):
+            self.assertFalse(api._force_click_xpath(self.sb, api.COIN_STORE_BTN_XPATH))
+        self.rewards.click.assert_called_once()
 
     async def test_password_submit_failure_uses_original_login_button(self):
         def send_keys(value):
