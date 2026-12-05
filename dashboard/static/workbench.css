@@ -42,6 +42,7 @@
 .widget .config-details{border:0;border-top:1px solid var(--subline);padding-top:8px}
 .widget .data-row{min-height:43px}
 .widget .row-title{font-weight:550}
+.widget-sites a.row-title{text-decoration:none}
 .widget .lobby-menu{border-radius:9px;overflow:hidden;box-shadow:0 8px 22px #18352115}
 .widget .chart-actions{display:flex;gap:3px;align-items:center}
 .chart-button{height:29px;min-height:29px;min-width:28px;border:0;background:transparent;color:var(--muted);padding:3px 6px;border-radius:8px}
@@ -110,7 +111,7 @@
 .viz-reset{border:0;background:transparent;padding:2px;min-height:23px;font-size:10px;color:var(--accent)}
 .viz-soonest{padding:0;list-style:none}
 .viz-soonest li{display:flex;justify-content:space-between;align-items:center;gap:5px;border-top:1px solid var(--subline);padding:5px 0;font-size:11px}
-.viz-soonest a{text-decoration-thickness:1px;text-decoration-color:#91a897}
+.viz-soonest a{text-decoration:none}
 .viz-clock{font-family:var(--mono)}
 .workspace-page .ledger-intro .workbench-actions{flex-shrink:1}
 .workspace-page .ledger .widget .ledger-filters,.workspace-page .ledger .widget .ledger-totals,
@@ -168,7 +169,7 @@
 .projection-key{display:inline-flex;align-items:center;gap:4px;text-align:center}
 .projection-key i{width:11px;border-top:1px dashed currentColor}
 .projection-note{font-size:10px;color:var(--muted);line-height:1.4;margin:0}
-.projection-note a,.projection-empty a{color:var(--accent);text-underline-offset:2px}
+.projection-note a,.projection-empty a{color:var(--accent);text-decoration:none}
 .projection-empty{border-top:1px solid var(--subline);padding:14px 0;color:var(--muted);font-size:12px;line-height:1.5}
 
 .balance-source{display:block;color:var(--muted);font:9px/1.25 var(--mono);margin-top:2px;overflow-wrap:anywhere}
