@@ -5,6 +5,8 @@
 import asyncio
 import io
 import os
+import re
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import discord
@@ -227,13 +229,14 @@ return {form, emailEntry, loginEntry, loggedIn, loginError, challenge,
 def _on_site(driver):
     try:
         url = urlparse(driver.current_url)
-        return url.scheme == "https" and url.hostname in SITE_HOSTS
+        return (url.scheme == "https" and url.hostname in SITE_HOSTS
+                and url.port in (None, 443) and url.username is None and url.password is None)
     except Exception:
         return False
 
 
 def _site_stop_status(driver):
-    return _ACCESS_STATUS.get(observe_site_access(driver))
+    return _ACCESS_STATUS.get(observe_site_access(driver)) if _on_site(driver) else None
 
 
 def _observe(driver):
@@ -267,7 +270,7 @@ async def _pause():
 # ───────────────────────────────────────────────────────────
 # Login Flow
 # ───────────────────────────────────────────────────────────
-async def _login(driver, username, password):
+async def _login(driver, username=None, password=None):
     if _on_site(driver) and (stop_status := _site_stop_status(driver)):
         return stop_status
     driver.get(SITE_URL)
@@ -286,6 +289,13 @@ async def _login(driver, username, password):
             return VERIFICATION_REQUIRED
         if state.get("loggedIn"):
             return True
+        if not username or not password:
+            # Allow a saved session to settle, but never open or fill a login
+            # modal without a credential configuration.
+            if any(state.get(key) for key in ("form", "loginEntry", "emailEntry")):
+                return False
+            await _pause()
+            continue
         if submitted and state.get("loginError"):
             return False
 
@@ -404,8 +414,25 @@ async def _claim(driver):
 # ───────────────────────────────────────────────────────────
 # Discord Status & Screenshot
 # ───────────────────────────────────────────────────────────
+def _log_block_reference(driver):
+    """Log only an opaque support ID, never the block page or visitor IP."""
+    try:
+        ray = driver.execute_script(r"""
+            const footer = document.querySelector('#cf-error-details .cf-error-footer, .cf-error-footer');
+            const text = footer?.innerText || document.body?.innerText || '';
+            return text.match(/\bCloudflare\s+Ray\s+ID\s*:\s*([a-f0-9]{16,32})(?![a-z0-9])/i)?.[1] || null;
+        """)
+    except Exception:
+        return
+    if isinstance(ray, str) and re.fullmatch(r"[a-fA-F0-9]{16,32}", ray):
+        time = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        print(f"[Lone Star Casino] Cloudflare Ray ID: {ray} ({time})")
+
+
 async def _send_result(channel, driver, status):
     if _on_site(driver):
+        if status == BLOCKED:
+            _log_block_reference(driver)
         try:
             # Hide form values during the screenshot without altering any input.
             fields = driver.execute_script("""
@@ -416,7 +443,7 @@ async def _send_result(channel, driver, status):
                     'input[name*="email" i], input[name*="username" i], ' +
                     'input[placeholder*="email" i], input[placeholder*="username" i], ' +
                     'input[aria-label*="email" i], input[aria-label*="username" i], ' +
-                    'input[autocomplete="one-time-code"]')];
+                    'input[autocomplete="one-time-code"], #cf-footer-ip, .cf-footer-ip')];
                 return fields.map(e => {
                     const before = e.style.getPropertyValue('visibility');
                     const priority = e.style.getPropertyPriority('visibility');
@@ -436,7 +463,7 @@ async def _send_result(channel, driver, status):
                     """, fields)
                 except Exception:
                     pass
-            if image and image.startswith(b"\x89PNG\r\n\x1a\n"):
+            if _on_site(driver) and image and image.startswith(b"\x89PNG\r\n\x1a\n"):
                 filename = {
                     CLAIMED: "lonestar_claimed.png",
                     UNAVAILABLE: "lonestar_unavailable.png",
@@ -463,18 +490,19 @@ async def _send_result(channel, driver, status):
 async def lonestar_casino(ctx, driver, channel):
     await channel.send("Launching **LoneStar Casino**…")
     username, separator, password = (os.getenv("LONESTAR") or LONESTAR_CRED or "").partition(":")
-    if not separator or not username.strip() or not password:
-        print("[LoneStar Casino] Missing or invalid LONESTAR email:password config.")
-        await channel.send(LOGIN_FAILED)
-        return
-
+    has_credentials = bool(separator and username.strip() and password)
     try:
-        logged_in = await _login(driver, username.strip(), password)
+        logged_in = await _login(driver, username.strip() if has_credentials else None,
+                                 password if has_credentials else None)
     except Exception as error:
         print(f"[LoneStar Casino] Login failed: {type(error).__name__}")
         logged_in = False
     if logged_in is not True:
         status = logged_in or _site_stop_status(driver) or LOGIN_FAILED
+        if status == LOGIN_FAILED and not has_credentials:
+            print("[LoneStar Casino] Neither a saved session nor valid LONESTAR credentials are available.")
+            await channel.send(status)
+            return
         await _send_result(channel, driver, status)
         return
 

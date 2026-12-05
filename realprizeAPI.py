@@ -22,6 +22,7 @@ LOGIN_URL = f"{SITE_URL}/#!login"
 POLL_INTERVAL = 0.5
 LOGIN_WAIT = 16
 CLAIM_WAIT = 24
+LOBBY_STABLE_POLLS = 3
 MAX_POPUP_CLICKS = 8
 
 CLAIMED = "Real Prize Daily Bonus Claimed!"
@@ -67,6 +68,16 @@ const dailyTitle = /^(daily (?:bonus|reward|prize)|today.s (?:daily )?(?:bonus|p
 const claimLabel = /^(collect|collect now|claim|claim now|collect (?:your )?daily (?:bonus|reward|prize)|claim (?:your )?daily (?:bonus|reward|prize))!?$/;
 const collectedLabel = /^(?:(?:already )?(?:collected|claimed)|daily (?:bonus|reward|prize) (?:collected|claimed))!?$/;
 const unrelated = /\b(welcome (?:bonus|offer)|google (?:grab|reward)|connect (?:with|your) google|purchase|checkout|buy now|order summary|payment method|free spins|scratch card|reward calendar)\b/;
+const guestEntry = loginControls => loginControls.some(e =>
+    ['#!login', '/#!login'].includes(e.getAttribute('href')) ||
+    (e.closest('header, nav') && loginLabel.test(name(e))));
+// Radix hides the authenticated top bar from assistive tech while the
+// Daily Prize modal is open. It still renders, but must not be clicked.
+const accountVisible = loginControls => [...document.querySelectorAll(
+    '.gcnum, .myviptitle, [data-test="top-bar-menu-button"], nav[aria-label="Account navigation"]'
+)].some(rendered) ||
+    loginControls.some(e => /^(log out|logout|sign out)$/.test(name(e)) &&
+        e.closest('header, nav, [role="menu"]'));
 const sameSite = location.protocol === 'https:' &&
     ['realprize.com', 'www.realprize.com'].includes(location.hostname);
 """
@@ -107,16 +118,8 @@ const challenge = all(document, 'iframe[title], iframe[src]').some(e =>
     && e.getBoundingClientRect().bottom > 0) ||
     all(document, '[role="dialog"], [role="alert"]').some(e =>
         /verify (?:that )?you are human|complete (?:the |this )?(?:security check|captcha)/i.test(text(e)));
-const guest = loginControls.some(e =>
-    ['#!login', '/#!login'].includes(e.getAttribute('href')) ||
-    (e.closest('header, nav') && loginLabel.test(name(e))));
-// Radix hides the authenticated top bar from assistive tech while the
-// Daily Prize modal is open. It still renders, but must not be clicked.
-const account = [...document.querySelectorAll(
-    '.gcnum, .myviptitle, [data-test="top-bar-menu-button"], nav[aria-label="Account navigation"]'
-)].some(rendered) ||
-    loginControls.some(e => /^(log out|logout|sign out)$/.test(name(e)) &&
-        e.closest('header, nav, [role="menu"]'));
+const guest = guestEntry(loginControls);
+const account = accountVisible(loginControls);
 const dailyModal = all(document, dialogs).some(e => dailyTitle.test(title(e)) &&
     e.querySelector('img[src*="/daily-prize/title.webp"]'));
 const auth = (account || dailyModal) && !guest && !forms.length && !passwordInputs.length && !challenge;
@@ -309,8 +312,13 @@ for (const scope of all(document, dialogs + ', [role="status"], [role="alert"]')
 const openers = foreground ? [] : all(document, 'header button, header a, nav button, nav a, main a, main button, main [role="button"]').filter(hittable)
     .filter(e => !owner(e) && claimTitle(name(e)) &&
         !unrelated.test(name(e)) && !scopes.some(scope => scope.contains(e)));
-return {candidate:only(active), opener:only(openers), collected, unavailable, error, receipts,
-    ambiguous:active.length > 1, modal:unique.length > 0};
+const lobbyControls = all(document, controls);
+const lobbyReady = document.readyState === 'complete' && !foreground &&
+    ['/', '/lobby', '/lobby/'].includes(location.pathname) &&
+    accountVisible(lobbyControls) && !guestEntry(lobbyControls) &&
+    !all(document, 'main[aria-busy="true"], [role="main"][aria-busy="true"]').length;
+return {candidate:only(active), opener:only(openers), collected, unavailable, error, receipts, lobbyReady,
+    ambiguous:active.length > 1 || (!active.length && openers.length > 1), modal:unique.length > 0};
 """
 
 _CONSENT_SCAN = _DOM + r"""
@@ -478,6 +486,8 @@ async def _claim(driver):
     dismiss_attempts = {}
     popup_clicks = 0
     last_popup = None
+    quiet_lobby_polls = 0
+    saw_reward_surface = False
     for poll in range(round(CLAIM_WAIT / POLL_INTERVAL) + 1):
         state = _observe(driver, _DAILY_SCAN) or {}
         if state.get("manual"):
@@ -488,6 +498,7 @@ async def _claim(driver):
             return CLAIMED, "realprize_claimed.png"
         popup = state.get("popup")
         if popup:
+            quiet_lobby_polls = 0
             last_popup = popup["kind"]
             # Never click the same rendered control again while it is
             # animating or stuck. A new dialog gets a fresh DOM observation.
@@ -505,6 +516,14 @@ async def _claim(driver):
             continue
         last_popup = None
         candidate = state.get("candidate") or {}
+        # Missing UI is meaningful only on the loaded, signed-in lobby.
+        # A daily surface that was seen but never resolved stays Unverified.
+        saw_reward_surface |= bool(state.get("modal") or candidate or state.get("ambiguous"))
+        if (state.get("lobbyReady") and not state.get("error") and not saw_reward_surface
+                and (opened or state.get("opener") is None)):
+            quiet_lobby_polls += 1
+        else:
+            quiet_lobby_polls = 0
         if clicked_phase and state.get("collected"):
             return CLAIMED, "realprize_claimed.png"
         if state.get("error"):
@@ -523,8 +542,13 @@ async def _claim(driver):
                 finished = True
             elif not clicked_phase and not opened and not state.get("modal") and state.get("opener") is not None:
                 opened = _click(state["opener"], "daily prize entry")
+                if not opened:
+                    break
         if poll < round(CLAIM_WAIT / POLL_INTERVAL):
             await asyncio.sleep(POLL_INTERVAL)
+    if not clicked_phase and not saw_reward_surface and quiet_lobby_polls >= LOBBY_STABLE_POLLS:
+        print("[Real Prize] Authenticated lobby settled with no daily prize to collect.")
+        return UNAVAILABLE, "realprize_unavailable.png"
     if last_popup:
         print(f"[Real Prize] Daily prize blocked by {last_popup}.")
     return UNVERIFIED, "realprize_unverified.png"

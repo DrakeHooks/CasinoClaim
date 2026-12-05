@@ -47,6 +47,7 @@ class Driver:
         self.screenshot_error = False
         self.masked = False
         self.access_page = {}
+        self.ray_id = None
 
     def get(self, url):
         self.visits.append(url)
@@ -55,6 +56,8 @@ class Driver:
     def execute_script(self, script, *args):
         if script == api._STATE_SCRIPT:
             return self.state
+        if 'cf-error-footer' in script:
+            return self.ray_id
         if 'challengeForm:' in script:
             return self.access_page
         if "setProperty('visibility', 'hidden'" in script:
@@ -253,11 +256,35 @@ class LoneStarFlowTests(unittest.IsolatedAsyncioTestCase):
         await api.lonestar_casino(None, ClosedDriver(), channel)
         self.assertEqual(channel.messages[-1], (api.LOGIN_FAILED, None))
 
-    async def test_missing_credentials_never_navigates(self):
+    async def test_block_logs_only_valid_support_reference(self):
         driver = Driver()
+        driver.access_page = DENIED_PAGE
+        driver.ray_id = "89ab01de23ab45cd"
+        with patch("builtins.print") as log:
+            self.assertEqual(await self.run_api(driver), (api.BLOCKED, "lonestar_access_blocked.png"))
+        self.assertIn("Cloudflare Ray ID: 89ab01de23ab45cd", log.call_args.args[0])
+        self.assertEqual(driver.visits, [])
+
+    async def test_invalid_block_reference_is_not_logged(self):
+        driver = Driver()
+        driver.ray_id = "203.0.113.52"
+        with patch("builtins.print") as log:
+            api._log_block_reference(driver)
+        log.assert_not_called()
+
+    async def test_saved_session_works_without_configured_credentials(self):
+        driver = Driver({"loggedIn": True, "unavailable": True})
+        with patch.dict(os.environ, {"LONESTAR": ""}), patch.object(api, "LONESTAR_CRED", None):
+            self.assertEqual(await self.run_api(driver), (api.UNAVAILABLE, "lonestar_unavailable.png"))
+        self.assertEqual(driver.visits, [api.SITE_URL])
+
+    async def test_missing_credentials_only_checks_homepage(self):
+        entry = Element()
+        driver = Driver({"loginEntry": entry})
         with patch.dict(os.environ, {"LONESTAR": ""}), patch.object(api, "LONESTAR_CRED", None):
             self.assertEqual(await self.run_api(driver), (api.LOGIN_FAILED, None))
-        self.assertFalse(driver.visits)
+        self.assertEqual(driver.visits, [api.SITE_URL])
+        self.assertEqual(entry.clicks, 0)
 
 
 if __name__ == "__main__":

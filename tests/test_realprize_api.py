@@ -214,6 +214,37 @@ class RealPrizeFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.run_api(), (api.CLAIMED, "realprize_claimed.png"))
         self.assertEqual((collect.clicks, close.clicks), (1, 0))
 
+    async def test_settled_signed_in_lobby_without_daily_popup_is_unavailable(self):
+        self.driver.login = {"auth": True}
+        self.driver.daily = {"lobbyReady": True}
+        self.assertEqual(await self.run_api(), (api.UNAVAILABLE, "realprize_unavailable.png"))
+        self.assertGreaterEqual(api.asyncio.sleep.await_count, api.LOBBY_STABLE_POLLS)
+
+    async def test_late_daily_popup_still_collects_before_timeout(self):
+        self.driver.login = {"auth": True}
+        self.driver.daily = {"lobbyReady": True}
+        collect = Element(lambda: setattr(self.driver, "daily", {"collected": True}))
+
+        async def reveal_after_lobby(*_):
+            if api.asyncio.sleep.await_count == api.LOBBY_STABLE_POLLS + 2:
+                self.daily_action(collect)
+
+        api.asyncio.sleep.side_effect = reveal_after_lobby
+        self.assertEqual(await self.run_api(), (api.CLAIMED, "realprize_claimed.png"))
+        self.assertEqual(collect.clicks, 1)
+
+    async def test_unconfirmed_collect_never_becomes_unavailable_on_lobby(self):
+        self.driver.login = {"auth": True}
+        collect = Element(lambda: setattr(self.driver, "daily", {"lobbyReady": True}))
+        self.daily_action(collect)
+        self.assertEqual(await self.run_api(), (api.UNVERIFIED, "realprize_unverified.png"))
+        self.assertEqual(collect.clicks, 1)
+
+    async def test_daily_popup_without_usable_collect_remains_unverified(self):
+        self.driver.login = {"auth": True}
+        self.driver.daily = {"modal": True, "lobbyReady": True}
+        self.assertEqual(await self.run_api(), (api.UNVERIFIED, "realprize_unverified.png"))
+
     async def test_missing_ui_and_screenshot_failure_keep_unverified_status(self):
         self.driver.login = {"auth": True}
         self.driver.fail_screenshot = True

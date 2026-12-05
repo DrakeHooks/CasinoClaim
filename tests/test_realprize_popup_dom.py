@@ -17,8 +17,9 @@ CHROMIUM = os.getenv("REALPRIZE_CHROMIUM") or shutil.which("chromium") or shutil
 @unittest.skipUnless(CHROMIUM, "Chromium is required for RealPrize DOM fixtures")
 class RealPrizePopupDOMTests(unittest.TestCase):
     def test_post_login_dom_states(self):
-        # Only replace the origin predicate because the fixture is loaded from disk.
-        scan = api._DAILY_SCAN.replace("if (!sameSite)", "if (false)", 1)
+        # Fixtures are loaded from disk and scanned synchronously while parsing.
+        scan = (api._DAILY_SCAN.replace("if (!sameSite)", "if (false)", 1)
+                .replace("location.pathname", "'/'").replace("document.readyState === 'complete'", "true"))
         with TemporaryDirectory() as folder:
             page = Path(folder) / "fixture.html"
             page.write_text("""<!doctype html><meta charset="utf-8">
@@ -59,6 +60,10 @@ check(daily + '<div id="next" role="dialog"><h2>Checkout</h2><button aria-label=
 check(daily + '<div id="next" role="dialog"><h2>Anyone there?</h2><iframe title="Security Challenge" srcdoc="local" style="height:80px"></iframe><button aria-label="Close">×</button></div>');
 check(daily + '<div id="next" role="dialog"><h2>New notice</h2><a href="https://example.test/" aria-label="Close">×</a></div>');
 check('<div role="dialog"><h2>Success</h2><p>Daily Prize was collected</p></div>');
+check('<header><button data-test="top-bar-menu-button">Account</button></header><main>Lobby</main>');
+check('<header><button data-test="top-bar-menu-button">Account</button><a href="#!login">Log In</a></header>');
+check('<header><button data-test="top-bar-menu-button">Account</button></header><main aria-busy="true">Loading</main>');
+check('<main>Loading</main>');
 document.getElementById('result').textContent = JSON.stringify(result);
 </script>""")
             output = subprocess.run(
@@ -85,6 +90,10 @@ document.getElementById('result').textContent = JSON.stringify(result);
             ("manual", "verification or account prompt"),
             ("popup", {"kind": "unrecognized dialog", "element": None}),
             ("receipts", ["success daily prize was collected"]),
+            ("lobbyReady", True),
+            ("lobbyReady", False),
+            ("lobbyReady", False),
+            ("lobbyReady", False),
         ]
         self.assertEqual(len(data), len(expected))
         for i, (state, (key, value)) in enumerate(zip(data, expected)):
