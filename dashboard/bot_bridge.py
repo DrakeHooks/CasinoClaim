@@ -20,7 +20,7 @@ _COUNTDOWN_ALIASES = {
     "jefebet": "jefebet", "chumba": "chumba", "modo": "modo",
     "crowncoins": "crowncoins", "dingdingding": "dingdingding",
     "nolimitcoins": "nolimitcoins", "luckybird": "luckybird", "yaycasino": "yaycasino",
-    "spinpals": "spinpals", "spree": "spree", "stake": "stake", "spinquest": "spinquest",
+    "zula": "zula", "zulacasino": "zula", "spinpals": "spinpals", "spree": "spree", "stake": "stake", "spinquest": "spinquest",
     "funrize": "funrize", "fortunewheelz": "fortunewheelz", "jumbo": "jumbo", "jumbo88": "jumbo",
 }
 

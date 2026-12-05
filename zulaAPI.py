@@ -932,6 +932,133 @@ def _daily_package(sb: SB, verbose: bool = False) -> Optional[Dict[str, Any]]:
     return best if best.get("_score", 0) > 0 else None
 
 
+# ───────────────────────────────────────────────────────────
+# Daily Bonus countdown (read-only)
+# ───────────────────────────────────────────────────────────
+
+_DAILY_COUNTDOWN_DOM = r"""
+if (!['https://zulacasino.com','https://www.zulacasino.com'].includes(location.origin)) return [];
+if (/^\/(?:login|sign-in|checkout|payment)(?:\/|$)/i.test(location.pathname)) return [];
+const clean = value => (value || '').replace(/\s+/g,' ').trim();
+const visible = el => {
+    if (!el.getClientRects().length || el.closest('[hidden],[aria-hidden="true"],[inert]')) return false;
+    if (typeof el.checkVisibility === 'function' &&
+        !el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})) return false;
+    const style = getComputedStyle(el);
+    return style.visibility === 'visible' && style.opacity !== '0';
+};
+const cardSelectors = '.new-daily-bonus-box,.new-coin-store-reward-package,.coin-store-reward-package,' +
+    '[data-sentry-component="CoinStoreRewardPackage"],[data-testid="daily-bonus-card"]';
+const timerSelectors = '.new-daily-bonus-box-rolling-timers,.daily-bonus-rolling-timers,' +
+    '.countdown-timer,[data-sentry-component="CountdownTimer"],[role="timer"],[data-testid*="countdown" i]';
+const claimLabel = /^(?:collect|claim)(?: (?:bonus|reward|daily bonus))?$/i;
+const dailyLabel = /^(?:daily (?:login )?bonus|today['’]?s bonus)$/i;
+const timerLabel = /^(?:unlocks?|available|next (?:daily )?(?:bonus|reward)(?: available)?)\s+in(?=\s|\d)/i;
+const denied = /\b(?:facebook connect|google connect|checkout|payment method|order summary)\b/i;
+const claimed = /\b(?:already claimed|(?:today['’]?s |daily )?bonus (?:is )?claimed|see you tomorrow|come back tomorrow)\b/i;
+const exactLabel = el => clean(el.innerText || el.getAttribute('aria-label') || el.getAttribute('alt'));
+const locked = el => el.matches(':disabled,[aria-disabled="true"],[data-disabled="true"],.disabled,.is-disabled,.pointer-events-none') ||
+    getComputedStyle(el).pointerEvents === 'none';
+const headings = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"],p,span,strong,img[alt],div')]
+    .filter(el => dailyLabel.test(exactLabel(el)) && visible(el) &&
+        ![...el.children].some(child => dailyLabel.test(exactLabel(child)) && visible(child)));
+const seen = new Set();
+const results = [];
+for (const heading of headings) {
+    for (let root=heading.parentElement, depth=0;
+         root && depth<7 && !root.matches('html,body,main,[role="dialog"]');
+         root=root.parentElement, depth++) {
+        const text = clean(root.innerText);
+        // Don't climb into a pack grid, checkout, or a neighboring social card.
+        if (text.length>900 || denied.test(text) ||
+            root.querySelectorAll('[data-sentry-component="CoinStoreRewardPackage"],.new-coin-store-reward-package,.coin-store-reward-package').length > 1) break;
+        const buttons = [...root.querySelectorAll('button,[role="button"],a,input[type="button"]')].filter(el =>
+            visible(el) && claimLabel.test(exactLabel(el) || clean(el.value)));
+        if (buttons.some(el => !locked(el))) break;
+        if (!buttons.length && !claimed.test(text)) continue;
+        if (buttons.length > 1) break;
+        if (seen.has(root)) break;
+        seen.add(root);
+        for (const timer of root.querySelectorAll(timerSelectors + ',span,time,p,div')) {
+            const raw = clean(timer.innerText || timer.getAttribute('aria-label'));
+            if (!raw || raw.length>62 || !visible(timer)) continue;
+            const structural = timer.matches(timerSelectors) || !!timer.closest(timerSelectors);
+            if (!timerLabel.test(raw) && !structural) continue;
+            results.push({text:raw, structural, score:(root.matches(cardSelectors)?4:0)+(structural?2:0)});
+        }
+        // Timer and claim control belong to this nearest locked Daily Bonus card.
+        break;
+    }
+}
+return results;
+"""
+
+_ZULA_TIMER_LABEL = re.compile(
+    r"^(?:unlocks?|available|next (?:daily )?(?:bonus|reward)(?: available)?)\s+in\s*(?=\d)", re.I
+)
+_ZULA_TIMER_UNITS = re.compile(
+    r"(?:(\d{1,2})\s*(?:hours?|hrs?|h)\s*)?"
+    r"(?:(\d{1,2})\s*(?:minutes?|mins?|m)\s*)?"
+    r"(?:(\d{1,2})\s*(?:seconds?|secs?|s)\s*)?", re.I
+)
+
+
+def _zula_timer_seconds(text, structural=False):
+    if not isinstance(text, str):
+        return None
+    raw = _norm(text)
+    # Remove the label if present. Naked durations need a timer element,
+    # otherwise a numeric balance/reward amount is not evidence.
+    match = _ZULA_TIMER_LABEL.match(raw)
+    if not match and not structural:
+        return None
+    raw = raw[match.end():] if match else raw
+    colon = re.fullmatch(r"(\d{1,2})\s*:\s*(\d{2})(?:\s*:\s*(\d{2}))?", raw)
+    if colon:
+        a, b, c = colon.groups()
+        h, m, s = map(int, (a, b, c) if c is not None else (0, a, b))
+    else:
+        units = _ZULA_TIMER_UNITS.fullmatch(raw)
+        if not units or not any(units.groups()):
+            return None
+        h, m, s = (int(n or 0) for n in units.groups())
+    total = h * 3600 + m * 60 + s
+    return total if m < 60 and s < 60 and 0 < total <= 26 * 3600 else None
+
+
+def _read_daily_countdown(sb):
+    candidates = _safe_js(sb, _DAILY_COUNTDOWN_DOM, default=[])
+    if not isinstance(candidates, list):
+        return None
+    readings = []
+    for row in candidates:
+        if not isinstance(row, dict) or type(row.get("score")) is not int:
+            continue
+        seconds = _zula_timer_seconds(row.get("text"), row.get("structural") is True)
+        if seconds is not None:
+            readings.append((row["score"], seconds))
+    if not readings:
+        return None
+    strongest = max(score for score, _ in readings)
+    values = {n for score, n in readings if score == strongest}
+    if len(values) != 1:
+        return None
+    hours, rest = divmod(values.pop(), 3600)
+    minutes, seconds = divmod(rest, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+async def _send_daily_countdown(sb, channel, *, attempts=1):
+    for attempt in range(attempts):
+        timer = _read_daily_countdown(sb)
+        if timer:
+            await channel.send(f"Next Zula Bonus Available in: {timer}")
+            return True
+        if attempt + 1 < attempts:
+            sb.wait(0.35)
+    return False
+
+
 def _zula_state(
     sb: SB,
     verbose: bool = False,
@@ -1341,6 +1468,9 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
                 )
                 return
 
+            if await _send_daily_countdown(sb, channel, attempts=6 if pre_state["status"] == "daily_claimed" else 1):
+                return
+
             if pre_state["status"] == "daily_claimed":
                 print(f"[Zula] Already claimed before click: {pre_state}")
                 await _send_status_shot(
@@ -1356,6 +1486,8 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
 
             if not candidate:
                 state = _zula_state(sb, verbose=True)
+                if state["status"] != "checkout" and await _send_daily_countdown(sb, channel, attempts=6):
+                    return
 
                 if state["status"] == "daily_claimed":
                     await _send_status_shot(
@@ -1449,6 +1581,7 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
                     "zula_claimed.png",
                     "Zula Daily Bonus Claimed!",
                 )
+                await _send_daily_countdown(sb, channel)
                 return
 
             # Final direct contains-text/modal check in case state polling ended
@@ -1468,6 +1601,7 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
                     "zula_claimed.png",
                     "Zula Daily Bonus Claimed!",
                 )
+                await _send_daily_countdown(sb, channel)
                 return
 
             post_daily_snapshot = _daily_claim_snapshot(sb)
@@ -1484,6 +1618,7 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
                     "zula_claimed.png",
                     "Zula Daily Bonus Claimed!",
                 )
+                await _send_daily_countdown(sb, channel)
                 return
 
             print(
