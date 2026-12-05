@@ -16,10 +16,7 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.sb.__enter__.return_value = self.sb
         self.sb.get_current_url.return_value = "https://sportzino.com/"
         self.sb.driver.get_screenshot_as_png.return_value = PNG
-        self.mask = object()
-        self.sb.execute_script.side_effect = lambda js, *args: (
-            self.mask if js == api._STATUS_MASK else True
-        )
+        self.sb.execute_script.return_value = True
         self.channel = AsyncMock()
         self.messages = []
 
@@ -34,7 +31,9 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
             ("Sportzino Daily Bonus Unverified.", ("sportzino_unverified.png", PNG)),
         ])
         self.sb.save_screenshot.assert_not_called()
-        self.sb.execute_script.assert_called_with("arguments[0].remove();", self.mask)
+        start, *_, finish = self.sb.execute_script.call_args_list
+        self.assertEqual(start.args[0], api._STATUS_MASK)
+        self.assertEqual(finish.args, (api._STATUS_RESTORE, start.args[1]))
 
     async def test_file_capture_fallback_uses_separate_filename_and_folder(self):
         self.sb.driver.get_screenshot_as_png.side_effect = RuntimeError("driver not ready")
@@ -50,10 +49,12 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.capture_folder.exists())
 
     async def test_mask_loss_discards_capture(self):
-        self.sb.execute_script.side_effect = [self.mask, True, False, None]
+        self.sb.execute_script.side_effect = [True, True, False, None]
         await api._send_screenshot(self.sb, self.channel, "No receipt", "sportzino_unverified")
-        self.assertEqual(self.messages, [("Sportzino Daily Bonus Unverified.", None)])
-        self.sb.execute_script.assert_called_with("arguments[0].remove();", self.mask)
+        self.assertEqual(self.messages, [("Sportzino Daily Bonus Unverified.\nNo safe Sportzino screenshot was available.", None)])
+        start, *_, finish = self.sb.execute_script.call_args_list
+        self.assertEqual(start.args[0], api._STATUS_MASK)
+        self.assertEqual(finish.args, (api._STATUS_RESTORE, start.args[1]))
 
     async def test_redirect_discards_capture(self):
         def redirected():
@@ -61,7 +62,7 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
             return PNG
         self.sb.driver.get_screenshot_as_png.side_effect = redirected
         await api._send_screenshot(self.sb, self.channel, "No receipt", "sportzino_unverified")
-        self.assertEqual(self.messages, [("Sportzino Daily Bonus Unverified.", None)])
+        self.assertEqual(self.messages, [("Sportzino Daily Bonus Unverified.\nNo safe Sportzino screenshot was available.", None)])
 
     async def test_http_rejection_falls_back_to_text(self):
         response = MagicMock(status=403, reason="Forbidden")
@@ -69,7 +70,7 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
         await api._send_screenshot(self.sb, self.channel, "No receipt", "sportzino_unverified")
         first, last = self.channel.send.await_args_list
         self.assertIn("file", first.kwargs)
-        self.assertEqual(last.args, ("Sportzino Daily Bonus Unverified.",))
+        self.assertEqual(last.args, ("Sportzino Daily Bonus Unverified.\nDiscord rejected the screenshot attachment.",))
         self.assertFalse(last.kwargs)
 
     async def test_flow_crash_captures_before_the_browser_closes(self):
@@ -87,8 +88,8 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
             ("Sportzino Daily Bonus Unverified.", ("sportzino_error.png", PNG)),
         ])
 
-    async def test_normal_unverified_worker_result_captures_from_live_browser(self):
-        with patch.multiple(
+    def ready_worker(self, result):
+        return patch.multiple(
             api, SB=MagicMock(return_value=self.sb), SPORTZINO_CRED="test@example.test:fixture",
             _login=MagicMock(return_value={"status": "authenticated"}),
             _page_snapshot=MagicMock(return_value={"url": "https://sportzino.com/"}),
@@ -99,12 +100,62 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
             _daily_claim_observation=MagicMock(return_value={}),
             reward_success_signatures=MagicMock(return_value=set()),
             _click_daily_collect=MagicMock(return_value={"score": 99}),
-            _wait_for_claim_result=MagicMock(return_value={"status": "unverified"}),
-        ):
+            _wait_for_claim_result=MagicMock(side_effect=result),
+        )
+
+    async def test_normal_unverified_worker_result_captures_from_live_browser(self):
+        with self.ready_worker(lambda *args, **kwargs: {"status": "unverified"}):
             await api.Sportzino(None, None, self.channel)
         self.assertEqual(self.messages, [
             ("Sportzino Daily Bonus Unverified.", ("sportzino_unverified.png", PNG)),
         ])
+
+    async def test_redirect_after_claim_uses_earlier_redacted_rewards_screen(self):
+        def redirect(*args, **kwargs):
+            self.sb.get_current_url.return_value = "https://accounts.google.com/"
+            return {"status": "unverified"}
+
+        earlier_rewards = PNG + b"rewards"
+        self.sb.driver.get_screenshot_as_png.side_effect = [PNG, earlier_rewards]
+        with self.ready_worker(redirect):
+            await api.Sportzino(None, None, self.channel)
+        self.assertEqual(self.sb.driver.get_screenshot_as_png.call_count, 2)
+        self.assertEqual(self.messages, [
+            ("Sportzino Daily Bonus Unverified.\nScreenshot: earlier Sportzino screen.",
+             ("sportzino_unverified_earlier.png", earlier_rewards)),
+        ])
+
+    async def test_checkout_is_not_captured_and_uses_same_run_checkpoint(self):
+        with self.ready_worker(lambda *args, **kwargs: {"status": "checkout"}):
+            await api.Sportzino(None, None, self.channel)
+        self.assertEqual(self.sb.driver.get_screenshot_as_png.call_count, 2)
+        self.assertEqual(self.messages[0][1], ("sportzino_checkout_false_positive_earlier.png", PNG))
+
+    async def test_dead_driver_keeps_lobby_checkpoint_if_rewards_capture_fails(self):
+        def lose_session(*args, **kwargs):
+            self.sb.get_current_url.side_effect = RuntimeError("session ended")
+            raise RuntimeError("could not verify")
+
+        def responsive_once(*args):
+            responsive_once.calls += 1
+            return responsive_once.calls <= 3 or args[0] == api._STATUS_RESTORE
+        responsive_once.calls = 0
+        self.sb.execute_script.side_effect = responsive_once
+        with self.ready_worker(lose_session):
+            await api.Sportzino(None, None, self.channel)
+        self.assertEqual(self.sb.driver.get_screenshot_as_png.call_count, 1)
+        self.assertEqual(self.messages[0][1], ("sportzino_error_earlier.png", PNG))
+
+    async def test_pre_rewards_redirect_keeps_lobby_picture(self):
+        def opening_rewards(_sb):
+            self.sb.get_current_url.return_value = "https://accounts.google.com/"
+            return False
+
+        with self.ready_worker(lambda *args, **kwargs: {"status": "unverified"}), \
+             patch.object(api, "_open_rewards", side_effect=opening_rewards):
+            await api.Sportzino(None, None, self.channel)
+        self.assertEqual(self.sb.driver.get_screenshot_as_png.call_count, 1)
+        self.assertEqual(self.messages[0][1], ("sportzino_rewards_missing_earlier.png", PNG))
 
 
 if __name__ == "__main__":

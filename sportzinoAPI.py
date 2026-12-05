@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import discord
 from dotenv import load_dotenv
@@ -302,19 +303,42 @@ def _is_authenticated(sb: SB) -> bool:
 # ───────────────────────────────────────────────────────────
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-_STATUS_MASK = """
-const style = document.createElement('style');
-style.textContent = 'input, textarea, select, [contenteditable], iframe, object, embed ' +
-    '{ visibility: hidden !important; }';
-document.documentElement.appendChild(style);
-return style;
+_STATUS_FIELDS = """
+const sensitive = 'input, textarea, select, [contenteditable], [role="textbox"], iframe, frame, object, embed';
+const fields = root => [
+    ...root.querySelectorAll(sensitive),
+    ...[...root.querySelectorAll('*')].flatMap(node => node.shadowRoot ? fields(node.shadowRoot) : []),
+];
 """
-_STATUS_MASK_ACTIVE = """
-return !!arguments[0]?.isConnected &&
-    [...document.querySelectorAll('input, textarea, select, [contenteditable], iframe, object, embed')]
-        .every(e => ['hidden', 'collapse'].includes(getComputedStyle(e).visibility));
+_STATUS_MASK = _STATUS_FIELDS + """
+// Stylesheet injection can be blocked by CSP. Set the element's CSSOM
+// property instead, then check the computed result before capturing.
+const token = arguments[0];
+const hidden = fields(document).map(element => [
+    element, element.style.getPropertyValue('opacity'), element.style.getPropertyPriority('opacity'),
+]);
+window[token] = { root: document.documentElement, hidden };
+for (const [element] of hidden) element.style.setProperty('opacity', '0', 'important');
+return true;
 """
-
+_STATUS_MASK_ACTIVE = _STATUS_FIELDS + """
+const state = window[arguments[0]];
+return !!state && state.root === document.documentElement &&
+    fields(document).every(element => getComputedStyle(element).opacity === '0');
+"""
+_STATUS_RESTORE = """
+const token = arguments[0];
+const state = window[token];
+if (state) {
+    for (const [element, value, priority] of state.hidden) {
+        if (element.style.getPropertyValue('opacity') !== '0' ||
+            element.style.getPropertyPriority('opacity') !== 'important') continue;
+        if (value) element.style.setProperty('opacity', value, priority);
+        else element.style.removeProperty('opacity');
+    }
+    delete window[token];
+}
+"""
 
 def _on_screenshot_origin(sb: SB) -> bool:
     try:
@@ -331,11 +355,13 @@ def _valid_png(image):
 
 def _capture_status_png(sb: SB):
     if not _on_screenshot_origin(sb):
+        print("[Sportzino] Screenshot skipped: Sportzino page not confirmed")
         return None
-    mask = None
+    mask = "_ccSportzinoShot" + uuid4().hex
     try:
-        mask = sb.execute_script(_STATUS_MASK)
-        if not _on_screenshot_origin(sb) or sb.execute_script(_STATUS_MASK_ACTIVE, mask) is not True:
+        if (sb.execute_script(_STATUS_MASK, mask) is not True or not _on_screenshot_origin(sb)
+                or sb.execute_script(_STATUS_MASK_ACTIVE, mask) is not True):
+            print("[Sportzino] Screenshot skipped: redaction could not be verified")
             return None
         try:
             image = sb.driver.get_screenshot_as_png()
@@ -352,14 +378,14 @@ def _capture_status_png(sb: SB):
 
         if _valid_png(image) and _on_screenshot_origin(sb) and sb.execute_script(_STATUS_MASK_ACTIVE, mask) is True:
             return image
+        print("[Sportzino] Screenshot discarded: invalid image or page/redaction changed during capture")
     except Exception as error:
         print(f"[Sportzino] Screenshot capture failed: {type(error).__name__}")
     finally:
-        if mask is not None:
-            try:
-                sb.execute_script("arguments[0].remove();", mask)
-            except Exception:
-                pass
+        try:
+            sb.execute_script(_STATUS_RESTORE, mask)
+        except Exception:
+            pass
     return None
 
 
@@ -369,6 +395,9 @@ async def _send_screenshot(
     caption: str,
     prefix: str,
     discord_message: Optional[str] = None,
+    *,
+    last_safe: Optional[bytes] = None,
+    capture_current: bool = True,
 ):
     """Send one concise status with a masked screenshot when available."""
     print(caption)
@@ -376,12 +405,17 @@ async def _send_screenshot(
         "Sportzino Login Failed." if "login" in prefix or "session_lost" in prefix
         else "Sportzino Daily Bonus Unverified."
     )
-    image = _capture_status_png(sb)
+    image = _capture_status_png(sb) if capture_current else None
+    earlier = image is None and last_safe is not None
+    if earlier:
+        image = last_safe
     if image:
         with io.BytesIO(image) as payload:
-            attachment = discord.File(payload, filename=f"{prefix}.png")
+            filename = f"{prefix}_earlier.png" if earlier else f"{prefix}.png"
+            attachment = discord.File(payload, filename=filename)
             try:
-                await channel.send(status, file=attachment)
+                message = status + "\nScreenshot: earlier Sportzino screen." if earlier else status
+                await channel.send(message, file=attachment)
             except discord.HTTPException as error:
                 # Discord may reject attachments when the bot lacks Attach Files.
                 print(f"[Sportzino] Discord screenshot upload rejected: HTTP {error.status}")
@@ -389,7 +423,23 @@ async def _send_screenshot(
                 return
             finally:
                 attachment.close()
+    if status == "Sportzino Daily Bonus Unverified.":
+        status += ("\nDiscord rejected the screenshot attachment." if image else
+                   "\nNo safe Sportzino screenshot was available.")
     await channel.send(status)
+
+
+class _StatusEvidence:
+    """Keep at most one masked checkpoint, only for this browser run."""
+
+    def __init__(self, sb, channel):
+        self.sb, self.channel, self.last_safe = sb, channel, None
+
+    def checkpoint(self):
+        self.last_safe = _capture_status_png(self.sb) or self.last_safe
+
+    async def send(self, *args, **kwargs):
+        await _send_screenshot(self.sb, self.channel, *args, last_safe=self.last_safe, **kwargs)
 
 
 # ───────────────────────────────────────────────────────────
@@ -1593,11 +1643,12 @@ async def _report_browser_errors(channel):
     # Catch a crash inside the context so Chrome is still available for the
     # diagnostic; the browser is already closed in an outer exception handler.
     with SB(uc=True, headed=True) as sb:
+        evidence = _StatusEvidence(sb, channel)
         try:
-            yield sb
+            yield sb, evidence
         except Exception as error:
-            await _send_screenshot(
-                sb, channel, f"[Sportzino] Automation failed: {type(error).__name__}",
+            await evidence.send(
+                f"[Sportzino] Automation failed: {type(error).__name__}",
                 "sportzino_error",
             )
 
@@ -1631,22 +1682,20 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
     username, password = SPORTZINO_CRED.split(":", 1)
     try:
-        async with _report_browser_errors(channel) as sb:
+        async with _report_browser_errors(channel) as (sb, evidence):
             # ── Step 1: login ──
 
             login_result = _login(sb, username, password)
             print(f"[Sportzino] Login result: {login_result}")
 
             if login_result["status"] != "authenticated":
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
+                await evidence.send(
+                                        (
                         "[Sportzino] Login did not complete — "
                         f"{login_result['reason']}. "
                         "Not attempting a claim."
                     ),
-                    "sportzino_login_failed",
+                    "sportzino_login_failed", capture_current=False,
                 )
                 return
 
@@ -1677,17 +1726,18 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             _close_popups_before_rewards(sb)
 
             if _is_login_page(sb):
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
+                await evidence.send(
+                                        (
                         "[Sportzino] Login session did not persist after "
                         "the lobby redirect."
                     ),
-                    "sportzino_session_lost",
+                    "sportzino_session_lost", capture_current=False,
                 )
                 return
 
+            # Keep a masked lobby view in case rewards navigation loses the
+            # tab or leaves Sportzino before the final diagnostic.
+            evidence.checkpoint()
             opened_rewards = _open_rewards(sb)
 
             if not opened_rewards:
@@ -1697,10 +1747,8 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                     f"Current state: {state}"
                 )
 
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
+                await evidence.send(
+                                        (
                         "[Sportzino] Coin Store was not found after "
                         "confirmed login."
                     ),
@@ -1712,8 +1760,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             _handle_cookie_consent(sb)
 
             if not _rewards_dialog_open(sb):
-                await _send_screenshot(sb, channel,
-                    '[Sportzino] Coin Store is not visible; aborting safely.',
+                await evidence.send('[Sportzino] Coin Store is not visible; aborting safely.',
                     'sportzino_store_unconfirmed')
                 return
 
@@ -1733,38 +1780,31 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             )
 
             if pre_state["status"] == "login":
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    "[Sportzino] Login expired before the claim could run.",
-                    "sportzino_login_expired",
+                await evidence.send(
+                                        "[Sportzino] Login expired before the claim could run.",
+                    "sportzino_login_expired", capture_current=False,
                 )
                 return
 
             # Checkout is now based only on an actually visible payment dialog.
             if pre_state["status"] == "checkout":
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
+                await evidence.send(
+                                        (
                         "[Sportzino] A visible checkout/payment dialog was "
                         "detected. No claim button was clicked."
                     ),
-                    "sportzino_checkout_pre",
+                    "sportzino_checkout_pre", capture_current=False,
                 )
                 return
 
             if pre_state["status"] == "inbox":
-                await _send_screenshot(sb, channel,
-                    '[Sportzino] Inbox interrupted rewards navigation. No claim attempted.',
+                await evidence.send('[Sportzino] Inbox interrupted rewards navigation. No claim attempted.',
                     'sportzino_inbox_interrupted')
                 return
 
             if pre_state["status"] in ("claimed", "unavailable"):
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    "Sportzino Daily Bonus Unavailable.",
+                await evidence.send(
+                                        "Sportzino Daily Bonus Unavailable.",
                     "sportzino_already_claimed",
                     discord_message="Sportzino Daily Bonus Unavailable.",
                 )
@@ -1772,6 +1812,9 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
             # ── Step 4: candidate scoring and guarded click ──
 
+            # Keep the verified rewards view before the click can replace it
+            # or invalidate the driver. Never attach it as the current screen.
+            evidence.checkpoint()
             clicked_candidate = _click_daily_collect(sb)
 
             if clicked_candidate is None:
@@ -1792,13 +1835,11 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                     after_scan.get('collectCount', 0) > 0 and
                     after_scan.get('enabledCollectCount', 0) == 0
                 ):
-                    await _send_screenshot(sb, channel,
-                        'Sportzino Daily Bonus Unavailable.',
+                    await evidence.send('Sportzino Daily Bonus Unavailable.',
                         'sportzino_no_safe_claim',
                         discord_message='Sportzino Daily Bonus Unavailable.')
                 else:
-                    await _send_screenshot(sb, channel,
-                        '[Sportzino] No verified daily bonus button found; check screenshot.',
+                    await evidence.send('[Sportzino] No verified daily bonus button found; check screenshot.',
                         'sportzino_no_verified_claim')
                 return
 
@@ -1813,49 +1854,40 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             print(f"[Sportzino] Final claim result: {result}")
 
             if result["status"] in ("success", "claimed"):
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    "Sportzino Daily Bonus Claimed!",
+                await evidence.send(
+                                        "Sportzino Daily Bonus Claimed!",
                     "sportzino_claimed",
                     discord_message="Sportzino Daily Bonus Claimed!",
                 )
                 return
 
             if result["status"] in ('inbox', 'unavailable'):
-                await _send_screenshot(sb, channel,
-                    '[Sportzino] Claim result not confirmed; state: ' + result['status'],
+                await evidence.send('[Sportzino] Claim result not confirmed; state: ' + result['status'],
                     'sportzino_post_claim_uncertain')
                 return
 
             if result["status"] == "checkout":
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
+                await evidence.send(
+                                        (
                         "[Sportzino] Claim interaction opened a visible "
                         "checkout/payment dialog. Not marking as claimed."
                     ),
-                    "sportzino_checkout_false_positive",
+                    "sportzino_checkout_false_positive", capture_current=False,
                 )
                 return
 
             if result["status"] == "login":
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
+                await evidence.send(
+                                        (
                         "[Sportzino] Login expired immediately after the "
                         "claim interaction."
                     ),
-                    "sportzino_post_click_login",
+                    "sportzino_post_click_login", capture_current=False,
                 )
                 return
 
-            await _send_screenshot(
-                sb,
-                channel,
-                (
+            await evidence.send(
+                                (
                     "[Sportzino] The Progressive Daily Bonus button was "
                     "clicked, but the claim could not be verified."
                 ),
@@ -1864,4 +1896,4 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
     except Exception as error:
         print(f"[Sportzino] Browser or status delivery failed: {type(error).__name__}")
-        await channel.send("Sportzino Daily Bonus Unverified.")
+        await channel.send("Sportzino Daily Bonus Unverified.\nBrowser or status delivery failed.")
