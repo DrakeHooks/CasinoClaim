@@ -543,6 +543,7 @@ def _run_runner_in_worker_thread(
     channel: discord.abc.Messageable,
     main_loop: asyncio.AbstractEventLoop,
     label: str,
+    dashboard_site=None,
 ):
     """Run one casino runner in the dedicated Selenium thread."""
     proxy_channel = MainLoopMessageProxy(channel, main_loop)
@@ -553,8 +554,9 @@ def _run_runner_in_worker_thread(
         _ensure_chrome_session(f"before {label}")
 
         async def _inner():
-            result = runner(proxy_channel)
-            return await _maybe_await(result)
+            result = await _maybe_await(runner(proxy_channel))
+            _dashboard_capture_balance(dashboard_site)
+            return result
 
         return asyncio.run(_inner())
     except Exception as exc:
@@ -586,7 +588,9 @@ async def _run_entry_without_blocking_discord(entry: Any, channel: discord.abc.M
     if not RUN_CASINOS_IN_WORKER_THREAD:
         _ensure_chrome_session(f"before {entry.display_name}")
         try:
-            return await entry.runner(channel)
+            result = await entry.runner(channel)
+            _dashboard_capture_balance(entry.key)
+            return result
         except Exception as exc:
             _recover_chrome_after_error(entry.display_name, exc)
             raise
@@ -601,6 +605,7 @@ async def _run_entry_without_blocking_discord(entry: Any, channel: discord.abc.M
         channel,
         main_loop,
         entry.display_name,
+        entry.key,
     )
 
 
@@ -1156,7 +1161,9 @@ def _build_driver_with_retry(opts: Options):
         raise
 
 
-driver = _build_driver_with_retry(options)
+# Start Chrome under the supervisor so the web origin can report offline
+# during browser startup; casino jobs still use the same shared driver.
+driver = None
 
 
 def _chrome_session_alive() -> bool:
@@ -1269,6 +1276,14 @@ bot._2fa_lock = threading.Lock()
 async def on_message(message: discord.Message):
     if getattr(message.channel, "id", None) == DISCORD_CHANNEL:
         text = message.content.strip()
+        if (_dashboard is not None and bot.user is not None
+                and message.author.id == bot.user.id):
+            timer = _dashboard_countdown_event(text)
+            if timer:
+                try:
+                    await asyncio.to_thread(_dashboard.record_countdown, *timer)
+                except (OSError, ValueError):
+                    logging.warning("[Dashboard] Unable to store a countdown.")
 
         if text.isdigit() and 5 <= len(text) <= 8:
             if getattr(bot, "awaiting_2fa_for", None):
@@ -1752,10 +1767,10 @@ def _float_from_config(value, default: float) -> float:
         return default
 
 
-def _int_from_config(value, default: int) -> int:
+def _int_from_config(value, default: int, *, minimum=1) -> int:
     try:
         parsed = int(float(value))
-        if parsed <= 0:
+        if parsed < minimum:
             return default
         return parsed
     except Exception:
@@ -1805,6 +1820,7 @@ def apply_config_to_runtime(config: dict, preserve_next_runs: bool = True) -> No
     LOOP_STAGGER_SECONDS = _int_from_config(
         bot_config.get("loop_stagger_seconds", LOOP_STAGGER_SECONDS),
         LOOP_STAGGER_SECONDS,
+        minimum=0,
     )
 
     PER_CASINO_TIMEOUT_SEC = _int_from_config(
@@ -2097,6 +2113,10 @@ async def run_main_loop(channel: discord.abc.Messageable):
         while main_loop_running:
             reload_config_if_changed()
 
+            if _dashboard_paused:
+                await asyncio.sleep(min(1, MAIN_TICK_SLEEP))
+                continue
+
             if _casino_worker_busy():
                 # A previous Selenium run timed out from the scheduler's point of view,
                 # but the browser thread is still unwinding. Do not queue more browser work.
@@ -2108,6 +2128,8 @@ async def run_main_loop(channel: discord.abc.Messageable):
             now = dt.datetime.now(dt.timezone.utc)
 
             for entry in list(casino_loop_entries):
+                if _dashboard_paused or not main_loop_running:
+                    break
                 if not entry.enabled:
                     continue
 
@@ -2150,10 +2172,11 @@ async def run_main_loop(channel: discord.abc.Messageable):
         pass
     finally:
         main_loop_running = False
+        _publish_dashboard_state()
 
 
 async def start_main_loop(channel: Optional[discord.abc.Messageable] = None) -> bool:
-    global main_loop_task, main_loop_running
+    global main_loop_task, main_loop_running, _dashboard_paused, _dashboard_stop_requested
 
     if is_main_loop_running():
         return False
@@ -2167,13 +2190,15 @@ async def start_main_loop(channel: Optional[discord.abc.Messageable] = None) -> 
 
     load_config_from_disk(force=True, create_missing=True)
     reset_loop_schedule()
+    _dashboard_paused = _dashboard_stop_requested = False
     main_loop_running = True
     main_loop_task = asyncio.create_task(run_main_loop(channel))
+    _publish_dashboard_state()
     return True
 
 
 async def stop_main_loop() -> bool:
-    global main_loop_task, main_loop_running
+    global main_loop_task, main_loop_running, _dashboard_paused
 
     if not is_main_loop_running():
         return False
@@ -2188,6 +2213,8 @@ async def stop_main_loop() -> bool:
             pass
 
     main_loop_task = None
+    _dashboard_paused = False
+    _publish_dashboard_state()
     return True
 
 
@@ -2225,16 +2252,19 @@ async def on_connect():
 
 @bot.event
 async def on_disconnect():
+    _dashboard_gateway(False)
     print("[Discord] Gateway disconnected. discord.py will reconnect automatically.")
 
 
 @bot.event
 async def on_resumed():
+    _dashboard_gateway(True)
     print("[Discord] Gateway session resumed.")
 
 
 @bot.event
 async def on_ready():
+    _dashboard_gateway(True)
     first_ready = not getattr(bot, "_startup_complete", False)
     bot._startup_complete = True
 
@@ -2248,7 +2278,7 @@ async def on_ready():
     if first_ready:
         await channel.send("Discord bot has started…")
 
-    if await start_main_loop(channel):
+    if not _dashboard_stop_requested and await start_main_loop(channel):
         await channel.send("🎰 Casino loop started with current TOML configuration.")
     elif first_ready:
         await channel.send("🎰 Casino loop is already running.")
@@ -3951,7 +3981,10 @@ def _run_bot_supervised():
     This is only the last line of defense for a fatal discord.py/client crash.
     In Docker, `restart: unless-stopped` is still recommended.
     """
+    global driver
     try:
+        if driver is None:
+            driver = _build_driver_with_retry(options)
         bot.run(DISCORD_TOKEN, reconnect=True)
     except KeyboardInterrupt:
         raise
@@ -3975,5 +4008,136 @@ def _run_bot_supervised():
         raise
 
 
+# ───────────────────────────────────────────────────────────
+# Private dashboard integration
+# ───────────────────────────────────────────────────────────
+_dashboard = None
+_dashboard_loop = None
+_dashboard_connected = False
+_dashboard_paused = False
+_dashboard_stop_requested = False
+_dashboard_control_lock = None
+_dashboard_lobbies = {}
+
+
+def _dashboard_capture_balance(site):
+    # Only integrations that actually use the shared browser can supply
+    # these readings. Do not mistake some other site's open tab for telemetry.
+    if _dashboard is None or site not in _dashboard_lobbies or not driver:
+        return
+    from dashboard.bot_bridge import read_visible_balances
+    try:
+        values = read_visible_balances(driver, _dashboard_lobbies[site])
+        if values:
+            _dashboard.record_balance(site, **values)
+    except (OSError, ValueError):
+        logging.warning("[Dashboard] Unable to record account totals.")
+
+
+def _publish_dashboard_state():
+    if _dashboard is not None:
+        state = ("paused" if _dashboard_paused else "running") if is_main_loop_running() else "stopped"
+        _dashboard.publish(connected=_dashboard_connected, state=state)
+
+
+def _dashboard_gateway(connected):
+    global _dashboard_connected, _dashboard_loop
+    _dashboard_connected = connected
+    if connected:
+        _dashboard_loop = asyncio.get_running_loop()
+        if _dashboard is not None and bot.application_id is not None:
+            invite = discord.utils.oauth_url(bot.application_id, scopes=("bot", "applications.commands"))
+            _dashboard.publish(invite=invite)
+    _publish_dashboard_state()
+
+
+async def _apply_dashboard_control(action):
+    global _dashboard_paused, _dashboard_stop_requested, _dashboard_control_lock
+    if _dashboard_control_lock is None:
+        _dashboard_control_lock = asyncio.Lock()
+    async with _dashboard_control_lock:
+        if not _dashboard_connected:
+            raise ValueError("Discord is offline. Wait for the bot to reconnect.")
+        if action == "pause":
+            if not is_main_loop_running():
+                raise ValueError("Start the scheduler before pausing it.")
+            # The scheduled loop checks this before each site. Work already in
+            # the Selenium thread is not interrupted or rerun.
+            _dashboard_paused = True
+        elif action == "stop":
+            _dashboard_stop_requested = True
+            await stop_main_loop()
+        elif action == "start":
+            if is_main_loop_running():
+                # Resume without replacing the existing schedule.
+                _dashboard_paused = False
+            elif not await start_main_loop():
+                raise ValueError("The configured Discord channel is unavailable.")
+        else:
+            raise ValueError("Unknown scheduler command.")
+        _publish_dashboard_state()
+
+
+def _dashboard_request_control(action):
+    loop = _dashboard_loop
+    if not _dashboard_connected or loop is None or loop.is_closed():
+        raise ValueError("Discord is offline. Wait for the bot to reconnect.")
+    result = asyncio.run_coroutine_threadsafe(_apply_dashboard_control(action), loop)
+    try:
+        result.result(timeout=8)
+    except TimeoutError:
+        result.cancel()
+        raise ValueError("The scheduler did not confirm the action. Check its status.") from None
+
+
+def _dashboard_config_read():
+    from dashboard.bot_bridge import read_dashboard_config
+    with CONFIG_LOCK:
+        return read_dashboard_config(CONFIG_PATH, _config_dict_from_runtime())
+
+
+def _dashboard_config_write(data):
+    from dashboard.bot_bridge import write_dashboard_config
+    with CONFIG_LOCK:
+        write_dashboard_config(CONFIG_PATH, data, _config_dict_from_runtime())
+    # Apply between bot tasks on the actual Discord loop. When the scheduler
+    # is stopped or offline, Start will load the latest TOML from disk.
+    loop = _dashboard_loop
+    if loop is not None and not loop.is_closed():
+        loop.call_soon_threadsafe(reload_config_if_changed)
+
+
+def _start_private_dashboard():
+    global _dashboard, _dashboard_countdown_event, _dashboard_lobbies
+    if not os.getenv("DASHBOARD_PASSWORD"):
+        return
+    try:
+        from dashboard.bot_bridge import countdown_event
+        from dashboard.catalog import CATALOG
+        from dashboard.server import Dashboard
+        _dashboard_countdown_event = countdown_event
+        shared_browser_sites = {
+            "realprize", "lonestar", "nolimitcoins", "funrize", "globalpoker",
+            "jefebet", "jumbo", "chipnwin", "wildworld", "gains", "stormrush",
+            "scarletsands", "playtana", "cashoomo", "taofortune", "sweepjungle",
+            "zumo", "jollysweeps", "sweepico", "sweepshark",
+        }
+        _dashboard_lobbies = {site["id"]: site["url"] for site in CATALOG
+                              if site["id"] in shared_browser_sites and site["url"]}
+        instance = Dashboard(
+            _dashboard_config_read, _dashboard_config_write,
+            _dashboard_request_control, catalog=CATALOG,
+        )
+        if instance.start():
+            _dashboard = instance
+    except (ImportError, OSError, ValueError):
+        logging.exception("[Dashboard] Could not start the private dashboard; Discord can still run.")
+
+
 if __name__ == "__main__":
-    _run_bot_supervised()
+    _start_private_dashboard()
+    try:
+        _run_bot_supervised()
+    finally:
+        if _dashboard is not None:
+            _dashboard.stop()

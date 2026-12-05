@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>CasinoClaim | Dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to dashboard</a>
+  <header class="shell topbar">
+    <a class="brand" href="/" aria-label="CasinoClaim dashboard"><span class="mark" aria-hidden="true"></span>CasinoClaim</a>
+    <nav aria-label="Dashboard sections"><a href="#sites">Sites</a><a href="#charts">Charts</a><a href="#settings">Settings</a></nav>
+    <div class="header-status"><span id="discord-light" class="lamp" role="status" aria-label="Discord disconnected" title="Discord disconnected"></span><a id="discord-link" target="_blank" rel="noopener noreferrer">Connect Discord <span class="external-icon" aria-hidden="true"></span></a></div>
+  </header>
+  <main id="main" class="shell" tabindex="-1">
+    <section class="intro" aria-labelledby="greeting">
+      <div><div class="eyebrow">PERSONAL DASHBOARD</div><h1 id="greeting">CasinoClaim</h1><p id="dateline"></p></div>
+      <div class="runner"><div class="runner-label"><span>BOT CONTROL</span><strong id="bot-state">Connecting</strong></div><div class="runner-buttons" id="controls"><button data-control="start">Start</button><button data-control="pause">Pause</button><button data-control="stop">Stop</button></div></div>
+    </section>
+    <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
+    <section class="metrics" id="metrics" aria-label="Balance overview"></section>
+    <div id="chart-top" class="chart-grid" data-zone="top" aria-label="Pinned or top charts"></div>
+    <section id="sites" class="workspace" aria-labelledby="sites-title">
+      <header class="section-head"><div><div class="eyebrow">01 / DIRECTORY</div><h2 id="sites-title">Sites</h2></div><div class="section-actions"><button id="open-all" class="secondary">Open all lobbies <span class="external-icon" aria-hidden="true"></span></button><button id="add-site" class="primary">Add site <span aria-hidden="true">+</span></button></div></header>
+      <div id="popup-fallback" class="inline-alert" hidden></div>
+      <div id="site-list">Loading sites…</div>
+    </section>
+    <section id="charts" class="workspace" aria-labelledby="charts-title">
+      <header class="section-head"><div><div class="eyebrow">02 / BALANCE ANALYTICS</div><h2 id="charts-title">Charts</h2></div><div class="section-actions"><button id="add-chart" class="secondary">Add chart <span aria-hidden="true">+</span></button></div></header>
+      <div id="chart-main" class="chart-grid" data-zone="main"></div>
+    </section>
+    <section id="settings" class="workspace" aria-labelledby="settings-title">
+      <header class="section-head"><div><div class="eyebrow">03 / CONTROL PANEL</div><h2 id="settings-title">Settings</h2><p>Bot preferences and scheduling, saved to TOML.</p></div></header>
+      <details id="config-details" class="config-details"><summary>Bot configuration <span aria-hidden="true">+</span></summary><form id="config-form"></form></details>
+    </section>
+    <div id="chart-bottom" class="chart-grid" data-zone="bottom" aria-label="Charts below settings"></div>
+  </main>
+  <footer class="shell footer"><span>CASINOCLAIM</span><span>PRIVATE DASHBOARD</span></footer>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-content"></div></dialog>
+</body>
+</html>

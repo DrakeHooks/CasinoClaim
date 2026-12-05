@@ -144,3 +144,6 @@ If you identify a fix, feel free to submit a pull request and I will review it.
 Gambling can become addictive. If you start feeling addicted, please seek help before it affects your life negatively. Always remember—you are not alone!
 
 <a href="https://www.ncpgambling.org/help-treatment/"><img src="https://www.ncpgambling.org/wp-content/themes/magneti/assets/build/images/800gamb-logo-header.svg"/></a>
+## Private web dashboard
+
+The optional dashboard uses the same bot and TOML scheduler, with write-only credentials, countdowns, balances, and a private interface. See the [host and Cloudflare setup guide](dashboard/DEPLOY.md).

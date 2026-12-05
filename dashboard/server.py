@@ -1,0 +1,742 @@
+"""Authenticated local dashboard, with private on-disk state and no site traffic."""
+
+import base64
+import binascii
+import copy
+import datetime as dt
+import hashlib
+import hmac
+import io
+import json
+import logging
+import math
+import os
+import re
+import stat
+import tempfile
+import threading
+import uuid
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from dotenv.parser import parse_stream
+
+
+LOG = logging.getLogger(__name__)
+STATIC_DIR = Path(__file__).with_name("static")
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+}
+MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config"))
+SITE_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
+CHART_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
+ENV_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
+MAX_BODY = 65536
+MAX_SITES = 160
+MAX_HISTORY = 366
+MAX_CHARTS = 24
+MAX_ENV = 256 * 1024
+MAX_BALANCE = Decimal("100000000.00")
+BALANCE_PRECISION = Decimal("0.01")
+CONTROL = frozenset(("start", "pause", "stop"))
+BOT_STATES = frozenset(("running", "paused", "stopped"))
+CONFIG_KEYS = {
+    "bot": ("loop_stagger_seconds", "per_casino_timeout_seconds", "main_tick_sleep_seconds"),
+    "autoauth": ("enabled", "interval_minutes", "run_on_start"),
+    "autodataclear": ("enabled", "interval_minutes", "run_on_start"),
+}
+CASINO_CONFIG_KEYS = ("key", "display_name", "enabled", "interval_minutes")
+DATA_FIELDS = ("recorded_balance", "recorded_redeemable", "balance_override", "redeemable_override", "available_at")
+CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
+
+
+class RequestError(Exception):
+    """A safe, fixed request-validation message."""
+
+
+class ControlError(RequestError):
+    """A valid scheduler action could not run in the current state."""
+
+
+_CONTROL_ERRORS = frozenset((
+    "Discord is offline. Wait for the bot to reconnect.",
+    "Start the scheduler before pausing it.",
+    "The configured Discord channel is unavailable.",
+    "The scheduler did not confirm the action. Check its status.",
+))
+
+
+def _reject_constant(_value):
+    raise ValueError("Non-finite JSON number")
+
+
+def _normalize_name(value, limit=100):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+        raise RequestError("Enter a valid name.")
+    return value.strip()
+
+
+def _https_url(value):
+    if (not isinstance(value, str) or not value or len(value) > 2048 or
+            any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value) or "\\" in value):
+        raise RequestError("Enter a complete HTTPS lobby URL.")
+    try:
+        url = urlsplit(value)
+        valid = (url.scheme == "https" and url.hostname and url.port in (None, 443)
+                 and url.username is None and url.password is None)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise RequestError("Enter a complete HTTPS lobby URL without a username or password.")
+    return value
+
+
+def _balance(value):
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
+        raise RequestError("Enter a balance in sweep coins (SC).")
+    if len(str(value)) > 48:
+        raise RequestError("Enter a balance in sweep coins (SC).")
+    try:
+        amount = Decimal(str(value))
+        if not amount.is_finite() or not 0 <= amount <= MAX_BALANCE:
+            raise InvalidOperation
+        return float(amount.quantize(BALANCE_PRECISION, rounding=ROUND_HALF_UP))
+    except (InvalidOperation, ValueError):
+        raise RequestError("Enter a nonnegative balance of at most 100,000,000 SC.") from None
+
+
+def _epoch_seconds(value):
+    if (isinstance(value, bool) or not isinstance(value, (int, float)) or
+            not 0 < value < 4102444800 or not math.isfinite(value)):
+        raise RequestError("Invalid countdown time.")
+    return int(value)
+
+
+def _atomic_private_write(path, data):
+    """Write a complete replacement beside the destination, never a partial file."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    previous = path.lstat() if path.exists() or path.is_symlink() else None
+    if previous and not stat.S_ISREG(previous.st_mode):
+        raise OSError("Dashboard files must be regular files")
+    fd, work = tempfile.mkstemp(dir=path.parent, prefix="." + path.name + ".")
+    try:
+        with os.fdopen(fd, "wb") as output:
+            if previous and hasattr(os, "geteuid") and os.geteuid() == 0:
+                os.fchown(output.fileno(), previous.st_uid, previous.st_gid)
+            os.fchmod(output.fileno(), 0o600)
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(work, path)
+    finally:
+        if os.path.exists(work):
+            os.unlink(work)
+
+
+def _read_env(path):
+    if path.is_symlink():
+        raise OSError("Dashboard credential file must not be a symlink")
+    if not path.exists():
+        return ""
+    if not path.is_file() or path.stat().st_size > MAX_ENV:
+        raise OSError("Dashboard credential file is not a supported regular file")
+    return path.read_bytes().decode("utf-8")
+
+
+def _replace_env_keys(path, replacements):
+    original = _read_env(path)
+    newline = "\r\n" if "\r\n" in original else "\n"
+    pending = dict(replacements)
+    output = []
+
+    def assignment(key, value):
+        # Single quotes preserve dollar signs in Compose; double quotes
+        # safely round-trip literal backslashes when no interpolation is needed.
+        if "\\" in value and "$" not in value:
+            return f"{key}={json.dumps(value, ensure_ascii=False)}{newline}"
+        if "$" in value and ('\\\\' in value or "\\'" in value or value.endswith("\\")):
+            raise RequestError("This value needs special .env quoting. Enter it directly in .env.")
+        quoted = value.replace("'", "\\'")
+        return f"{key}='{quoted}'{newline}"
+
+    for binding in parse_stream(io.StringIO(original)):
+        if binding.key not in replacements:
+            output.append(binding.original.string)
+            continue
+        prefix = re.match(r"^[ \t]*(?:\r?\n[ \t]*)*", binding.original.string).group(0)
+        output.append(prefix)
+        if binding.key in pending:
+            output.append(assignment(binding.key, pending.pop(binding.key)))
+    if pending and output and not "".join(output).endswith(("\r", "\n")):
+        output.append(newline)
+    output.extend(assignment(key, value) for key, value in pending.items())
+    data = "".join(output).encode("utf-8")
+    if len(data) > MAX_ENV:
+        raise RequestError("The credential file is too large.")
+    _atomic_private_write(path, data)
+
+
+def _valid_env_key(key):
+    return bool(isinstance(key, str) and ENV_KEY.fullmatch(key)
+                and key not in {"PATH", "HOME", "SHELL", "DISPLAY", "PYTHONPATH", "PYTHONHOME"}
+                and not key.startswith(("DISCORD_", "DASHBOARD_", "COMPOSE_", "DOCKER_", "LD_", "PYTHON")))
+
+
+def _credential_value(value, *, username=False):
+    if (not isinstance(value, str) or not value.strip() or not value.isprintable() or
+            len(value) > 1024 or (username and ":" in value)):
+        raise RequestError("Enter a username and password on a single line.")
+    return value.strip() if username else value
+
+
+def _public_config(config):
+    """Expose only known scheduler fields, not arbitrary config or secrets."""
+    if not isinstance(config, dict):
+        return {"casinos": [], **{key: {} for key in CONFIG_KEYS}}
+    def fields(section, allowed):
+        if not isinstance(section, dict):
+            return {}
+        return {key: section[key] for key in allowed
+                if key in section and isinstance(section[key], (str, bool, int, float))}
+    return {
+        **{key: fields(config.get(key), allowed) for key, allowed in CONFIG_KEYS.items()},
+        "casinos": [fields(row, CASINO_CONFIG_KEYS) for row in config.get("casinos", [])],
+    }
+
+
+def _config_submission(config, current):
+    def interval(value, *, minimum, maximum, integer=False):
+        if (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                not minimum <= value <= maximum or not math.isfinite(value) or
+                (integer and int(value) != value)):
+            raise RequestError("Enter a valid numeric interval.")
+        return int(value) if integer else float(value)
+    if not isinstance(config, dict) or set(config) != {*CONFIG_KEYS, "casinos"}:
+        raise RequestError("Configuration sections do not match the bot settings.")
+    if any(not isinstance(config[key], dict) or set(config[key]) != set(fields)
+           for key, fields in CONFIG_KEYS.items()):
+        raise RequestError("Configuration fields do not match the bot settings.")
+    limits = {
+        "loop_stagger_seconds": 0,
+        "per_casino_timeout_seconds": 1,
+        "main_tick_sleep_seconds": 1,
+    }
+    clean = {"bot": {
+        key: interval(config["bot"][key], minimum=limits[key], maximum=86400, integer=True)
+        for key in CONFIG_KEYS["bot"]
+    }}
+    for key in ("autoauth", "autodataclear"):
+        values = config[key]
+        if type(values["enabled"]) is not bool or type(values["run_on_start"]) is not bool:
+            raise RequestError("Scheduler switches must be on or off.")
+        clean[key] = dict(values, interval_minutes=interval(values["interval_minutes"], minimum=0.000001, maximum=525600))
+    current_rows = {r["key"]: r for r in current.get("casinos", []) if "key" in r}
+    rows = config["casinos"]
+    if (not isinstance(rows, list) or len(rows) != len(current_rows) or
+            any(not isinstance(row, dict) or set(row) != set(CASINO_CONFIG_KEYS) for row in rows)):
+        raise RequestError("Casino settings do not match the supported scheduler entries.")
+    clean["casinos"] = []
+    used = set()
+    for row in rows:
+        key = row["key"]
+        if not isinstance(key, str) or key not in current_rows or key in used or type(row["enabled"]) is not bool:
+            raise RequestError("Casino settings do not match the supported scheduler entries.")
+        if row["display_name"] != current_rows[key].get("display_name"):
+            raise RequestError("Casino names in configuration are fixed.")
+        used.add(key)
+        clean["casinos"].append(dict(row, interval_minutes=interval(row["interval_minutes"], minimum=0.000001, maximum=525600)))
+    # This GUI changes scheduler settings, not the scheduler's internal order.
+    by_key = {row["key"]: row for row in clean["casinos"]}
+    clean["casinos"] = [by_key[key] for key in current_rows]
+    return clean
+
+
+def _origin_and_host(raw):
+    try:
+        parsed = urlsplit(raw.rstrip("/"))
+        port = parsed.port
+        host = parsed.hostname
+    except ValueError:
+        raise ValueError("Set DASHBOARD_ORIGIN to an HTTPS origin or an HTTP loopback origin") from None
+    if (not host or parsed.username is not None or parsed.password is not None or parsed.path or
+            parsed.query or parsed.fragment or (parsed.scheme != "https" and not (
+                parsed.scheme == "http" and host in {"127.0.0.1", "localhost", "::1"}))):
+        raise ValueError("Set DASHBOARD_ORIGIN to an HTTPS origin or an HTTP loopback origin")
+    http_host = f"[{host}]" if ":" in host else host
+    if port is not None and port != (443 if parsed.scheme == "https" else 80):
+        http_host += f":{port}"
+    return f"{parsed.scheme}://{http_host}", http_host
+
+
+class Dashboard:
+    """Dashboard lifecycle and telemetry; browser state is never a credential source."""
+
+    def __init__(self, config_read, config_write, request_control, *, catalog):
+        self._config_read = config_read
+        self._config_write = config_write
+        self._request_control = request_control
+        self._catalog = {}
+        self._credential_keys = {}
+        for item in catalog:
+            key = item.get("id")
+            if not isinstance(key, str) or not SITE_ID.fullmatch(key) or key in self._catalog:
+                raise ValueError("Dashboard catalog contains an invalid or duplicate site ID")
+            keys = item.get("credential_keys")
+            if keys is None:
+                keys = [item["credential_key"]] if item.get("credential_key") else []
+            if (not isinstance(keys, (list, tuple)) or len(keys) > 2 or
+                    not all(_valid_env_key(value) for value in keys) or len(set(keys)) != len(keys)):
+                raise ValueError("Dashboard catalog contains an invalid credential key")
+            self._credential_keys[key] = tuple(keys)
+            mode = item.get("mode", "auto")
+            if mode not in ("auto", "command", "tracker", "legacy"):
+                raise ValueError("Dashboard catalog contains an invalid site mode")
+            url = item.get("url")
+            self._catalog[key] = {
+                "id": key, "name": _normalize_name(item.get("name")),
+                "url": None if url is None and mode == "legacy" else _https_url(url),
+                "credential_key": keys[0] if keys else None,
+                "supported": item.get("supported", mode in ("auto", "command")) is True,
+                "mode": mode, "note": item.get("note"),
+            }
+        self._password = os.getenv("DASHBOARD_PASSWORD", "")
+        self._username = os.getenv("DASHBOARD_USERNAME", "admin")
+        self._auth_digest = hashlib.sha256(f"{self._username}:{self._password}".encode()).digest()
+        self._host = os.getenv("DASHBOARD_HOST", "127.0.0.1")
+        self._port = int(os.getenv("DASHBOARD_PORT", "8787"))
+        self._origin, self._expected_host = _origin_and_host(
+            os.getenv("DASHBOARD_ORIGIN", f"http://127.0.0.1:{self._port}")
+        )
+        self._env_path = Path(os.getenv("DASHBOARD_ENV_PATH", ".env"))
+        self._state_path = Path(os.getenv("DASHBOARD_STATE_PATH", "dashboard-state.json"))
+        self._name = os.getenv("DASHBOARD_NAME", "Drake").strip()[:80] or "Drake"
+        invite = os.getenv("DASHBOARD_DISCORD_INVITE", "").strip()
+        self._invite = self._validated_invite(invite)
+        self._explicit_invite = self._invite is not None
+        try:
+            self._timezone = ZoneInfo(os.getenv("DASHBOARD_TIMEZONE", "UTC"))
+        except ZoneInfoNotFoundError:
+            raise ValueError("DASHBOARD_TIMEZONE must be an IANA timezone name") from None
+        self._lock = threading.RLock()
+        self._action_lock = threading.Lock()
+        self._connected = False
+        self._bot_state = "stopped"
+        self._server = None
+        self._thread = None
+        self._state = self._load_state()
+
+    @staticmethod
+    def _validated_invite(invite):
+        if not invite:
+            return None
+        try:
+            url = urlsplit(_https_url(invite))
+        except RequestError:
+            raise ValueError("DASHBOARD_DISCORD_INVITE must be an HTTPS Discord URL") from None
+        if url.hostname not in {"discord.com", "www.discord.com", "discord.gg"}:
+            raise ValueError("DASHBOARD_DISCORD_INVITE must be an HTTPS Discord URL")
+        return invite
+
+    def _default_state(self):
+        return {
+            "sites": [dict(item) for item in self._catalog.values()],
+            "history": [],
+            "layout": [{"id": "balances", "type": "balance", "zone": "top", "pinned": False, "include_overrides": False}],
+        }
+
+    def _load_state(self):
+        if not self._password or not self._state_path.exists():
+            return self._default_state()
+        if self._state_path.is_symlink() or not self._state_path.is_file():
+            raise ValueError("Dashboard state must be a regular file")
+        try:
+            data = json.loads(self._state_path.read_bytes(), parse_constant=_reject_constant)
+            if (not isinstance(data, dict) or not isinstance(data.get("sites"), list)
+                    or not isinstance(data.get("history"), list) or not isinstance(data.get("layout"), list)):
+                raise ValueError
+            ids = set()
+            for site in data["sites"]:
+                key = site["id"]
+                if not isinstance(key, str) or not SITE_ID.fullmatch(key) or key in ids:
+                    raise ValueError
+                ids.add(key)
+                if key in self._catalog:
+                    # On a catalog update, keep balances/order but refresh the verified URL/name.
+                    site.update(self._catalog[key])
+                else:
+                    _https_url(site.get("url"))
+                    _normalize_name(site.get("name"))
+        except (KeyError, TypeError, ValueError, RequestError):
+            raise ValueError("Dashboard state is invalid; restore or move the file before starting") from None
+        return data
+
+    def _write_state(self, candidate):
+        data = json.dumps(candidate, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        _atomic_private_write(self._state_path, data + b"\n")
+        self._state = candidate
+
+    def _mutate(self, operation):
+        with self._lock:
+            candidate = copy.deepcopy(self._state)
+            operation(candidate)
+            if candidate != self._state:
+                self._write_state(candidate)
+
+    @staticmethod
+    def _find_site(state, key):
+        if not isinstance(key, str):
+            raise RequestError("Select a dashboard site.")
+        for site in state["sites"]:
+            if site["id"] == key:
+                return site
+        raise RequestError("That site is not on the dashboard.")
+
+    def _keys_for(self, site):
+        key = site["id"]
+        if key in self._credential_keys:
+            return self._credential_keys[key]
+        if key.startswith("custom-") and re.fullmatch(r"custom-[a-f0-9]{16}", key):
+            return ("CC_CUSTOM_" + key.removeprefix("custom-").upper() + "_LOGIN",)
+        return ()
+
+    def snapshot(self):
+        # Do not hold the state lock while calling the bot loop.
+        config = _public_config(self._config_read())
+        with self._lock:
+            configured = {b.key: bool(b.value and b.value.strip())
+                          for b in parse_stream(io.StringIO(_read_env(self._env_path))) if b.key}
+            public_sites = []
+            for site in self._state["sites"]:
+                keys = self._keys_for(site)
+                public_sites.append({
+                    **{name: site.get(name) for name in ("id", "name", "url", "mode", "note", *DATA_FIELDS)},
+                    "supported": site["id"] in self._catalog and site.get("supported", True),
+                    "credential_key": keys[0] if keys else None,
+                    "credentials_configured": bool(keys) and all(configured.get(key, False) for key in keys),
+                })
+            return {
+                "name": self._name, "discord": {"connected": self._connected, "invite": self._invite},
+                "bot": {"state": self._bot_state}, "catalog": copy.deepcopy(list(self._catalog.values())),
+                "sites": public_sites, "history": copy.deepcopy(self._state["history"]),
+                "layout": copy.deepcopy(self._state["layout"]), "config": config,
+            }
+
+    def publish(self, *, connected=None, state=None, invite=None):
+        with self._lock:
+            if invite is not None and not self._explicit_invite:
+                self._invite = self._validated_invite(invite)
+            if connected is not None:
+                self._connected = bool(connected)
+            if state is not None:
+                if state not in BOT_STATES:
+                    raise ValueError("Invalid dashboard bot state")
+                self._bot_state = state
+
+    def record_countdown(self, id, available_at):
+        if not self._password:
+            return
+        timestamp = None if available_at is None else _epoch_seconds(available_at)
+        def update(candidate):
+            try:
+                site = self._find_site(candidate, id)
+            except RequestError:
+                return
+            previous = site.get("available_at")
+            if isinstance(previous, (float, int)) and timestamp is not None and abs(previous - timestamp) < 3:
+                return
+            site["available_at"] = timestamp
+        self._mutate(update)
+
+    def _save_daily(self, candidate):
+        date = dt.datetime.now(self._timezone).date().isoformat()
+        def total(field):
+            samples = [Decimal(str(s[field])) for s in candidate["sites"] if s.get(field) is not None]
+            return float(sum(samples)) if samples else None
+        row = {"date": date, "total_balance": total("recorded_balance"), "total_redeemable": total("recorded_redeemable")}
+        history = [old for old in candidate["history"] if old["date"] != date]
+        if row["total_balance"] is not None or row["total_redeemable"] is not None:
+            history.append(row)
+        candidate["history"] = sorted(history, key=lambda item: item["date"])[-MAX_HISTORY:]
+
+    def record_balance(self, id, balance=None, redeemable=None):
+        """Trusted telemetry only: None means an unobserved field, never zero."""
+        if not self._password or (balance is None and redeemable is None):
+            return
+        update = {"recorded_balance": _balance(balance), "recorded_redeemable": _balance(redeemable)}
+        def record(candidate):
+            try:
+                site = self._find_site(candidate, id)
+            except RequestError:
+                return
+            site.update({key: value for key, value in update.items() if value is not None})
+            self._save_daily(candidate)
+        self._mutate(record)
+
+    def _sites(self, body):
+        action, key = body.get("action"), body.get("id")
+        def update(candidate):
+            sites = candidate["sites"]
+            if action == "add":
+                if len(sites) >= MAX_SITES:
+                    raise RequestError("The dashboard site limit has been reached.")
+                if isinstance(key, str) and key in self._catalog:
+                    if any(site["id"] == key for site in sites):
+                        raise RequestError("That site is already on the dashboard.")
+                    item = self._catalog[key].copy()
+                else:
+                    item = {
+                        "id": "custom-" + uuid.uuid4().hex[:16], "name": _normalize_name(body.get("name")),
+                        "url": _https_url(body.get("url")), "supported": False, "mode": "tracker",
+                    }
+                    item["credential_key"] = self._keys_for(item)[0]
+                sites.append(item)
+                return
+            if action not in ("remove", "move"):
+                raise RequestError("Select a valid site action.")
+            index = sites.index(self._find_site(candidate, key))
+            if action == "remove":
+                sites.pop(index)
+            else:
+                direction = body.get("direction")
+                if direction not in ("up", "down"):
+                    raise RequestError("Select a valid site direction.")
+                new_index = index - 1 if direction == "up" else index + 1
+                if 0 <= new_index < len(sites):
+                    sites[index], sites[new_index] = sites[new_index], sites[index]
+        self._mutate(update)
+
+    def _credentials(self, body):
+        action = body.get("action", "save")
+        if action not in ("save", "clear"):
+            raise RequestError("Select a valid credential action.")
+        if action == "save":
+            username = _credential_value(body.get("username"), username=True)
+            password = _credential_value(body.get("password"))
+        with self._lock:
+            site = self._find_site(self._state, body.get("id"))
+            keys = self._keys_for(site)
+            if not keys:
+                raise RequestError("This site does not have a dashboard-managed credential entry.")
+            if action == "clear":
+                values = ("",) * len(keys)
+            else:
+                values = (f"{username}:{password}",) if len(keys) == 1 else (username, password)
+            _replace_env_keys(self._env_path, dict(zip(keys, values)))
+
+    def _balances(self, body):
+        action = body.get("action")
+        if action not in ("record", "override"):
+            raise RequestError("Select a valid balance action.")
+        keys = ("recorded_balance", "recorded_redeemable") if action == "record" else (
+            "balance_override", "redeemable_override"
+        )
+        values = {key: _balance(body[field]) for key, field in zip(keys, ("balance", "redeemable")) if field in body}
+        if not values:
+            raise RequestError("Enter or clear at least one balance.")
+        def update(candidate):
+            self._find_site(candidate, body.get("id")).update(values)
+            if action == "record":
+                self._save_daily(candidate)
+        self._mutate(update)
+
+    def _layout(self, body):
+        layout = body.get("layout")
+        if not isinstance(layout, list) or len(layout) > MAX_CHARTS:
+            raise RequestError("The chart layout is invalid.")
+        clean = []
+        ids = set()
+        for row in layout:
+            if not isinstance(row, dict):
+                raise RequestError("The chart layout is invalid.")
+            key, kind = row.get("id"), row.get("type")
+            zone, pinned = row.get("zone", "main"), row.get("pinned", False)
+            include_overrides = row.get("include_overrides", False)
+            if (not isinstance(key, str) or not CHART_ID.fullmatch(key) or key in ids or
+                    kind not in ("balance", "redeemable", "trend") or zone not in ("top", "main", "bottom") or
+                    type(pinned) is not bool or type(include_overrides) is not bool):
+                raise RequestError("The chart layout is invalid.")
+            clean.append({"id": key, "type": kind, "zone": zone, "pinned": pinned,
+                          "include_overrides": include_overrides})
+            ids.add(key)
+        self._mutate(lambda candidate: candidate.update(layout=clean))
+
+    def _dispatch(self, path, body):
+        if path == "/api/sites":
+            self._sites(body)
+        if path == "/api/credentials":
+            self._credentials(body)
+        if path == "/api/balance":
+            self._balances(body)
+        if path == "/api/layout":
+            self._layout(body)
+        if path == "/api/control":
+            action = body.get("action")
+            if not isinstance(action, str) or action not in CONTROL:
+                raise RequestError("Select Start, Pause or Stop.")
+            with self._action_lock:
+                try:
+                    self._request_control(action)
+                except ValueError as error:
+                    label = str(error)
+                    raise ControlError(label if label in _CONTROL_ERRORS else
+                                       "The scheduler could not run that action. Check its status.") from None
+        if path == "/api/config":
+            with self._action_lock:
+                current = _public_config(self._config_read())
+                submitted = _config_submission(body.get("config"), current)
+                try:
+                    self._config_write(submitted)
+                except ValueError:
+                    raise RequestError("The bot rejected the settings. Reload and try again.") from None
+        return self.snapshot()
+
+    def start(self):
+        """Start an optional background HTTP server; the caller keeps the bot loop."""
+        if not self._password:
+            return False
+        if len(self._password) < 16 or not self._password.isprintable():
+            raise ValueError("Set DASHBOARD_PASSWORD to at least 16 printable characters")
+        if not self._username or not self._username.isprintable() or ":" in self._username:
+            raise ValueError("Set DASHBOARD_USERNAME to a nonempty name without colons")
+        if self._server is None:
+            self._server = ThreadingHTTPServer((self._host, self._port), self._handler_class())
+            self._thread = threading.Thread(target=self._server.serve_forever, name="dashboard-http", daemon=True)
+            self._thread.start()
+        return True
+
+    def stop(self):
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._thread.join(timeout=2)
+            self._server = self._thread = None
+
+    def _handler_class(self):
+        dashboard = self
+
+        class Handler(BaseHTTPRequestHandler):
+            server_version = "CasinoClaimDashboard/1"
+            sys_version = ""
+
+            def setup(self):
+                self.request.settimeout(10)
+                super().setup()
+
+            def log_message(self, *_args):
+                # No paths, credentials, authorization headers or payloads in the logs.
+                pass
+
+            def send_error(self, code, message=None, explain=None):
+                self._json(code, {"error": "Request could not be handled."})
+
+            def _reply(self, code, payload, kind, *, challenge=False, head=False):
+                self.send_response(code)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Cache-Control", "no-store, private, max-age=0")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "same-origin")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Content-Security-Policy", CSP)
+                if dashboard._origin.startswith("https:"):
+                    self.send_header("Strict-Transport-Security", "max-age=31536000")
+                if challenge:
+                    self.send_header("WWW-Authenticate", 'Basic realm="CasinoClaim dashboard", charset="UTF-8"')
+                self.end_headers()
+                if not head and self.command != "HEAD":
+                    self.wfile.write(payload)
+
+            def _json(self, code, payload, *, challenge=False):
+                data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+                self._reply(code, data, "application/json; charset=utf-8", challenge=challenge)
+
+            def _gate(self):
+                if (self.headers.get("Host") or "").lower() != dashboard._expected_host:
+                    self._json(403, {"error": "Host is not configured for this dashboard."})
+                    return False
+                auth = self.headers.get("Authorization", "").split(None, 1)
+                verified = False
+                if len(auth) == 2 and auth[0].lower() == "basic" and len(auth[1]) <= 4096:
+                    try:
+                        digest = hashlib.sha256(base64.b64decode(auth[1], validate=True)).digest()
+                        verified = hmac.compare_digest(digest, dashboard._auth_digest)
+                    except (ValueError, binascii.Error):
+                        pass
+                if not verified:
+                    self._json(401, {"error": "Sign in to CasinoClaim."}, challenge=True)
+                return verified
+
+            def do_HEAD(self):
+                return self.do_GET()
+
+            def do_GET(self):
+                try:
+                    if not self._gate():
+                        return
+                    if self.path == "/api/state":
+                        self._json(200, dashboard.snapshot())
+                    elif self.path in STATIC:
+                        name, kind = STATIC[self.path]
+                        self._reply(200, (STATIC_DIR / name).read_bytes(), kind)
+                    else:
+                        self._json(404, {"error": "Not found."})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                except Exception:
+                    LOG.error("Dashboard could not read requested data")
+                    self._json(500, {"error": "Dashboard could not load. Check the bot log."})
+
+            def do_POST(self):
+                try:
+                    if not self._gate():
+                        return
+                    if (self.headers.get("Origin") != dashboard._origin or
+                            self.headers.get("X-Dashboard-Request") != "1"):
+                        self._json(403, {"error": "Request did not originate from this dashboard."})
+                        return
+                    if self.path not in MUTATIONS:
+                        self._json(404, {"error": "Not found."})
+                        return
+                    if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
+                        self._json(415, {"error": "Expected JSON."})
+                        return
+                    lengths = self.headers.get_all("Content-Length", [])
+                    size_header = lengths[0] if len(lengths) == 1 else ""
+                    size = int(size_header) if size_header.isascii() and size_header.isdecimal() and len(size_header) <= 8 else -1
+                    if size > MAX_BODY:
+                        self._json(413, {"error": "Request was too large."})
+                        return
+                    if size < 1:
+                        raise RequestError("Expected a JSON request body.")
+                    try:
+                        raw = self.rfile.read(size)
+                        if len(raw) != size:
+                            raise ValueError
+                        body = json.loads(raw, parse_constant=_reject_constant)
+                    except (UnicodeError, ValueError, RecursionError):
+                        raise RequestError("Expected a JSON request body.") from None
+                    if not isinstance(body, dict):
+                        raise RequestError("Expected a JSON request body.")
+                    self._json(200, dashboard._dispatch(self.path, body))
+                except ControlError as error:
+                    self._json(409, {"error": str(error)})
+                except RequestError as error:
+                    self._json(400, {"error": str(error)})
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                    pass
+                except Exception:
+                    LOG.error("Dashboard request failed")
+                    self._json(500, {"error": "Dashboard could not apply that change. Check the bot log."})
+
+        return Handler

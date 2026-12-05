@@ -1,0 +1,113 @@
+# Private CasinoClaim dashboard
+
+The dashboard runs in the bot process. It uses real Discord connection state and
+the same scheduler and TOML file as the Discord commands. It is **off by default**
+and does not expose any public endpoint by itself.
+
+## Run on the bot host
+
+These commands assume the host already runs CasinoClaim using its existing
+repository checkout, .env, and docker-compose.yml. Keep the existing directory
+and Compose project so the deployment uses the same configuration and Chrome
+volume. Run the commands on the bot host, not on your laptop.
+
+1. Update that checkout to testing. Confirm you have Docker Compose 2.24.4+.
+2. Create a private directory and copy your current environment file into it:
+
+   ~~~sh
+   umask 077
+   install -d -m 700 dashboard-secrets
+   test -f dashboard-secrets/.env || install -m 600 .env dashboard-secrets/.env
+   ~~~
+
+3. Edit dashboard-secrets/.env **on the host**, adding these settings without
+   deleting the existing bot settings:
+
+   ~~~dotenv
+   DASHBOARD_USERNAME=drake
+   DASHBOARD_PASSWORD=<a unique randomly generated password>
+   DASHBOARD_NAME=Drake
+   DASHBOARD_TIMEZONE=America/New_York
+   DASHBOARD_ORIGIN=http://127.0.0.1:8787
+   DASHBOARD_DISCORD_INVITE=<your bot invite or Discord server link>
+   ~~~
+
+   Choose a password of at least 20 characters (the server requires at least 16). For example, generate one locally
+   with openssl rand -hex 24 and save it in your password manager. Do not send
+   it in chat or commit .env. The Discord link is optional; once the bot connects, the dashboard can build
+   a default invite link without requesting elevated permissions. Set your own
+   Discord invite or server link here to override it. The dashboard does not ask
+   for a bot token or administer Discord servers.
+
+4. Recreate the existing service with the testing image and optional dashboard
+   overlay:
+
+   ~~~sh
+   docker compose -f docker-compose.yml -f docker-compose.dashboard.yml pull casino-bot
+   docker compose -f docker-compose.yml -f docker-compose.dashboard.yml up -d --force-recreate casino-bot
+   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/
+   ~~~
+
+   The last command should return 401 without credentials. For a private
+   preview from your laptop, SSH-port-forward 8787 from the bot host and use
+   http://127.0.0.1:8787. The dashboard override stops publishing the base
+   Compose file's VNC port. Do not expose unauthenticated VNC to the internet.
+
+## Put it at casinoclaim.drakehooks.net
+
+1. Confirm you control drakehooks.net and that Cloudflare serves its DNS. If
+   you only have drakehooks.com on Cloudflare, you cannot publish a .net
+   hostname there without adding the .net zone or using a subdomain you
+   already control.
+2. **Before publishing the route**, create a Cloudflare Zero Trust **Access →
+   Applications → Add an application → Self-hosted** app for
+   casinoclaim.drakehooks.net. Add an **Allow** policy for your sign-in email
+   only, with no bypass rule. Use your preferred identity provider or One-Time PIN.
+3. In your tunnel's **Published application routes**, add
+   casinoclaim.drakehooks.net to service **HTTP → 127.0.0.1:8787**.
+   Enable **Protect with Access** for that route; select the Access application
+   above. The tunnel daemon needs to run on the bot host for this loopback
+   destination. If it runs in a separate container or LXC, localhost points to
+   that container instead: use a private Docker network with the recognized
+   service name, or run the daemon on the bot host. Do not expose 8787 publicly.
+4. Change the authoritative dashboard-secrets/.env entry to
+   DASHBOARD_ORIGIN=https://casinoclaim.drakehooks.net and run the same Compose
+   up --force-recreate command. The exact origin is required for browser writes.
+5. Check in a private browser window that Cloudflare blocks anonymous access,
+   then check that your allowed sign-in reaches the dashboard's own password
+   prompt. Keep both authentication layers on.
+
+[Cloudflare's self-hosted application and token validation guide](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)
+
+## Data and controls
+
+- **Credentials** are write-only in the dashboard. Managed site logins write
+  only their catalogued keys to dashboard-secrets/.env, the overlay's
+  authoritative .env. For changes to take effect, recreate **casino-bot** with
+  both Compose files; restarting an existing container does not reload
+  env_file. No credentials are copied into dashboard-state.json or returned
+  to the browser. Custom site credentials can be stored for reference but
+  are never used by the bot to sign in or submit anything.
+- **Config** writes existing settings to /config/config.toml. The bot reloads
+  it from disk; it does not accept raw TOML or arbitrary environment variables
+  through the browser. Enabling auto data clear can remove the bot's browser
+  data; leave it off unless you mean to use that feature.
+- **Start** starts or resumes scheduled jobs. **Pause** keeps their next run
+  times and lets the current browser job finish. **Stop** stops scheduling.
+  A Selenium job already in its worker can finish normally. Discord stays
+  online. This does not power off or restart the container.
+- **Countdowns** reflect a real timer the bot has reported in its configured
+  Discord channel. No timer is displayed for a site until the bot records one;
+  the bot's schedule interval isn't assumed to be the site's timer.
+- **Recorded balances** are the last recorded site figures, not live balances.
+  The dashboard reads explicit SC/redeemable balance labels if they appear in
+  a supported shared-browser run; it skips missing or ambiguous figures.
+  Use **Record balances** for everything else. The daily average is the mean
+  of recorded daily totals, not an earnings or profit estimate. **Overrides**
+  are separate and never overwrite recorded balances or their history. Total
+  account SC and redeemable SC are separate measures; do not add them together.
+- Site order, tracker entries, chart layouts, history, and timers persist in
+  dashboard-state.json in the existing config mount. Back this up alongside
+  TOML and protect the .env separately. Removing a tracker entry does not
+  delete its .env credentials, disable its scheduled run, or shut down an
+  account. Use the Config panel to change the bot's scheduled list.
