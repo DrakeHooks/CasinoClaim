@@ -9,6 +9,8 @@ from pathlib import Path
 
 import tomlkit
 
+from balance_gatherer import read_visible_balances
+
 
 _COUNTDOWN = re.compile(
     r"Next ([\w .'-]{1,50}) Bonus Available in:\s*"
@@ -158,62 +160,3 @@ def write_dashboard_config(path, data, baseline):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
-
-
-# Read only already-rendered account totals during existing first-party runs.
-# No new navigation, hidden state, form values, purchase, or redemption calls.
-_VISIBLE_BALANCES = r"""
-if (location.protocol !== 'https:' || location.port && location.port !== '443' ||
-    location.hostname.replace(/^www\./, '') !== arguments[0] ||
-    /\/(?:login|signin|sign-in|register|checkout|payment|verification)(?:\/|$)/i.test(location.pathname))
-    return {};
-const visible = e => e.getClientRects().length &&
-    !e.closest('[hidden], [inert], [aria-hidden="true"]') &&
-    e.checkVisibility({checkOpacity:true, checkVisibilityCSS:true});
-const nodes = document.querySelectorAll('header *, nav *, [role="banner"] *, ' +
-    '[data-testid="wallet"] *, [data-testid="account-balance"], [data-testid="redeemable-balance"]');
-const amount = '((?:\\d{1,3}(?:,\\d{3})+|\\d{1,9})(?:\\.\\d{1,2})?)';
-const labels = {
-    balance: /^(?:total )?(?:sc|sweeps?(?:takes)? coins?) balance$/i,
-    redeemable: /^(?:redeemable|available to redeem) (?:sc|sweeps?(?:takes)? coins?)(?: balance)?$/i,
-};
-const patterns = {
-    balance: new RegExp('^(?:total )?(?:sc|sweeps?(?:takes)? coins?) balance[ :–-]*' + amount + '(?:\\s*sc)?$', 'i'),
-    redeemable: new RegExp('^(?:redeemable|available to redeem) (?:sc|sweeps?(?:takes)? coins?)(?: balance)?[ :–-]*' + amount + '(?:\\s*sc)?$', 'i'),
-};
-const amounts = {balance:new Set(), redeemable:new Set()};
-const normalize = value => (value || '').replace(/\s+/g, ' ').trim();
-for (const node of nodes) {
-    if (!visible(node)) continue;
-    const value = normalize(node.innerText);
-    const label = normalize(node.getAttribute('aria-label'));
-    if (value.length > 100 || label.length > 100) continue;
-    for (const key of ['balance','redeemable']) {
-        let match = patterns[key].exec(label) || patterns[key].exec(value);
-        if (!match && labels[key].test(label)) {
-            match = new RegExp('^' + amount + '(?:\\s*sc)?$', 'i').exec(value);
-        }
-        if (match) amounts[key].add(Number(match[1].replace(/,/g, '')));
-    }
-}
-return Object.fromEntries(Object.entries(amounts).filter(([, values]) => values.size === 1)
-    .map(([key, values]) => [key, [...values][0]]));
-"""
-
-
-def read_visible_balances(driver, lobby_url):
-    from urllib.parse import urlsplit
-
-    url = urlsplit(lobby_url or "")
-    hostname = (url.hostname or "").removeprefix("www.")
-    if url.scheme != "https" or not hostname:
-        return {}
-    try:
-        amounts = driver.execute_script(_VISIBLE_BALANCES, hostname)
-    except Exception:
-        return {}
-    if not isinstance(amounts, dict):
-        return {}
-    return {key: value for key, value in amounts.items()
-            if key in {"balance", "redeemable"} and type(value) in (int, float)
-            and 0 <= value <= 999999999 and math.isfinite(value)}

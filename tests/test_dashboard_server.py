@@ -316,6 +316,27 @@ class DashboardTests(unittest.TestCase):
                  "include_overrides": False}
         self.assertEqual(self.request("POST", "/api/layout", {"layout": [chart]})[2]["layout"], [chart])
 
+    def test_auto_balances_update_once_without_touching_manual_override(self):
+        self.dashboard.record_balance("zula", balance=5, redeemable=2)
+        self.dashboard.record_balance("zula", balance=7)
+        self.dashboard.record_balance("chanced", balance=3)
+        state = self.state()
+        zula = next(site for site in state["sites"] if site["id"] == "zula")
+        self.assertEqual((zula["recorded_balance"], zula["recorded_redeemable"]), (7, 2))
+        self.assertEqual((zula["balance_source"], zula["redeemable_source"]), ("auto", "auto"))
+        self.assertGreater(zula["balance_recorded_at"], 0)
+        self.assertEqual(len(state["history"]), 1)
+        self.assertEqual(state["history"][-1]["total_balance"], 10)
+        self.request("POST", "/api/balance", {"action": "override", "id": "zula", "balance": 55})
+        self.dashboard.record_balance("zula", balance=9, redeemable=0)
+        self.request("POST", "/api/balance", {"action": "record", "id": "chanced", "balance": 4})
+        state = self.state()
+        zula = next(site for site in state["sites"] if site["id"] == "zula")
+        chanced = next(site for site in state["sites"] if site["id"] == "chanced")
+        self.assertEqual((zula["balance_override"], zula["recorded_balance"], zula["recorded_redeemable"]), (55, 9, 0))
+        self.assertEqual(chanced["balance_source"], "manual")
+        self.assertEqual(state["history"][-1]["total_balance"], 13)
+
     def test_workspace_retains_order_and_size_for_each_page(self):
         self.assertEqual(self.state()["workspace"], {})
         self.assertFalse(self.state_file.exists())

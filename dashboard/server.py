@@ -16,6 +16,7 @@ import re
 import stat
 import tempfile
 import threading
+import time
 import uuid
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -72,7 +73,11 @@ CONFIG_KEYS = {
     "autodataclear": ("enabled", "interval_minutes", "run_on_start"),
 }
 CASINO_CONFIG_KEYS = ("key", "display_name", "enabled", "interval_minutes")
-DATA_FIELDS = ("recorded_balance", "recorded_redeemable", "balance_override", "redeemable_override", "available_at")
+DATA_FIELDS = (
+    "recorded_balance", "recorded_redeemable", "balance_override", "redeemable_override", "available_at",
+    "balance_recorded_at", "redeemable_recorded_at", "balance_source", "redeemable_source",
+)
+BALANCE_FIELDS = {"recorded_balance": "balance", "recorded_redeemable": "redeemable"}
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
     "connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -579,7 +584,13 @@ class Dashboard:
                 site = self._find_site(candidate, id)
             except RequestError:
                 return
-            site.update({key: value for key, value in update.items() if value is not None})
+            recorded_at = int(time.time())
+            for key, value in update.items():
+                if value is not None:
+                    measure = BALANCE_FIELDS[key]
+                    site[key] = value
+                    site[f"{measure}_recorded_at"] = recorded_at
+                    site[f"{measure}_source"] = "auto"
             self._save_daily(candidate)
         self._mutate(record)
 
@@ -653,8 +664,14 @@ class Dashboard:
         if not values:
             raise RequestError("Enter or clear at least one balance.")
         def update(candidate):
-            self._find_site(candidate, body.get("id")).update(values)
+            site = self._find_site(candidate, body.get("id"))
+            site.update(values)
             if action == "record":
+                recorded_at = int(time.time())
+                for key, value in values.items():
+                    measure = BALANCE_FIELDS[key]
+                    site[f"{measure}_recorded_at"] = recorded_at if value is not None else None
+                    site[f"{measure}_source"] = "manual" if value is not None else None
                 self._save_daily(candidate)
         self._mutate(update)
 

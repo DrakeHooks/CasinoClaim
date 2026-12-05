@@ -10,6 +10,7 @@ import asyncio
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
+from balance_gatherer import balance_browser
 
 # ───────────────────────────────────────────────────────────
 # Config & Constants
@@ -63,7 +64,7 @@ async def spree_uc(ctx, channel: discord.abc.Messageable):
     username, password = SPREE_CRED.split(":", 1)
 
     try:
-        with SB(uc=True, headed=True) as sb:
+        with balance_browser(SB(uc=True, headed=True), "spree") as sb:
 
             # 1a) Navigate to site
             print("[Spree] Navigating to site...")

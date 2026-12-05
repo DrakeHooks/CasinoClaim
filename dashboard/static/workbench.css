@@ -170,3 +170,5 @@
 .projection-note{font-size:10px;color:var(--muted);line-height:1.4;margin:0}
 .projection-note a,.projection-empty a{color:var(--accent);text-underline-offset:2px}
 .projection-empty{border-top:1px solid var(--subline);padding:14px 0;color:var(--muted);font-size:12px;line-height:1.5}
+
+.balance-source{display:block;color:var(--muted);font:9px/1.25 var(--mono);margin-top:2px;overflow-wrap:anywhere}

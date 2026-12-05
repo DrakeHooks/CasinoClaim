@@ -163,6 +163,7 @@ def _casino_worker_busy() -> bool:
 # Debug helpers
 # ───────────────────────────────────────────────────────────
 from helperAPI import normalize_casino_key, run_with_periodic_screenshots
+from balance_gatherer import (capture_shared_balance, configure_balance_gatherer, manual_balance_site)
 
 
 # ───────────────────────────────────────────────────────────
@@ -554,9 +555,10 @@ def _run_runner_in_worker_thread(
         _ensure_chrome_session(f"before {label}")
 
         async def _inner():
-            result = await _maybe_await(runner(proxy_channel))
-            _dashboard_capture_balance(dashboard_site)
-            return result
+            try:
+                return await _maybe_await(runner(proxy_channel))
+            finally:
+                _dashboard_capture_balance(dashboard_site)
 
         return asyncio.run(_inner())
     except Exception as exc:
@@ -588,13 +590,12 @@ async def _run_entry_without_blocking_discord(entry: Any, channel: discord.abc.M
     if not RUN_CASINOS_IN_WORKER_THREAD:
         _ensure_chrome_session(f"before {entry.display_name}")
         try:
-            result = await entry.runner(channel)
-            _dashboard_capture_balance(entry.key)
-            return result
+            return await entry.runner(channel)
         except Exception as exc:
             _recover_chrome_after_error(entry.display_name, exc)
             raise
         finally:
+            _dashboard_capture_balance(entry.key)
             _recover_if_unhealthy_after_job(entry.display_name)
 
     main_loop = asyncio.get_running_loop()
@@ -645,8 +646,10 @@ def _run_manual_action_in_worker_thread(label: str, ctx: commands.Context, main_
         _ensure_chrome_session(f"before manual {label}")
 
         async def _inner():
-            result = action(proxy_ctx, proxy_channel)
-            return await _maybe_await(result)
+            try:
+                return await _maybe_await(action(proxy_ctx, proxy_channel))
+            finally:
+                _dashboard_capture_balance(manual_balance_site(getattr(ctx, "command", None)))
 
         return asyncio.run(_inner())
     except Exception as exc:
@@ -691,8 +694,7 @@ async def _run_manual_casino_command(ctx: commands.Context, label: str, action, 
     if not RUN_CASINOS_IN_WORKER_THREAD:
         try:
             _ensure_chrome_session(f"before manual {label}")
-            result = action(ctx, bot.get_channel(DISCORD_CHANNEL) or ctx.channel)
-            return await _maybe_await(result)
+            return await _maybe_await(action(ctx, bot.get_channel(DISCORD_CHANNEL) or ctx.channel))
         except Exception as e:
             _recover_chrome_after_error(f"manual {label}", e)
             print(f"[Manual] Error in {label}: {type(e).__name__}: {e}")
@@ -700,6 +702,7 @@ async def _run_manual_casino_command(ctx: commands.Context, label: str, action, 
             await ctx.send(f"⚠️ `{label}` error: `{type(e).__name__}: {e}`")
             return None
         finally:
+            _dashboard_capture_balance(manual_balance_site(getattr(ctx, "command", None)))
             _recover_if_unhealthy_after_job(f"manual {label}")
 
     main_loop = asyncio.get_running_loop()
@@ -4017,21 +4020,11 @@ _dashboard_connected = False
 _dashboard_paused = False
 _dashboard_stop_requested = False
 _dashboard_control_lock = None
-_dashboard_lobbies = {}
 
 
 def _dashboard_capture_balance(site):
-    # Only integrations that actually use the shared browser can supply
-    # these readings. Do not mistake some other site's open tab for telemetry.
-    if _dashboard is None or site not in _dashboard_lobbies or not driver:
-        return
-    from dashboard.bot_bridge import read_visible_balances
-    try:
-        values = read_visible_balances(driver, _dashboard_lobbies[site])
-        if values:
-            _dashboard.record_balance(site, **values)
-    except (OSError, ValueError):
-        logging.warning("[Dashboard] Unable to record account totals.")
+    if _dashboard is not None and site:
+        capture_shared_balance(site, driver)
 
 
 def _publish_dashboard_state():
@@ -4108,7 +4101,7 @@ def _dashboard_config_write(data):
 
 
 def _start_private_dashboard():
-    global _dashboard, _dashboard_countdown_event, _dashboard_lobbies
+    global _dashboard, _dashboard_countdown_event
     if not os.getenv("DASHBOARD_PASSWORD"):
         return
     try:
@@ -4116,20 +4109,13 @@ def _start_private_dashboard():
         from dashboard.catalog import CATALOG
         from dashboard.server import Dashboard
         _dashboard_countdown_event = countdown_event
-        shared_browser_sites = {
-            "realprize", "lonestar", "nolimitcoins", "funrize", "globalpoker",
-            "jefebet", "jumbo", "chipnwin", "wildworld", "gains", "stormrush",
-            "scarletsands", "playtana", "cashoomo", "taofortune", "sweepjungle",
-            "zumo", "jollysweeps", "sweepico", "sweepshark",
-        }
-        _dashboard_lobbies = {site["id"]: site["url"] for site in CATALOG
-                              if site["id"] in shared_browser_sites and site["url"]}
         instance = Dashboard(
             _dashboard_config_read, _dashboard_config_write,
             _dashboard_request_control, catalog=CATALOG,
         )
         if instance.start():
             _dashboard = instance
+            configure_balance_gatherer(CATALOG, instance.record_balance)
     except (ImportError, OSError, ValueError):
         logging.exception("[Dashboard] Could not start the private dashboard; Discord can still run.")
 

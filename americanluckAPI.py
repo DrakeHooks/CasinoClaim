@@ -29,6 +29,7 @@ from typing import List, Optional
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
+from balance_gatherer import balance_browser
 from claim_state import accept_cookie_banner, reward_success_signatures, wait_for_daily_confirmation
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webelement import WebElement
@@ -1149,7 +1150,7 @@ async def americanluck_uc(
     sb: Optional[SB] = None
 
     try:
-        with SB(uc=True, headed=True) as sb:
+        with balance_browser(SB(uc=True, headed=True), "americanluck") as sb:
             # ── Step 1: login ──
 
             sb.uc_open_with_reconnect(LOGIN_URL, 8)

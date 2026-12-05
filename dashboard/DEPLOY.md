@@ -99,13 +99,20 @@ volume. Run the commands on the bot host, not on your laptop.
 - **Countdowns** reflect a real timer the bot has reported in its configured
   Discord channel. No timer is displayed for a site until the bot records one;
   the bot's schedule interval isn't assumed to be the site's timer.
-- **Recorded balances** are the last recorded site figures, not live balances.
-  The dashboard reads explicit SC/redeemable balance labels if they appear in
-  a supported shared-browser run; it skips missing or ambiguous figures.
-  Use **Record balances** for everything else. The daily average is the mean
-  of recorded daily totals, not an earnings or profit estimate. **Overrides**
-  are separate and never overwrite recorded balances or their history. Total
-  account SC and redeemable SC are separate measures; do not add them together.
+- **Recorded balances** update during existing scheduled runs and site
+  commands, including supported sites that open their own browser. The bot
+  reads the site's visible wallet on a verified first-party page. On Zula it
+  can also try a recognized GC/SC display switch and restore the original
+  setting. Ambiguous, missing, and hidden values are skipped. A site with
+  no bot integration still needs manual entry.
+- Account SC and redeemable SC are separate. The latter must be explicitly
+  identified and is never inferred from the former. The current aggregate
+  sums each site's latest known reading once; it is not earnings or an
+  amount added on every run. Daily history holds one recorded snapshot
+  per day. Both timestamps and manual/automatic sources are shown. **Record
+  balance** can fill a gap; a later verified reading can replace it.
+  **Manual override** remains in place across automatic reads and does
+  not change recorded history.
 - Site order, tracker entries, chart layouts, history, and timers persist in
   dashboard-state.json in the existing config mount. Back this up alongside
   TOML and protect the .env separately. Removing a tracker entry does not

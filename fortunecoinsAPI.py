@@ -19,6 +19,7 @@ from pathlib import Path
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
+from balance_gatherer import balance_browser
 from claim_state import accept_cookie_banner, login_form_visible
 
 
@@ -616,7 +617,7 @@ def fortunewins_uc_blocking(
     notify(main_loop, channel, "Launching **Fortune Wins** (UC)...")
 
     try:
-        with SB(uc=True, headed=True) as sb:
+        with balance_browser(SB(uc=True, headed=True), "fortunecoins") as sb:
             result = run_claim_flow(sb)
 
             if result == "claimed":

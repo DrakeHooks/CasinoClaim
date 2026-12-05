@@ -172,10 +172,18 @@ function renderSites() {
   });
   const amount = (site, key, name) => {
     const data = effective(site, key);
-    return el('span', { class: 'balance-reading', title: name + (data.overridden ? ' · Manual override' : '') },
+    const at = site[key + '_recorded_at'];
+    const source = site[key + '_source'];
+    const date = finite(at) && at > 0 ? new Date(at * 1000) : null;
+    const note = date && Number.isFinite(date.getTime()) && (source === 'auto' || source === 'manual')
+      ? (source === 'auto' ? 'Auto' : 'Manual') + ' · ' +
+        new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}).format(date)
+      : '';
+    return el('span', { class: 'balance-reading', title: name + (data.overridden ? ' · Manual override' : note ? ' · ' + note : '') },
       el('span', { class: 'small' }, name),
       el('strong', {}, units(data.value)),
-      data.overridden ? el('i', { class: 'override' }, 'Override') : null);
+      data.overridden ? el('i', { class: 'override' }, 'Override') :
+        note && finite(data.value) ? el('time', { class: 'balance-source', datetime: date.toISOString() }, note) : null);
   };
   const balances = shown.map(({site}) => row(
     el('span', { class: 'row-title' }, site.name),
@@ -345,7 +353,7 @@ function editCredentials(site) {
 }
 function editBalance(site) {
   const modes = el('select', { name: 'action' }, option('record', 'Record balance'), option('override', 'Manual override'));
-  const tracker = el('p', { class: 'dialog-hint' }, 'A recorded balance is kept in daily history. Leave a value blank when it’s unknown.');
+  const tracker = el('p', { class: 'dialog-hint' }, 'A recorded balance is kept in daily history. A verified automatic reading can replace it. Leave a value blank to clear it.');
   const opts = { type: 'number', step: '0.01', min: '0', inputmode: 'decimal' };
   const balance = field('balance', 'Account balance (SC)', opts);
   const redeemable = field('redeemable', 'Redeemable balance (SC)', opts);
@@ -353,8 +361,8 @@ function editBalance(site) {
     const record = modes.value === 'record';
     balance.lastElementChild.value = (record ? site.recorded_balance : site.balance_override) ?? '';
     redeemable.lastElementChild.value = (record ? site.recorded_redeemable : site.redeemable_override) ?? '';
-    tracker.textContent = record ? 'A recorded balance is kept in daily history. Leave a value blank when it’s unknown.' :
-      'An override affects current totals and pie charts without rewriting recorded history. Leave an override blank to clear it.';
+    tracker.textContent = record ? 'A recorded balance is kept in daily history. A verified automatic reading can replace it. Leave a value blank to clear it.' :
+      'An override stays in place after automatic reads. It affects current totals without rewriting history. Leave it blank to clear it.';
   };
   modes.addEventListener('change', sync);
   sync();

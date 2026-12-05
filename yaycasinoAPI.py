@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
+from balance_gatherer import balance_browser
 
 load_dotenv()
 
@@ -406,7 +407,7 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
     username, password = YAY_CRED.split(":", 1)
 
     try:
-        with SB(uc=True, headed=True) as sb:
+        with balance_browser(SB(uc=True, headed=True), "yaycasino") as sb:
 
             # 1) Login
             sb.uc_open_with_reconnect(LOGIN_URL, 4)

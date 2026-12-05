@@ -19,6 +19,7 @@ from typing import Optional, Tuple, List
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
+from balance_gatherer import balance_browser
 
 
 load_dotenv()
@@ -767,7 +768,7 @@ async def winbonanza_casino(ctx=None, driver=None, channel: Optional[discord.abc
     await channel.send("Launching **WinBonanza** (UC)...")
 
     try:
-        with SB(uc=True, headed=True) as sb:
+        with balance_browser(SB(uc=True, headed=True), "winbonanza") as sb:
             try:
                 result = run_claim_flow(sb)
 
@@ -849,7 +850,7 @@ async def claim_winbonanza(
 
 
 if __name__ == "__main__":
-    with SB(uc=True, headed=True) as sb:
+    with balance_browser(SB(uc=True, headed=True), "winbonanza") as sb:
         opened = open_login_page(sb)
         print("Opened:", opened, get_current_url(sb))
         sleep(10)

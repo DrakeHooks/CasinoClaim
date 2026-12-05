@@ -16,6 +16,7 @@ from uuid import uuid4
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
+from balance_gatherer import balance_browser
 from claim_state import reward_success_signatures
 
 load_dotenv()
@@ -1642,7 +1643,7 @@ def _wait_for_claim_result(
 async def _report_browser_errors(channel):
     # Catch a crash inside the context so Chrome is still available for the
     # diagnostic; the browser is already closed in an outer exception handler.
-    with SB(uc=True, headed=True) as sb:
+    with balance_browser(SB(uc=True, headed=True), "sportzino") as sb:
         evidence = _StatusEvidence(sb, channel)
         try:
             yield sb, evidence
