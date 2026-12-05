@@ -21,7 +21,7 @@ _COUNTDOWN_ALIASES = {
     "crowncoins": "crowncoins", "dingdingding": "dingdingding",
     "nolimitcoins": "nolimitcoins", "luckybird": "luckybird", "yaycasino": "yaycasino",
     "spinpals": "spinpals", "spree": "spree", "stake": "stake", "spinquest": "spinquest",
-    "funrize": "funrize", "fortunewheelz": "fortunewheelz",
+    "funrize": "funrize", "fortunewheelz": "fortunewheelz", "jumbo": "jumbo", "jumbo88": "jumbo",
 }
 
 
