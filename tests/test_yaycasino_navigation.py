@@ -23,12 +23,15 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.form = {"email": self.email, "password": self.password, "submit": self.submit, "ready": True}
         self.force_missing_form = False
         self.verification = False
+        self.daily_timer = []
         self.force_enter_failure = False
         self.authenticated = False
         self.rejected = False
         self.stay_on_login = False
 
         def script_result(script, *_):
+            if script == api._DAILY_TIMER_SCAN:
+                return self.daily_timer
             if script == api._LOGIN_SCAN:
                 signed_in = self.authenticated or (self.completed_signin() and not self.stay_on_login)
                 return {
@@ -294,6 +297,47 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assert_login_attachment()
         self.submit.click.assert_not_called()
         self.collect.click.assert_not_called()
+
+    async def test_locked_daily_timer_uses_standard_discord_message(self):
+        self.daily_timer = ["Unlocks in 21h 26m 58s"]
+        self.replacements["daily_card_snapshot"].return_value = {
+            "card": {"button": None, "enabled": 0, "unavailable": False}
+        }
+        await api.yaycasino_uc(None, self.channel)
+        self.channel.send.assert_awaited_with("Next Yay Casino Bonus Available in: 21:26:58")
+        self.collect.click.assert_not_called()
+
+    async def test_invalid_or_zero_timer_keeps_existing_fallback(self):
+        self.daily_timer = ["Unlocks in 00:00:00"]
+        self.replacements["daily_card_snapshot"].return_value = {
+            "card": {"button": None, "enabled": 0, "unavailable": True}
+        }
+        with patch.object(api, "_send_status_shot", new_callable=AsyncMock) as status:
+            await api.yaycasino_uc(None, self.channel)
+        self.assertEqual(status.await_args.args[2], "Yay Casino Daily Bonus Unavailable.")
+        self.collect.click.assert_not_called()
+
+    async def test_eligible_daily_collect_takes_precedence_over_countdown(self):
+        self.daily_timer = ["Unlocks in 1h 1m"]
+        self.replacements["wait_for_daily_confirmation"].side_effect = (
+            lambda sb, before, observe: observe(sb)
+        )
+        with patch.object(api, "_send_status_shot", new_callable=AsyncMock) as status:
+            await api.yaycasino_uc(None, self.channel)
+        self.collect.click.assert_called_once()
+        self.assertEqual(status.await_args.args[2], "Yay Casino Daily Bonus Unverified.")
+
+    def test_countdown_parses_shorthands_and_rejects_unrelated_text(self):
+        for text, expected in [
+            ("Unlocks in21h26m58s", "21:26:58"),
+            ("Unlocks in 59s", "00:00:59"),
+            ("Unlocks in 09:05:03", "09:05:03"),
+            ("Unlocks in 21h 61m 00s", None),
+            ("Google Connect unlocks in 3h", None),
+            ("Unlocks in", None),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(api._format_daily_countdown(text), expected)
 
     def test_origin_validation_is_exact(self):
         for url in (

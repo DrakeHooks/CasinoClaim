@@ -5,6 +5,7 @@
 
 import io
 import os
+import re
 import tempfile
 from urllib.parse import urlsplit
 import discord
@@ -35,6 +36,7 @@ LOGIN_POLLS = 20
 LOGIN_RESULT_POLLS = 40
 LOGIN_POLL_INTERVAL = 0.5
 
+COUNTDOWN_XPATH = "/html/body/div[6]/div/div[1]/div/div/div[2]/div[3]/div[2]/div[1]/div[1]/div"
 COIN_STORE_BTN_XPATH = "/html/body/div[1]/div[2]/main/div[1]/div/nav/div[2]/button"
 
 
@@ -403,6 +405,89 @@ def _close_popups_flexible(sb: SB):
 # Daily Bonus candidacy and verification
 # ───────────────────────────────────────────────────────────
 
+# The clock is a sibling of the daily reward tile, not its child.
+_DAILY_TIMER_SCAN = r"""
+const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+const visible = e => !!(e && e.getClientRects().length &&
+    !e.closest('[hidden], [inert], [aria-hidden="true"]') &&
+    e.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}));
+const all = (root, q) => [...root.querySelectorAll(q)].filter(visible);
+const names = 'h1,h2,h3,h4,h5,h6,[role="heading"],p,span,div';
+const controls = 'button, [role="button"], input[type="button"], input[type="submit"]';
+const label = e => norm(e.getAttribute('aria-label') || e.innerText || e.value);
+const wrapper = '.daily-bonus-box-wrap, [data-sentry-component="DailyBonusBox"]';
+const timerSelector = '.daily-bonus-rolling-timers .countdown-timer, ' +
+    '.countdown-timer, [data-sentry-component="CountdownTimer"]';
+const clockText = /^unlocks in(?:\s|(?=\d))/i;
+const incompatible = /\b(?:google (?:connect|grab)|checkout|buy now|special offer|free spins)\b/i;
+const candidates = new Map();
+const add = (element, score) => {
+    if (!visible(element)) return;
+    const value = norm(element.innerText);
+    if (!clockText.test(value) || value.length > 70) return;
+    const wrapped = element.closest(wrapper);
+    const base = wrapped || element.parentElement;
+    for (let root = base, i = 0; root && i < 5 && root !== document.body;
+         root = wrapped ? null : root.parentElement, i++) {
+        const valueInRoot = norm(root.innerText);
+        if (valueInRoot.length > 650 || incompatible.test(valueInRoot)) break;
+        if (!all(root, names).some(e => /^daily bonus$/i.test(norm(e.innerText)))) continue;
+        const collect = all(root, controls).filter(e =>
+            /^(?:(?:collect|claim)(?: now| daily bonus)?|(?:already )?(?:collected|claimed))$/i.test(label(e)));
+        if (collect.length !== 1) continue;
+        const button = collect[0];
+        const locked = button.closest(':disabled, [aria-disabled="true"], [disabled]') ||
+            /^(?:already )?(?:collected|claimed)$/i.test(label(button));
+        if (!locked) break;
+        candidates.set(element, {value, score:score + (wrapped ? 20 : 0)});
+        break;
+    }
+};
+for (const element of all(document, timerSelector)) {
+    add(element, element.closest('.daily-bonus-rolling-timers') ? 30 : 20);
+}
+const fallback = document.evaluate(arguments[0], document, null,
+    XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+if (fallback && !candidates.has(fallback)) add(fallback, 10);
+
+const rows = [...candidates.values()];
+const top = Math.max(...rows.map(row => row.score));
+return [...new Set(rows.filter(row => row.score === top).map(row => row.value))];
+"""
+
+_CLOCK_UNITS = re.compile(
+    r"unlocks\s+in\s*(?:(\d{1,3})\s*h\s*)?(?:(\d{1,2})\s*m\s*)?(?:(\d{1,2})\s*s\s*)?",
+    re.IGNORECASE,
+)
+_CLOCK_COLON = re.compile(r"unlocks\s+in\s*(\d{1,3}):(\d{2}):(\d{2})", re.IGNORECASE)
+
+
+def _format_daily_countdown(value):
+    if not isinstance(value, str):
+        return None
+    match = _CLOCK_COLON.fullmatch(value.strip()) or _CLOCK_UNITS.fullmatch(value.strip())
+    if not match or not any(match.groups()):
+        return None
+    h, m, sec = (int(part or 0) for part in match.groups())
+    if m >= 60 or sec >= 60 or h + m + sec == 0:
+        return None
+    return f"{h:02d}:{m:02d}:{sec:02d}"
+
+
+def _read_daily_countdown(sb: SB):
+    _require_yay_origin(sb)
+    try:
+        raw = sb.execute_script(_DAILY_TIMER_SCAN, COUNTDOWN_XPATH)
+    except Exception as error:
+        _require_yay_origin(sb)
+        print(f"[YayCasino] Countdown observation failed: {type(error).__name__}")
+        return None
+    _require_yay_origin(sb)
+    if not isinstance(raw, list) or len(raw) != 1:
+        return None
+    return _format_daily_countdown(raw[0])
+
+
 def _daily_unavailable(sb: SB) -> bool:
     _require_yay_origin(sb)
     card = daily_card_snapshot(sb).get("card")
@@ -465,6 +550,12 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
             # 4) Click Collect / Claim only inside an identified Daily Bonus card
             _close_popups_flexible(sb)
             card = _find_daily_card(sb)
+            # A valid locked daily clock is more useful than an unavailable
+            # screenshot, but it never overrides a claimable daily candidate.
+            countdown = _read_daily_countdown(sb)
+            if countdown and (not card or not card["enabled"]):
+                await channel.send(f"Next Yay Casino Bonus Available in: {countdown}")
+                return
             if card is None:
                 print("[YayCasino] No unique Daily Bonus card identified.")
                 await _send_status_shot(sb, channel, "Yay Casino Daily Bonus Unverified.", "yaycasino_no_card")
