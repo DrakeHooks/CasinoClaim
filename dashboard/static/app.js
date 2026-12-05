@@ -91,7 +91,7 @@ function updateStatus() {
   const controlState = state.bot?.state || 'unknown';
   $('bot-state').textContent = labelize(controlState);
   for (const btn of $('controls').querySelectorAll('button')) {
-    btn.disabled = controlState === 'unknown' ||
+    btn.disabled = !connected || controlState === 'unknown' ||
       (btn.dataset.control === 'start' && controlState === 'running') ||
       (btn.dataset.control === 'pause' && controlState !== 'running') ||
       (btn.dataset.control === 'stop' && controlState === 'stopped');
@@ -137,38 +137,54 @@ function tick() {
 }
 function renderSites() {
   const sites = state.sites || [];
+  const filter = $('site-filter').value.trim().toLowerCase();
+  const shown = sites.map((site, i) => ({site, i}))
+    .filter(({site}) => !filter || site.name.toLowerCase().includes(filter));
   $('open-all').disabled = !sites.some(s => safeURL(s.url));
-  if (!sites.length) {
-    setNode('site-list', el('p', { class: 'empty' }, 'No sites yet. Add a supported casino or a custom lobby.'));
+  if (!shown.length) {
+    const empty = filter ? 'No matching sites.' : 'No sites yet. Add a site from the API panel.';
+    for (const id of ['site-list', 'balance-list', 'credential-list'])
+      setNode(id, el('p', { class: 'empty' }, empty));
     return;
   }
-  const columns = ['Casino', 'Account balance', 'Redeemable', 'Next bonus', 'Manage'];
-  const amountCell = (site, key, descript) => {
-    const data = effective(site, key);
-    return el('td', { class: 'numeric', 'data-label': descript }, units(data.value),
-      data.overridden ? el('span', { class: 'override' }, 'Manual override') : null);
-  };
-  const rows = sites.map((site, i) => {
-    const custom = site.id.startsWith('custom-');
-    const canManageCredentials = !!site.credential_key;
-    const credential = canManageCredentials ? (site.credentials_configured ? 'Credentials saved' : 'No credentials saved') : 'No managed credentials';
+  const mode = site => site.id.startsWith('custom-') ? 'Custom' :
+    ({command: 'Command only', tracker: 'Tracker only', legacy: 'Legacy'})[site.mode] || 'Scheduled';
+  const row = (...children) => el('li', { class: 'data-row' }, children);
+  const directory = shown.map(({site, i}) => {
     const lobby = safeURL(site.url) ? ext(site.name, site.url, 'row-title') : el('span', { class: 'row-title' }, site.name);
-    return el('tr', {},
-      el('td', {}, lobby, el('p', { class: 'small', title: site.note || null },
-        [custom ? 'Custom' : site.mode === 'command' ? 'Command only' : site.mode === 'tracker' ? 'Tracker only' : site.mode === 'legacy' ? 'Legacy' : '', credential].filter(Boolean).join(' · '))),
-      amountCell(site, 'balance', 'Account balance'), amountCell(site, 'redeemable', 'Redeemable'),
-      el('td', { class: 'timer-cell', 'data-label': 'Next bonus' }, site.available_at == null ? '—' : el('span', { class: 'timer', 'data-deadline': site.available_at, title: 'Last recorded site countdown' }, formatCountdown(site.available_at))),
-      el('td', {},
-        el('div', { class: 'action-buttons' },
-          button('Balances', () => editBalance(site), { 'aria-label': 'Balances for ' + site.name }),
-          button('Credentials', () => editCredentials(site), { disabled: !canManageCredentials, 'aria-label': 'Credentials for ' + site.name }),
-          el('div', { class: 'arrows' },
-            button('↑', () => relocateSite(site.id, 'up'), { disabled: i === 0, 'aria-label': 'Move ' + site.name + ' up' }),
-            button('↓', () => relocateSite(site.id, 'down'), { disabled: i === sites.length - 1, 'aria-label': 'Move ' + site.name + ' down' })),
-          button('Remove', () => removeSite(site), { 'aria-label': 'Remove ' + site.name }))));
+    return row(
+      el('div', { class: 'row-name' }, lobby, el('p', { class: 'small', title: site.note || null }, mode(site))),
+      el('span', { class: 'row-time' }, site.available_at == null ?
+        el('span', { class: 'quiet', 'aria-label': 'No countdown recorded' }, '—') :
+        el('span', { class: 'timer', 'data-deadline': site.available_at, title: 'Last recorded site countdown' }, formatCountdown(site.available_at))),
+      el('div', { class: 'row-tools' },
+        button('↑', () => relocateSite(site.id, 'up'), { class: 'quiet-button', disabled: i === 0, 'aria-label': 'Move ' + site.name + ' up', title: 'Move up' }),
+        button('↓', () => relocateSite(site.id, 'down'), { class: 'quiet-button', disabled: i === sites.length - 1, 'aria-label': 'Move ' + site.name + ' down', title: 'Move down' }),
+        button('×', () => removeSite(site), { class: 'quiet-button remove-site', 'aria-label': 'Remove ' + site.name, title: 'Remove site' })));
   });
-  setNode('site-list', el('div', { class: 'table-wrap' },
-    el('table', { 'aria-label': 'Casino sites' }, el('thead', {}, el('tr', {}, columns.map(c => el('th', { scope: 'col' }, c)))), el('tbody', {}, rows))));
+  const amount = (site, key, name) => {
+    const data = effective(site, key);
+    return el('span', { class: 'balance-reading', title: name + (data.overridden ? ' · Manual override' : '') },
+      el('span', { class: 'small' }, name),
+      el('strong', {}, units(data.value)),
+      data.overridden ? el('i', { class: 'override' }, 'Override') : null);
+  };
+  const balances = shown.map(({site}) => row(
+    el('span', { class: 'row-title' }, site.name),
+    el('div', { class: 'balance-readings' }, amount(site, 'balance', 'Account'), amount(site, 'redeemable', 'Redeemable')),
+    button('Edit', () => editBalance(site), { class: 'quiet-button', 'aria-label': 'Balances for ' + site.name })));
+  const credentials = shown.map(({site}) => {
+    const managed = !!site.credential_key;
+    const status = managed ? (site.credentials_configured ? 'Saved' : 'Not set') : 'Not managed';
+    return row(
+      el('div', { class: 'row-name' }, el('span', { class: 'row-title' }, site.name),
+        el('span', { class: 'small credential-status' }, status)),
+      managed ? button('Edit', () => editCredentials(site), { class: 'quiet-button', 'aria-label': 'Credentials for ' + site.name }) :
+        el('span', { class: 'quiet', 'aria-hidden': 'true' }, '—'));
+  });
+  setNode('site-list', el('ul', { 'aria-label': 'Casino sites', class: 'api-rows' }, directory));
+  setNode('balance-list', el('ul', { 'aria-label': 'Casino balances', class: 'balance-rows' }, balances));
+  setNode('credential-list', el('ul', { 'aria-label': 'Casino credentials', class: 'credential-rows' }, credentials));
 }
 
 function dialogForm(heading, hint, fields, submitText, submit) {
@@ -398,7 +414,7 @@ function trendChart() {
 }
 function chartCard(item, i, siblingCount) {
   const movement = el('select', { 'aria-label': 'Move ' + chartLabels[item.type] + ' to another section' },
-    option('top', 'Overview'), option('main', 'Charts'), option('bottom', 'Below settings'));
+    option('top', 'Balances'), option('main', 'API'), option('bottom', 'Credentials'));
   movement.value = zoneOf(item);
   movement.addEventListener('change', () => changeChart(item.id, movement.value));
   const grip = el('span', { class: 'small handle', draggable: true, title: 'Drag chart; keyboard users can use the buttons below',
@@ -539,6 +555,37 @@ $('controls').querySelectorAll('button').forEach(btn => {
 $('add-site').addEventListener('click', addSite);
 $('add-chart').addEventListener('click', addChart);
 $('open-all').addEventListener('click', openAll);
+$('site-filter').addEventListener('input', () => { if (state) { renderSites(); tick(); } });
+
+const board = $('console');
+const sectionLinks = [...document.querySelectorAll('.section-nav a')];
+const panes = [...board.querySelectorAll('.pane')];
+const choosePanel = id => {
+  for (const link of sectionLinks) {
+    if (link.hash === '#' + id) link.setAttribute('aria-current', 'location');
+    else link.removeAttribute('aria-current');
+  }
+};
+choosePanel('balances');
+for (const link of sectionLinks) {
+  link.addEventListener('click', event => {
+    const pane = $(link.hash.slice(1));
+    if (!pane) return;
+    event.preventDefault();
+    pane.focus({ preventScroll: true });
+    choosePanel(pane.id);
+    if (board.scrollWidth > board.clientWidth + 5) {
+      const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+      board.scrollTo({left: pane.offsetLeft, behavior});
+    }
+  });
+}
+board.addEventListener('scroll', event => {
+  if (event.target !== board || board.scrollWidth <= board.clientWidth + 5) return;
+  const closest = panes.reduce((best, pane) =>
+    Math.abs(pane.offsetLeft - board.scrollLeft) < Math.abs(best.offsetLeft - board.scrollLeft) ? pane : best);
+  choosePanel(closest.id);
+}, { passive: true });
 $('config-form').addEventListener('submit', submitConfig);
 $('config-details').addEventListener('toggle', () => {
   if (!state || !$('config-details').open) return;
