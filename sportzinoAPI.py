@@ -3,10 +3,14 @@
 # Sportzino API (SeleniumBase UC)
 # Simple login, intelligent Progressive Daily Bonus candidacy, and verified claiming.
 
+import io
 import os
 import re
 import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
 
 import discord
 from dotenv import load_dotenv
@@ -297,6 +301,68 @@ def _is_authenticated(sb: SB) -> bool:
 # Screenshot helper
 # ───────────────────────────────────────────────────────────
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_STATUS_MASK = """
+const style = document.createElement('style');
+style.textContent = 'input, textarea, select, [contenteditable], iframe, object, embed ' +
+    '{ visibility: hidden !important; }';
+document.documentElement.appendChild(style);
+return style;
+"""
+_STATUS_MASK_ACTIVE = """
+return !!arguments[0]?.isConnected &&
+    [...document.querySelectorAll('input, textarea, select, [contenteditable], iframe, object, embed')]
+        .every(e => ['hidden', 'collapse'].includes(getComputedStyle(e).visibility));
+"""
+
+
+def _on_screenshot_origin(sb: SB) -> bool:
+    try:
+        url = urlsplit(sb.get_current_url())
+        return (url.scheme == "https" and url.hostname in {"sportzino.com", "www.sportzino.com"}
+                and url.port in (None, 443) and url.username is None and url.password is None)
+    except Exception:
+        return False
+
+
+def _valid_png(image):
+    return isinstance(image, bytes) and len(image) > len(_PNG_SIGNATURE) and image.startswith(_PNG_SIGNATURE)
+
+
+def _capture_status_png(sb: SB):
+    if not _on_screenshot_origin(sb):
+        return None
+    mask = None
+    try:
+        mask = sb.execute_script(_STATUS_MASK)
+        if not _on_screenshot_origin(sb) or sb.execute_script(_STATUS_MASK_ACTIVE, mask) is not True:
+            return None
+        try:
+            image = sb.driver.get_screenshot_as_png()
+        except Exception as error:
+            print(f"[Sportzino] WebDriver screenshot failed: {type(error).__name__}")
+            image = None
+        if not _valid_png(image):
+            if not _on_screenshot_origin(sb) or sb.execute_script(_STATUS_MASK_ACTIVE, mask) is not True:
+                return None
+            # SeleniumBase expects the filename and directory separately.
+            with tempfile.TemporaryDirectory(prefix="sportzino-shot-") as folder:
+                sb.save_screenshot("status.png", folder=folder)
+                image = (Path(folder) / "status.png").read_bytes()
+
+        if _valid_png(image) and _on_screenshot_origin(sb) and sb.execute_script(_STATUS_MASK_ACTIVE, mask) is True:
+            return image
+    except Exception as error:
+        print(f"[Sportzino] Screenshot capture failed: {type(error).__name__}")
+    finally:
+        if mask is not None:
+            try:
+                sb.execute_script("arguments[0].remove();", mask)
+            except Exception:
+                pass
+    return None
+
+
 async def _send_screenshot(
     sb: SB,
     channel: discord.abc.Messageable,
@@ -304,38 +370,26 @@ async def _send_screenshot(
     prefix: str,
     discord_message: Optional[str] = None,
 ):
-    """
-    Print detailed diagnostics locally; send one concise status and screenshot.
-    """
+    """Send one concise status with a masked screenshot when available."""
     print(caption)
     status = discord_message or (
         "Sportzino Login Failed." if "login" in prefix or "session_lost" in prefix
         else "Sportzino Daily Bonus Unverified."
     )
-
-    fd, path = tempfile.mkstemp(
-        prefix=f"{prefix}_",
-        suffix=".png",
-        dir="/tmp",
-    )
-    os.close(fd)
-
-    try:
-        sb.save_screenshot(path)
-
-        await channel.send(status, file=discord.File(path))
-    except Exception as error:
-        print(f"[Sportzino][SCREENSHOT ERROR] {error}")
-        await channel.send(status)
-    finally:
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-        except Exception as cleanup_error:
-            print(
-                "[Sportzino][SCREENSHOT CLEANUP ERROR] "
-                f"{cleanup_error}"
-            )
+    image = _capture_status_png(sb)
+    if image:
+        with io.BytesIO(image) as payload:
+            attachment = discord.File(payload, filename=f"{prefix}.png")
+            try:
+                await channel.send(status, file=attachment)
+            except discord.HTTPException as error:
+                # Discord may reject attachments when the bot lacks Attach Files.
+                print(f"[Sportzino] Discord screenshot upload rejected: HTTP {error.status}")
+            else:
+                return
+            finally:
+                attachment.close()
+    await channel.send(status)
 
 
 # ───────────────────────────────────────────────────────────
@@ -1534,6 +1588,20 @@ def _wait_for_claim_result(
             'reason':'Claim clicked, but no reliable confirmation was observed',
             'evidence':'No automatic second click was performed'}
 
+@asynccontextmanager
+async def _report_browser_errors(channel):
+    # Catch a crash inside the context so Chrome is still available for the
+    # diagnostic; the browser is already closed in an outer exception handler.
+    with SB(uc=True, headed=True) as sb:
+        try:
+            yield sb
+        except Exception as error:
+            await _send_screenshot(
+                sb, channel, f"[Sportzino] Automation failed: {type(error).__name__}",
+                "sportzino_error",
+            )
+
+
 async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
     """
     Sportzino via SeleniumBase UC.
@@ -1542,8 +1610,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
     - The surrounding command/worker may send its normal launch messages.
     - On success, send: Sportzino Daily Bonus Claimed!
     - When unavailable, send: Sportzino Daily Bonus Unavailable.
-    - Send the final screenshot after the status message.
-    - Unverified results and login failures get a concise status.
+    - Attach a masked screenshot to the final status when safe to capture.
     - Detailed scoring and errors are printed locally.
 
     Claim safety:
@@ -1563,10 +1630,8 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
         return
 
     username, password = SPORTZINO_CRED.split(":", 1)
-    sb: Optional[SB] = None
-
     try:
-        with SB(uc=True, headed=True) as sb:
+        async with _report_browser_errors(channel) as sb:
             # ── Step 1: login ──
 
             login_result = _login(sb, username, password)
@@ -1798,19 +1863,5 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             )
 
     except Exception as error:
-        print(f"[Sportzino][ERROR] Exception during automation: {error}")
-
-        try:
-            if sb is not None:
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    f"[Sportzino][ERROR] Automation crashed: {error}",
-                    "sportzino_error",
-                )
-        except Exception as reporting_error:
-            print(
-                "[Sportzino][ERROR] Failed while reporting crash: "
-                f"{reporting_error}"
-            )
-
+        print(f"[Sportzino] Browser or status delivery failed: {type(error).__name__}")
+        await channel.send("Sportzino Daily Bonus Unverified.")
