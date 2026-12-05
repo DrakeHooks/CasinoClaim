@@ -235,6 +235,60 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertNotIn("secret", body["error"])
 
+    def test_redemptions_private_editable_and_independent_of_sites(self):
+        for path in ("/redemptions", "/redemptions.js", "/redemptions.css", "/api/redemptions"):
+            self.assertEqual(self.request("GET", path, header=False)[0], 401)
+        path = "/api/redemptions"
+        draft = {"action": "add", "site": "Zula", "kind": "redemption", "date": "2026-12-05",
+                 "amount": "123.45", "status": "pending", "note": "owner-only note"}
+        self.assertEqual(self.request("POST", path, draft, extra={"Origin": "https://outside.test"})[0], 403)
+        code, _, ledger = self.request("POST", path, draft)
+        self.assertEqual(code, 200)
+        entry = ledger["entries"][0]
+        self.assertEqual(entry["amount_cents"], 12345)
+        self.assertEqual(entry["status"], "pending")
+        self.assertNotIn("owner-only note", json.dumps(self.state()))
+        self.assertEqual(self.request("POST", "/api/sites", {"action": "remove", "id": "zula"})[0], 200)
+        self.assertEqual(self.new_dashboard().redemption_snapshot()["entries"], [entry])
+        edited = dict(draft, action="update", id=entry["id"], amount="120.01", status="cleared")
+        code, _, ledger = self.request("POST", path, edited)
+        self.assertEqual(code, 200)
+        self.assertEqual((ledger["entries"][0]["amount_cents"], ledger["entries"][0]["status"]), (12001, "cleared"))
+        code, _, ledger = self.request("POST", path, {"action": "remove", "id": entry["id"]})
+        self.assertEqual(code, 200)
+        self.assertEqual(ledger["entries"], [])
+        self.assertEqual(stat.S_IMODE(self.state_file.stat().st_mode), 0o600)
+
+    def test_ledger_rejects_imprecise_usd_and_invalid_dates(self):
+        draft = {"action": "add", "site": "Any casino", "kind": "fee", "date": "2026-12-05",
+                 "amount": "10", "status": "cleared"}
+        for changes in ({"amount": "1.234"}, {"amount": "0"}, {"amount": 10}, {"amount": "1e2"},
+                        {"date": "2026-02-29"}, {"date": "20261205"}, {"kind": "other"}, {"site": ""}):
+            self.assertEqual(self.request("POST", "/api/redemptions", dict(draft, **changes))[0], 400)
+        self.assertEqual(self.request("GET", "/api/redemptions")[2]["entries"], [])
+
+    def test_site_reorder_requires_exact_unique_permutation(self):
+        path = "/api/sites"
+        for wrong in (["zula", "zula", "old"], ["zula"], ["zula", "chanced", {}], ["old", "zula", "unknown"]):
+            self.assertEqual(self.request("POST", path, {"action": "reorder", "ids": wrong})[0], 400)
+        self.assertEqual([s["id"] for s in self.state()["sites"]], ["zula", "chanced", "old"])
+        order = ["old", "zula", "chanced"]
+        code, _, state = self.request("POST", path, {"action": "reorder", "ids": order})
+        self.assertEqual(code, 200)
+        self.assertEqual([s["id"] for s in state["sites"]], order)
+        self.assertEqual([s["id"] for s in self.new_dashboard().snapshot()["sites"]], order)
+
+    def test_countdowns_chart_seed_migrates_only_once(self):
+        self.assertTrue(any(row["type"] == "countdowns" for row in self.state()["layout"]))
+        self.state_file.write_text(json.dumps({"sites": [], "history": [], "layout": []}))
+        migrated = self.new_dashboard()
+        self.assertEqual(migrated.snapshot()["layout"][0]["type"], "countdowns")
+        migrated._layout({"layout": []})
+        self.assertEqual(self.new_dashboard().snapshot()["layout"], [])
+        chart = {"id": "custom-countdown", "type": "countdowns", "zone": "main", "pinned": True,
+                 "include_overrides": False}
+        self.assertEqual(self.request("POST", "/api/layout", {"layout": [chart]})[2]["layout"], [chart])
+
     def test_absent_password_disables_server(self):
         with patch.dict(os.environ, {"DASHBOARD_PASSWORD": ""}):
             self.assertFalse(self.new_dashboard().start())

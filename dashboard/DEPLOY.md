@@ -111,3 +111,8 @@ volume. Run the commands on the bot host, not on your laptop.
   TOML and protect the .env separately. Removing a tracker entry does not
   delete its .env credentials, disable its scheduled run, or shut down an
   account. Use the Config panel to change the bot's scheduled list.
+
+The **Redemptions** page is a manual USD ledger. Cleared redemptions and refunds
+minus purchases and fees give the recorded net cash flow. Pending entries and
+casino account balances are excluded. The dashboard never submits a purchase or
+redemption. Keep the ledger in the same private backup as dashboard-state.json.

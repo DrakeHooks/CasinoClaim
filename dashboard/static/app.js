@@ -2,10 +2,10 @@
 
 const $ = id => document.getElementById(id);
 const currency = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-let state, mutating = false, dragged = null, noticeTimeout, credentialSelection = "";
-const chartLabels = { balance: 'Account balance by site', redeemable: 'Redeemable balance by site', trend: 'Recorded balance history' };
-const defaultLayout = [{ id: 'account-split', type: 'balance', zone: 'top', pinned: false }, { id: 'balance-trend', type: 'trend', zone: 'main', pinned: false }];
-const shades = ['#202020', '#555', '#888', '#b2b2b2', '#ccccca', '#70706d', '#a0a09c', '#454545', '#e4e4e0'];
+let state, mutating = false, dragged = null, noticeTimeout, siteDrag = null, ignoreSiteClickUntil = 0;
+const chartLabels = { balance: 'Account balance by site', redeemable: 'Redeemable balance by site', trend: 'Recorded balance history', countdowns: 'Unlocks in the next 24h' };
+const defaultLayout = [{ id: 'account-split', type: 'balance', zone: 'top', pinned: false }, { id: 'balance-trend', type: 'trend', zone: 'main', pinned: false }, { id: 'unlock-window', type: 'countdowns', zone: 'bottom', pinned: false }];
+const shades = ['#254c3d', '#759381', '#a6b6a7', '#45524a', '#c5ccb9', '#597761', '#9c9b84', '#697971', '#d7d8c7'];
 const units = n => n == null ? '—' : currency.format(n) + ' SC';
 const labelize = s => s.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 const finite = n => typeof n === 'number' && Number.isFinite(n);
@@ -87,7 +87,7 @@ function updateStatus() {
   lamp.setAttribute('aria-label', lamp.title);
   const invite = safeURL(state.discord?.invite);
   $('discord-link').href = invite || 'https://discord.com/developers/applications';
-  $('discord-link').title = invite ? 'Open the configured Discord bot invite' : 'No invite configured; open Discord Applications';
+  $('discord-link').title = 'Discord';
   const controlState = state.bot?.state || 'unknown';
   $('bot-state').textContent = labelize(controlState);
   for (const btn of $('controls').querySelectorAll('button')) {
@@ -137,11 +137,11 @@ function tick() {
 }
 function renderSites() {
   const sites = state.sites || [];
-  renderCredentialPicker(sites);
   const filter = $('site-filter').value.trim().toLowerCase();
   const shown = sites.map((site, i) => ({site, i}))
     .filter(({site}) => !filter || site.name.toLowerCase().includes(filter));
-  $('open-all').disabled = !sites.some(s => safeURL(s.url));
+  $('open-all').disabled = !lobbySites(false).length;
+  $('open-manual').disabled = !lobbySites(true).length;
   if (!shown.length) {
     const empty = filter ? 'No matching sites.' : 'No sites yet. Add a site from the API panel.';
     for (const id of ['site-list', 'balance-list'])
@@ -149,19 +149,26 @@ function renderSites() {
     return;
   }
   const mode = site => site.id.startsWith('custom-') ? 'Custom' :
-    ({command: 'Command only', tracker: 'Tracker only', legacy: 'Legacy'})[site.mode] || 'Scheduled';
+    ({command: 'Command only', tracker: 'Tracker only', legacy: 'Legacy'})[site.mode] ||
+    (isAutomated(site) ? 'Scheduled' : 'Not scheduled');
   const row = (...children) => el('li', { class: 'data-row' }, children);
-  const directory = shown.map(({site, i}) => {
+  const directory = shown.map(({site}) => {
     const lobby = safeURL(site.url) ? ext(site.name, site.url, 'row-title') : el('span', { class: 'row-title' }, site.name);
-    return row(
+    const credential = site.credential_key ?
+      button(site.credentials_configured ? 'Saved' : 'Set', () => editCredentials(site), {
+        class: 'quiet-button credential-cell', 'aria-label': 'Credentials for ' + site.name,
+      }) : el('span', {class: 'quiet credential-cell', 'aria-label': 'No managed credentials'}, '—');
+    const tile = row(
       el('div', { class: 'row-name' }, lobby, el('p', { class: 'small', title: site.note || null }, mode(site))),
       el('span', { class: 'row-time' }, site.available_at == null ?
         el('span', { class: 'quiet', 'aria-label': 'No countdown recorded' }, '—') :
         el('span', { class: 'timer', 'data-deadline': site.available_at, title: 'Last recorded site countdown' }, formatCountdown(site.available_at))),
+      credential,
       el('div', { class: 'row-tools' },
-        button('↑', () => relocateSite(site.id, 'up'), { class: 'quiet-button', disabled: i === 0, 'aria-label': 'Move ' + site.name + ' up', title: 'Move up' }),
-        button('↓', () => relocateSite(site.id, 'down'), { class: 'quiet-button', disabled: i === sites.length - 1, 'aria-label': 'Move ' + site.name + ' down', title: 'Move down' }),
+        siteHandle(site),
         button('×', () => removeSite(site), { class: 'quiet-button remove-site', 'aria-label': 'Remove ' + site.name, title: 'Remove site' })));
+    tile.dataset.siteId = site.id;
+    return tile;
   });
   const amount = (site, key, name) => {
     const data = effective(site, key);
@@ -176,39 +183,6 @@ function renderSites() {
     button('Edit', () => editBalance(site), { class: 'quiet-button', 'aria-label': 'Balances for ' + site.name })));
   setNode('site-list', el('ul', { 'aria-label': 'Casino sites', class: 'api-rows' }, directory));
   setNode('balance-list', el('ul', { 'aria-label': 'Casino balances', class: 'balance-rows' }, balances));
-}
-
-function renderCredentialPicker(sites) {
-  const managed = sites.filter(site => site.credential_key);
-  const signature = JSON.stringify(managed.map(({ id, name, credentials_configured }) => [id, name, credentials_configured]));
-  if (renderCredentialPicker.signature === signature) return;
-  renderCredentialPicker.signature = signature;
-  if (!managed.length) {
-    setNode('credential-list', el('p', { class: 'empty' }, 'No credential entries.'));
-    return;
-  }
-  const picker = el('select', { id: 'credential-site', 'aria-label': 'Choose a site for credentials' },
-    option('', 'Choose a site'),
-    managed.map(site => option(site.id, site.name)));
-  if (!managed.some(site => site.id === credentialSelection)) credentialSelection = '';
-  picker.value = credentialSelection;
-
-  const status = el('span', { class: 'credential-status', 'aria-live': 'polite' });
-  const edit = button('Edit', () => {
-    const site = managed.find(item => item.id === picker.value);
-    if (site) editCredentials(site);
-  }, { class: 'text-button', 'aria-label': 'Edit credentials' });
-  const reflect = () => {
-    credentialSelection = picker.value;
-    const site = managed.find(item => item.id === credentialSelection);
-    status.textContent = site ? (site.credentials_configured ? 'Saved' : 'Not set') : '';
-    edit.disabled = !site;
-    edit.setAttribute('aria-label', site ? 'Credentials for ' + site.name : 'Edit credentials');
-  };
-  picker.addEventListener('change', reflect);
-  reflect();
-  setNode('credential-list', el('div', { class: 'credential-picker' },
-    picker, edit, status));
 }
 
 function dialogForm(heading, hint, fields, submitText, submit) {
@@ -259,14 +233,101 @@ function removeSite(site) {
   dialogForm('Remove site', 'Remove ' + site.name + ' from the dashboard? This does not delete its credentials or change the bot schedule.', [], 'Remove site',
     () => save('/api/sites', { action: 'remove', id: site.id }, 'Site removed.', { dialog: true }));
 }
-function relocateSite(id, direction) { return save('/api/sites', { action: 'move', id, direction }).then(ok => {
-  if (!ok) return;
-  const site = state.sites.find(s => s.id === id);
-  if (!site) return;
-  const actions = [...$('site-list').querySelectorAll('button')];
-  (actions.find(b => !b.disabled && b.getAttribute('aria-label') === 'Move ' + site.name + ' ' + direction) ||
-    actions.find(b => !b.disabled && b.getAttribute('aria-label')?.startsWith('Move ' + site.name + ' ')))?.focus();
-}); }
+function isAutomated(site) {
+  const schedule = state.config?.casinos?.find(entry => entry.key === site.id);
+  return schedule ? schedule.enabled !== false : site.mode === 'auto';
+}
+function lobbySites(manualOnly) {
+  return (state?.sites || []).filter(site => safeURL(site.url) && (!manualOnly || !isAutomated(site)));
+}
+function focusSite(id) {
+  [...document.querySelectorAll('.site-grip')].find(handle => handle.dataset.siteId === id)?.focus({preventScroll: true});
+}
+async function relocateSite(id, direction) {
+  if (await save('/api/sites', { action: 'move', id, direction })) focusSite(id);
+}
+async function moveSiteNextTo(id, target, where) {
+  const ids = state.sites.map(site => site.id);
+  const from = ids.indexOf(id);
+  if (from < 0 || id === target) return;
+  ids.splice(from, 1);
+  const index = ids.indexOf(target);
+  if (index < 0) return;
+  ids.splice(index + (where === 'after' ? 1 : 0), 0, id);
+  if (await save('/api/sites', { action: 'reorder', ids }, null, { dialog: activeDialog() })) focusSite(id);
+}
+function moveSiteDialog(site) {
+  const others = state.sites.filter(item => item.id !== site.id);
+  if (!others.length) return;
+  const place = el('select', {name:'where'}, option('before','Before'), option('after','After'));
+  const target = el('select', {name:'target'}, others.map(item => option(item.id,item.name)));
+  dialogForm('Move ' + site.name, '', [selectField('Place it', place), selectField('Site', target)], 'Move',
+    values => moveSiteNextTo(site.id, values.get('target'), values.get('where')));
+}
+function showSiteDrop() {
+  if (!siteDrag?.active) return;
+  const {x,y, id, scroller} = siteDrag;
+  const box = scroller.getBoundingClientRect();
+  if (y >= box.top && y <= box.bottom) {
+    if (y - box.top < 28) scroller.scrollTop -= 7;
+    if (box.bottom - y < 28) scroller.scrollTop += 7;
+  }
+  const tiles = [...document.querySelectorAll('.api-rows .data-row')];
+  const hit = document.elementFromPoint(x,y)?.closest('.api-rows .data-row');
+  for (const tile of tiles) tile.classList.remove('drop-before','drop-after');
+  siteDrag.target = null;
+  if (hit && hit.dataset.siteId !== id) {
+    const rect = hit.getBoundingClientRect();
+    siteDrag.target = hit.dataset.siteId;
+    siteDrag.where = y >= rect.top + rect.height/2 ? 'after' : 'before';
+    hit.classList.add('drop-' + siteDrag.where);
+  }
+  siteDrag.frame = requestAnimationFrame(showSiteDrop);
+}
+function finishSiteDrag(event, commit) {
+  if (!siteDrag || siteDrag.pointer !== event.pointerId) return;
+  const {active, frame, id, target, where, handle} = siteDrag;
+  siteDrag = null;
+  cancelAnimationFrame(frame);
+  handle.closest('.data-row')?.classList.remove('site-dragging');
+  for (const row of document.querySelectorAll('.drop-before, .drop-after')) row.classList.remove('drop-before','drop-after');
+  if (!active) return;
+  ignoreSiteClickUntil = performance.now() + 400;
+  if (commit && target) moveSiteNextTo(id, target, where);
+}
+function siteHandle(site) {
+  const grip = svg('svg', {viewBox:'0 0 16 16', 'aria-hidden':'true', width:13, height:13});
+  for (const x of [6,10]) for (const y of [4,8,12]) grip.append(svg('circle', {cx:x,cy:y,r:1,fill:'currentColor'}));
+  return button(grip, () => { if (performance.now() > ignoreSiteClickUntil) moveSiteDialog(site); }, {
+    class:'quiet-button site-grip', 'data-site-id':site.id, 'aria-label':'Reorder ' + site.name,
+    title:'Drag to reorder; press Enter for options', draggable:false,
+    onkeydown:event => {
+      if (!['ArrowUp','ArrowDown'].includes(event.key)) return;
+      event.preventDefault();
+      relocateSite(site.id,event.key==='ArrowUp'?'up':'down');
+    },
+    onpointerdown:event => {
+      if (event.button !== 0 || mutating || siteDrag) return;
+      const handle = event.currentTarget;
+      handle.setPointerCapture(event.pointerId);
+      siteDrag = {id:site.id,pointer:event.pointerId,startY:event.clientY,x:event.clientX,y:event.clientY,
+        handle,scroller:handle.closest('.pane-body'),active:false,frame:0};
+    },
+    onpointermove:event => {
+      if (!siteDrag || siteDrag.pointer !== event.pointerId) return;
+      siteDrag.x = event.clientX;
+      siteDrag.y = event.clientY;
+      if (!siteDrag.active && Math.abs(event.clientY-siteDrag.startY) > 5) {
+        siteDrag.active = true;
+        siteDrag.handle.closest('.data-row').classList.add('site-dragging');
+        showSiteDrop();
+      }
+    },
+    onpointerup:event => finishSiteDrag(event,true),
+    onpointercancel:event => finishSiteDrag(event,false),
+    onlostpointercapture:event => finishSiteDrag(event,false),
+  });
+}
 function editCredentials(site) {
   const custom = site.id.startsWith('custom-');
   const scope = custom ? 'Stored for reference only; the bot never submits credentials for a custom site.' : 'Stored in the bot’s .env file. Follow the server setup notes to reload saved credentials.';
@@ -300,8 +361,9 @@ function editBalance(site) {
   dialogForm(site.name + ' balances', '', [selectField('Update type', modes), balance, redeemable, tracker], 'Save balances',
     data => save('/api/balance', { id: site.id, action: data.get('action'), balance: data.get('balance') === '' ? null : Number(data.get('balance')), redeemable: data.get('redeemable') === '' ? null : Number(data.get('redeemable')) }, 'Balances saved.', { dialog: true }));
 }
-function openAll() {
-  const links = (state.sites || []).filter(s => safeURL(s.url));
+function openAll(manualOnly = false) {
+  $('lobby-options').open = false;
+  const links = lobbySites(manualOnly);
   const blocked = [];
   for (const site of links) {
     const opened = window.open('about:blank', '_blank');
@@ -436,9 +498,48 @@ function trendChart() {
     svgText(chart, String(history.at(-1).date), { x: end, y: 177, fill: '#626262', 'font-size': 10, 'text-anchor': 'end' });
   return el('div', {}, chart, el('div', { class: 'chart-key' }, el('span', {}, 'Recorded account balance'), el('span', { class: 'redeem-key' }, 'Recorded redeemable balance')));
 }
+function pinIcon() {
+  const icon = svg('svg', {viewBox:'0 0 20 20', 'aria-hidden':'true', width:13, height:13});
+  icon.append(svg('path', {d:'M7 3.5h6l-1 4 2.5 3v1H5.5v-1l2.5-3-1-4Z', stroke:'currentColor',
+    'stroke-linejoin':'round', class:'pin-head'}),
+    svg('path', {d:'M10 11.5v5', stroke:'currentColor', 'stroke-linecap':'round', fill:'none'}));
+  return icon;
+}
+function unlockChart() {
+  const wrap = el('div', {class:'unlock-body', 'data-unlock-chart':''});
+  const now = Date.now();
+  const hour = 3600000;
+  const timers = (state.sites || []).filter(s => finite(s.available_at)).map(site => ({
+    site, time:site.available_at < 1e12 ? site.available_at * 1000 : site.available_at,
+  })).filter(r => r.time > now && r.time <= now + 24*hour).sort((a,b) => a.time - b.time);
+  if (!timers.length) {
+    wrap.append(el('p', {class:'empty'}, 'No recorded unlocks in the next 24 hours.'));
+    return wrap;
+  }
+  const counts = Array(6).fill(0);
+  for (const record of timers) counts[Math.min(5, Math.floor((record.time-now)/(4*hour)))]++;
+  const chart = svg('svg', {viewBox:'0 0 240 111', class:'unlock-bars', role:'img',
+    'aria-label':counts.map((count,i)=>`${i*4} to ${(i+1)*4} hours: ${count} unlocks`).join(', ')});
+  const high = Math.max(1,...counts);
+  chart.append(svg('line', {x1:8,y1:81,x2:232,y2:81,stroke:'#c7cfc6'}));
+  counts.forEach((count,i) => {
+    const x = 13+i*37, height = count ? 61*count/high : 1;
+    chart.append(svg('rect', {x,y:80-height,width:25,height,fill:count?'#638973':'#dce2da',rx:1}));
+    if (count) svgText(chart, count, {x:x+12.5,y:76-height,'text-anchor':'middle', class:'unlock-label'});
+    svgText(chart, (i*4) + 'h', {x:x+12.5,y:98,'text-anchor':'middle', class:'unlock-label'});
+  });
+  const exact = el('ul', {class:'unlock-next','aria-label':'Soonest recorded unlocks'},
+    timers.slice(0,4).map(({site,time}) => el('li',{},
+      safeURL(site.url) ? ext(site.name,site.url,'row-title') : el('span',{class:'row-title'},site.name),
+      el('span',{class:'timer','data-deadline':time},formatCountdown(time)))));
+  wrap.append(chart, el('p',{class:'small unlock-summary'},
+    timers.length + (timers.length===1?' recorded unlock':' recorded unlocks') + ' · 4-hour groups'), exact);
+  return wrap;
+}
+
 function chartCard(item, i, siblingCount) {
   const movement = el('select', { 'aria-label': 'Move ' + chartLabels[item.type] + ' to another section' },
-    option('top', 'Balances'), option('main', 'API'), option('bottom', 'Credentials'));
+    option('top', 'Balances'), option('main', 'API'), option('bottom', 'Timing'));
   movement.value = zoneOf(item);
   movement.addEventListener('change', () => changeChart(item.id, movement.value));
   const grip = el('span', { class: 'small handle', draggable: true, title: 'Drag chart; keyboard users can use the buttons below',
@@ -450,16 +551,16 @@ function chartCard(item, i, siblingCount) {
     ondragleave: event => event.currentTarget.classList.remove('dragover'),
     ondrop: event => { event.preventDefault(); event.currentTarget.classList.remove('dragover'); dropChart(item); },
   }, el('header', {},
-    el('div', {}, el('div', { class: 'eyebrow' }, item.pinned ? 'PINNED · SC' : 'SC BALANCES'), title(chartLabels[item.type])),
+    el('div', {}, el('div', { class: 'eyebrow' }, item.type === 'countdowns' ? 'RECORDED TIMERS' : 'SC BALANCES'), title(chartLabels[item.type])),
     grip),
-    item.type === 'trend' ? trendChart() : splitChart(item.type, item.include_overrides === true),
-    item.type !== 'trend' ? el('label', { class: 'chart-source' }, el('input', { type: 'checkbox',
+    item.type === 'countdowns' ? unlockChart() : item.type === 'trend' ? trendChart() : splitChart(item.type, item.include_overrides === true),
+    ['balance','redeemable'].includes(item.type) ? el('label', { class: 'chart-source' }, el('input', { type: 'checkbox',
       checked: item.include_overrides === true, onchange: () => changeChart(item.id, 'overrides') }), 'Include manual overrides') : null,
     el('div', { class: 'chart-controls' }, movement,
       el('div', { class: 'card-actions' },
         button('↑', () => changeChart(item.id, 'up'), { 'aria-label': 'Move chart up', disabled: i === 0 }),
         button('↓', () => changeChart(item.id, 'down'), { 'aria-label': 'Move chart down', disabled: i === siblingCount - 1 }),
-        button(item.pinned ? 'Unpin' : 'Pin', () => changeChart(item.id, 'pin'), { 'aria-pressed': !!item.pinned ? 'true' : 'false' }),
+        button(pinIcon(), () => changeChart(item.id, 'pin'), { class:'pin-button', 'aria-label':item.pinned ? 'Unpin chart' : 'Pin chart', title:item.pinned ? 'Unpin' : 'Pin', 'aria-pressed':item.pinned ? 'true' : 'false' }),
         button('Remove', () => changeChart(item.id, 'remove'), { 'aria-label': 'Remove chart ' + chartLabels[item.type] }))));
 }
 function renderCharts() {
@@ -553,8 +654,8 @@ function render(full = false) {
   const nextHistory = JSON.stringify(state.history || []);
   const nextLayout = JSON.stringify(state.layout);
   const nextConfig = JSON.stringify(state.config);
-  if (full || render.sites !== nextSites) {
-    renderSites(); render.sites = nextSites;
+  if (full || render.sites !== nextSites + nextConfig) {
+    renderSites(); render.sites = nextSites + nextConfig;
   }
   if (full || render.balance !== nextSites + nextHistory) {
     renderMetrics(); render.balance = nextSites + nextHistory;
@@ -572,13 +673,22 @@ function render(full = false) {
 $('add-site').disabled = true;
 $('add-chart').disabled = true;
 $('open-all').disabled = true;
+$('open-manual').disabled = true;
 $('controls').querySelectorAll('button').forEach(btn => {
   btn.disabled = true;
   btn.addEventListener('click', () => { if (state) save('/api/control', { action: btn.dataset.control }, 'Bot control request sent.'); });
 });
 $('add-site').addEventListener('click', addSite);
 $('add-chart').addEventListener('click', addChart);
-$('open-all').addEventListener('click', openAll);
+$('open-all').addEventListener('click', () => openAll(false));
+$('open-manual').addEventListener('click', () => openAll(true));
+document.addEventListener('pointerdown', event => {
+  const options = $('lobby-options');
+  if (options.open && !options.contains(event.target)) options.open = false;
+});
+$('lobby-options').addEventListener('keydown', event => {
+  if (event.key === 'Escape') { $('lobby-options').open = false; $('lobby-options').querySelector('summary').focus(); }
+});
 $('site-filter').addEventListener('input', () => { if (state) { renderSites(); tick(); } });
 
 const board = $('console');
@@ -620,12 +730,12 @@ $('dialog').addEventListener('close', () => { $('dialog-content').replaceChildre
 
 let refreshing = false;
 async function refresh() {
-  if (refreshing || mutating || activeDialog() || document.hidden) return;
+  if (refreshing || mutating || siteDrag || activeDialog() || document.hidden) return;
   refreshing = true;
   try {
     const before = state;
     const next = await request('/api/state');
-    if (mutating || state !== before || activeDialog()) return;
+    if (mutating || siteDrag || state !== before || activeDialog()) return;
     state = next;
     render(!before);
   } catch (error) {
@@ -638,4 +748,9 @@ greeting();
 refresh();
 setInterval(refresh, 12000);
 setInterval(tick, 1000);
+setInterval(() => {
+  if (!state || dragged || siteDrag || activeDialog() || document.hidden) return;
+  for (const box of document.querySelectorAll('[data-unlock-chart]')) box.replaceWith(unlockChart());
+  tick();
+}, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { greeting(); tick(); refresh(); } });

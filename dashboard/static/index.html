@@ -17,15 +17,16 @@
     <nav class="section-nav" aria-label="Dashboard panels">
       <a href="#balances"><span>01</span> Balances</a>
       <a href="#api"><span>02</span> API</a>
-      <a href="#credentials"><span>03</span> Credentials</a>
+      <a href="#timing"><span>03</span> Timing</a>
+      <a class="ledger-link" href="/redemptions">Redemptions</a>
     </nav>
     <div class="mast-tools">
       <div class="header-status">
         <span id="discord-light" class="lamp" role="status" aria-label="Discord disconnected" title="Discord disconnected"></span>
-        <a id="discord-link" target="_blank" rel="noopener noreferrer">Discord</a>
+        <a id="discord-link" target="_blank" rel="noopener noreferrer">discord</a>
       </div>
       <div class="repo-link">
-        <span class="release" aria-label="Dashboard version 0.2.1">v0.2.1</span>
+        <span class="release" aria-label="Dashboard version 0.3.0">v0.3.0</span>
         <a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.12 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg>
         </a>
@@ -61,22 +62,32 @@
       <section id="api" class="pane pane-api" aria-labelledby="api-title" tabindex="-1">
         <header class="pane-head">
           <div><span class="section-index">02</span><h2 id="api-title">API</h2></div>
-          <div class="pane-actions"><button id="open-all" class="text-button">Open all <span class="external-icon" aria-hidden="true"></span></button><button id="add-site" class="text-button">Add site <span aria-hidden="true">+</span></button></div>
+          <div class="pane-actions">
+            <details id="lobby-options" class="lobby-options">
+              <summary class="text-button">Open lobbies <span aria-hidden="true">⌄</span></summary>
+              <div class="lobby-menu">
+                <button id="open-all" type="button">All lobbies</button>
+                <button id="open-manual" type="button">Not automated</button>
+              </div>
+            </details>
+            <button id="add-site" class="text-button">Add site <span aria-hidden="true">+</span></button>
+          </div>
         </header>
         <div class="pane-body">
           <details id="config-details" class="config-details"><summary>Bot configuration <span class="small">TOML</span></summary><form id="config-form"></form></details>
           <label class="site-filter"><span class="visually-hidden">Filter casino sites</span><input type="search" id="site-filter" placeholder="Filter sites" autocomplete="off" spellcheck="false"></label>
           <div id="popup-fallback" class="inline-alert" hidden></div>
-          <div class="subheading"><h3>Sites</h3><span class="small">Recorded unlock</span></div>
+          <div class="subheading api-columns"><h3>Sites</h3><span class="small">Unlocks</span><span class="small">Credentials</span><span></span></div>
           <div id="site-list" class="data-list">Loading sites…</div>
           <div id="chart-main" class="chart-grid" data-zone="main" aria-label="API charts"></div>
         </div>
       </section>
-      <section id="credentials" class="pane pane-credentials" aria-labelledby="credentials-title" tabindex="-1">
-        <header class="pane-head"><div><span class="section-index">03</span><h2 id="credentials-title">Credentials</h2></div><span class="env-tag">.env</span></header>
+      <section id="timing" class="pane pane-timing" aria-labelledby="timing-title" tabindex="-1">
+        <header class="pane-head">
+          <div><span class="section-index">03</span><h2 id="timing-title">Timing</h2></div>
+        </header>
         <div class="pane-body">
-          <div id="credential-list">Loading…</div>
-          <div id="chart-bottom" class="chart-grid" data-zone="bottom" aria-label="Credentials charts"></div>
+          <div id="chart-bottom" class="chart-grid" data-zone="bottom" aria-label="Timing charts"></div>
         </div>
       </section>
     </div>

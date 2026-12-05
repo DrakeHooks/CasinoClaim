@@ -32,9 +32,13 @@ STATIC = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/redemptions": ("redemptions.html", "text/html; charset=utf-8"),
+    "/redemptions.html": ("redemptions.html", "text/html; charset=utf-8"),
+    "/redemptions.js": ("redemptions.js", "text/javascript; charset=utf-8"),
+    "/redemptions.css": ("redemptions.css", "text/css; charset=utf-8"),
     "/fonts/ibm-plex-mono-latin.woff2": ("fonts/ibm-plex-mono-latin.woff2", "font/woff2"),
 }
-MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config"))
+MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions"))
 SITE_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 CHART_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
 ENV_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
@@ -42,6 +46,12 @@ MAX_BODY = 65536
 MAX_SITES = 160
 MAX_HISTORY = 366
 MAX_CHARTS = 24
+MAX_LEDGER = 3000
+LEDGER_ID = re.compile(r"[0-9a-f]{32}\Z")
+LEDGER_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
+LEDGER_AMOUNT = re.compile(r"[0-9]{1,8}(?:\.[0-9]{1,2})?\Z")
+COUNTDOWNS_CHART = {"id": "countdowns", "type": "countdowns", "zone": "bottom",
+                    "pinned": False, "include_overrides": False}
 MAX_ENV = 256 * 1024
 MAX_BALANCE = Decimal("100000000.00")
 BALANCE_PRECISION = Decimal("0.01")
@@ -115,6 +125,28 @@ def _balance(value):
         return float(amount.quantize(BALANCE_PRECISION, rounding=ROUND_HALF_UP))
     except (InvalidOperation, ValueError):
         raise RequestError("Enter a nonnegative balance of at most 100,000,000 SC.") from None
+
+
+def _ledger_values(body):
+    site = _normalize_name(body.get("site"))
+    kind, status = body.get("kind"), body.get("status")
+    if kind not in ("redemption", "purchase", "fee", "refund") or status not in ("cleared", "pending"):
+        raise RequestError("Select a valid type and status.")
+    date = body.get("date")
+    if not isinstance(date, str) or not LEDGER_DATE.fullmatch(date):
+        raise RequestError("Enter a date in YYYY-MM-DD format.")
+    try:
+        dt.date.fromisoformat(date)
+    except ValueError:
+        raise RequestError("Enter a valid calendar date.") from None
+    amount = body.get("amount")
+    if not isinstance(amount, str) or not LEDGER_AMOUNT.fullmatch(amount) or Decimal(amount) <= 0:
+        raise RequestError("Enter a positive USD amount with no more than two decimal places.")
+    note = body.get("note", "")
+    if not isinstance(note, str) or len(note) > 500 or any(not char.isprintable() and char != chr(10) for char in note):
+        raise RequestError("Enter a note of at most 500 characters.")
+    return {"site": site, "kind": kind, "date": date, "amount_cents": int(Decimal(amount) * 100),
+            "status": status, "note": note.strip()}
 
 
 def _epoch_seconds(value):
@@ -353,7 +385,12 @@ class Dashboard:
         return {
             "sites": [dict(item) for item in self._catalog.values()],
             "history": [],
-            "layout": [{"id": "balances", "type": "balance", "zone": "top", "pinned": False, "include_overrides": False}],
+            "layout": [
+                {"id": "balances", "type": "balance", "zone": "top", "pinned": False, "include_overrides": False},
+                COUNTDOWNS_CHART.copy(),
+            ],
+            "countdowns_chart_seeded": True,
+            "redemptions": [],
         }
 
     def _load_state(self):
@@ -365,6 +402,11 @@ class Dashboard:
             data = json.loads(self._state_path.read_bytes(), parse_constant=_reject_constant)
             if (not isinstance(data, dict) or not isinstance(data.get("sites"), list)
                     or not isinstance(data.get("history"), list) or not isinstance(data.get("layout"), list)):
+                raise ValueError
+            ledger = data.setdefault("redemptions", [])
+            if (not isinstance(ledger, list) or len(ledger) > MAX_LEDGER or
+                    any(not isinstance(row, dict) or not isinstance(row.get("date"), str) for row in ledger) or
+                    any(not isinstance(chart, dict) for chart in data["layout"])):
                 raise ValueError
             ids = set()
             for site in data["sites"]:
@@ -380,6 +422,18 @@ class Dashboard:
                     _normalize_name(site.get("name"))
         except (KeyError, TypeError, ValueError, RequestError):
             raise ValueError("Dashboard state is invalid; restore or move the file before starting") from None
+        if not data.get("countdowns_chart_seeded"):
+            layout = data["layout"]
+            if len(layout) < MAX_CHARTS and not any(chart.get("type") == "countdowns" for chart in layout):
+                used = {chart.get("id") for chart in layout}
+                chart = COUNTDOWNS_CHART.copy()
+                suffix = 1
+                while chart["id"] in used:
+                    suffix += 1
+                    chart["id"] = f"countdowns-{suffix}"
+                layout.append(chart)
+            data["countdowns_chart_seeded"] = True
+            self._write_state(data)
         return data
 
     def _write_state(self, candidate):
@@ -503,6 +557,14 @@ class Dashboard:
                     item["credential_key"] = self._keys_for(item)[0]
                 sites.append(item)
                 return
+            if action == "reorder":
+                ids = body.get("ids")
+                lookup = {site["id"]: site for site in sites}
+                if (not isinstance(ids, list) or len(ids) != len(lookup) or
+                        not all(isinstance(site_id, str) for site_id in ids) or set(ids) != set(lookup)):
+                    raise RequestError("Reorder must include every current site exactly once.")
+                candidate["sites"] = [lookup[site_id] for site_id in ids]
+                return
             if action not in ("remove", "move"):
                 raise RequestError("Select a valid site action.")
             index = sites.index(self._find_site(candidate, key))
@@ -564,7 +626,7 @@ class Dashboard:
             zone, pinned = row.get("zone", "main"), row.get("pinned", False)
             include_overrides = row.get("include_overrides", False)
             if (not isinstance(key, str) or not CHART_ID.fullmatch(key) or key in ids or
-                    kind not in ("balance", "redeemable", "trend") or zone not in ("top", "main", "bottom") or
+                    kind not in ("balance", "redeemable", "trend", "countdowns") or zone not in ("top", "main", "bottom") or
                     type(pinned) is not bool or type(include_overrides) is not bool):
                 raise RequestError("The chart layout is invalid.")
             clean.append({"id": key, "type": kind, "zone": zone, "pinned": pinned,
@@ -572,7 +634,43 @@ class Dashboard:
             ids.add(key)
         self._mutate(lambda candidate: candidate.update(layout=clean))
 
+    def redemption_snapshot(self):
+        with self._lock:
+            entries = sorted(reversed(self._state["redemptions"]), key=lambda row: row["date"], reverse=True)
+            return {"entries": copy.deepcopy(entries),
+                    "sites": [{"id": site["id"], "name": site["name"]} for site in self._state["sites"]]}
+
+    def _redemptions(self, body):
+        action = body.get("action")
+        if action not in ("add", "update", "remove"):
+            raise RequestError("Select a valid ledger action.")
+        entry_id = body.get("id")
+        if action != "add" and (not isinstance(entry_id, str) or not LEDGER_ID.fullmatch(entry_id)):
+            raise RequestError("Select a ledger entry.")
+        values = _ledger_values(body) if action != "remove" else None
+
+        def update(candidate):
+            entries = candidate["redemptions"]
+            if action == "add":
+                if len(entries) >= MAX_LEDGER:
+                    raise RequestError("The ledger has reached 3,000 entries.")
+                entries.append({"id": uuid.uuid4().hex, **values})
+                return
+            for index, entry in enumerate(entries):
+                if entry["id"] == entry_id:
+                    if action == "remove":
+                        entries.pop(index)
+                    else:
+                        entries[index] = {"id": entry_id, **values}
+                    return
+            raise RequestError("That ledger entry no longer exists.")
+
+        self._mutate(update)
+        return self.redemption_snapshot()
+
     def _dispatch(self, path, body):
+        if path == "/api/redemptions":
+            return self._redemptions(body)
         if path == "/api/sites":
             self._sites(body)
         if path == "/api/credentials":
@@ -687,6 +785,8 @@ class Dashboard:
                         return
                     if self.path == "/api/state":
                         self._json(200, dashboard.snapshot())
+                    elif self.path == "/api/redemptions":
+                        self._json(200, dashboard.redemption_snapshot())
                     elif self.path in STATIC:
                         name, kind = STATIC[self.path]
                         self._reply(200, (STATIC_DIR / name).read_bytes(), kind)
