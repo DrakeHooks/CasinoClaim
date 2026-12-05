@@ -32,6 +32,7 @@ STATIC = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/fonts/ibm-plex-mono-latin.woff2": ("fonts/ibm-plex-mono-latin.woff2", "font/woff2"),
 }
 MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config"))
 SITE_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")

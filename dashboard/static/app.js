@@ -2,7 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const currency = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-let state, mutating = false, dragged = null, noticeTimeout;
+let state, mutating = false, dragged = null, noticeTimeout, credentialSelection = "";
 const chartLabels = { balance: 'Account balance by site', redeemable: 'Redeemable balance by site', trend: 'Recorded balance history' };
 const defaultLayout = [{ id: 'account-split', type: 'balance', zone: 'top', pinned: false }, { id: 'balance-trend', type: 'trend', zone: 'main', pinned: false }];
 const shades = ['#202020', '#555', '#888', '#b2b2b2', '#ccccca', '#70706d', '#a0a09c', '#454545', '#e4e4e0'];
@@ -137,13 +137,14 @@ function tick() {
 }
 function renderSites() {
   const sites = state.sites || [];
+  renderCredentialPicker(sites);
   const filter = $('site-filter').value.trim().toLowerCase();
   const shown = sites.map((site, i) => ({site, i}))
     .filter(({site}) => !filter || site.name.toLowerCase().includes(filter));
   $('open-all').disabled = !sites.some(s => safeURL(s.url));
   if (!shown.length) {
     const empty = filter ? 'No matching sites.' : 'No sites yet. Add a site from the API panel.';
-    for (const id of ['site-list', 'balance-list', 'credential-list'])
+    for (const id of ['site-list', 'balance-list'])
       setNode(id, el('p', { class: 'empty' }, empty));
     return;
   }
@@ -173,18 +174,41 @@ function renderSites() {
     el('span', { class: 'row-title' }, site.name),
     el('div', { class: 'balance-readings' }, amount(site, 'balance', 'Account'), amount(site, 'redeemable', 'Redeemable')),
     button('Edit', () => editBalance(site), { class: 'quiet-button', 'aria-label': 'Balances for ' + site.name })));
-  const credentials = shown.map(({site}) => {
-    const managed = !!site.credential_key;
-    const status = managed ? (site.credentials_configured ? 'Saved' : 'Not set') : 'Not managed';
-    return row(
-      el('div', { class: 'row-name' }, el('span', { class: 'row-title' }, site.name),
-        el('span', { class: 'small credential-status' }, status)),
-      managed ? button('Edit', () => editCredentials(site), { class: 'quiet-button', 'aria-label': 'Credentials for ' + site.name }) :
-        el('span', { class: 'quiet', 'aria-hidden': 'true' }, '—'));
-  });
   setNode('site-list', el('ul', { 'aria-label': 'Casino sites', class: 'api-rows' }, directory));
   setNode('balance-list', el('ul', { 'aria-label': 'Casino balances', class: 'balance-rows' }, balances));
-  setNode('credential-list', el('ul', { 'aria-label': 'Casino credentials', class: 'credential-rows' }, credentials));
+}
+
+function renderCredentialPicker(sites) {
+  const managed = sites.filter(site => site.credential_key);
+  const signature = JSON.stringify(managed.map(({ id, name, credentials_configured }) => [id, name, credentials_configured]));
+  if (renderCredentialPicker.signature === signature) return;
+  renderCredentialPicker.signature = signature;
+  if (!managed.length) {
+    setNode('credential-list', el('p', { class: 'empty' }, 'No credential entries.'));
+    return;
+  }
+  const picker = el('select', { id: 'credential-site', 'aria-label': 'Choose a site for credentials' },
+    option('', 'Choose a site'),
+    managed.map(site => option(site.id, site.name)));
+  if (!managed.some(site => site.id === credentialSelection)) credentialSelection = '';
+  picker.value = credentialSelection;
+
+  const status = el('span', { class: 'credential-status', 'aria-live': 'polite' });
+  const edit = button('Edit', () => {
+    const site = managed.find(item => item.id === picker.value);
+    if (site) editCredentials(site);
+  }, { class: 'text-button', 'aria-label': 'Edit credentials' });
+  const reflect = () => {
+    credentialSelection = picker.value;
+    const site = managed.find(item => item.id === credentialSelection);
+    status.textContent = site ? (site.credentials_configured ? 'Saved' : 'Not set') : '';
+    edit.disabled = !site;
+    edit.setAttribute('aria-label', site ? 'Credentials for ' + site.name : 'Edit credentials');
+  };
+  picker.addEventListener('change', reflect);
+  reflect();
+  setNode('credential-list', el('div', { class: 'credential-picker' },
+    picker, edit, status));
 }
 
 function dialogForm(heading, hint, fields, submitText, submit) {

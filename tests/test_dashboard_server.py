@@ -106,6 +106,16 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/control", {"action": "start"}, extra=headers)[0], 403)
         self.assertEqual(self.actions, [])
 
+    def test_local_webfont_is_served_with_the_dashboard_auth_policy(self):
+        path = "/fonts/ibm-plex-mono-latin.woff2"
+        self.assertEqual(self.request("GET", path, header=False)[0], 401)
+        code, headers, body = self.request("GET", path)
+        self.assertEqual(code, 200)
+        self.assertEqual(headers["Content-Type"], "font/woff2")
+        self.assertTrue(body.startswith(b"wOF2"))
+        self.assertIn("font-src 'self'", headers["Content-Security-Policy"])
+        self.assertEqual(self.request("GET", "/fonts/OFL.txt")[0], 404)
+
     def test_no_files_or_secrets_are_served(self):
         self.config["discord_token"] = "must-not-leak"
         self.config["bot"]["api_key"] = "must-not-leak-either"
