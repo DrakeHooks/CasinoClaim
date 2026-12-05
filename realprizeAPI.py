@@ -21,7 +21,8 @@ SITE_URL = "https://realprize.com"
 LOGIN_URL = f"{SITE_URL}/#!login"
 POLL_INTERVAL = 0.5
 LOGIN_WAIT = 16
-CLAIM_WAIT = 16
+CLAIM_WAIT = 24
+MAX_POPUP_CLICKS = 8
 
 CLAIMED = "Real Prize Daily Bonus Claimed!"
 UNAVAILABLE = "Real Prize Daily Bonus Unavailable."
@@ -124,31 +125,148 @@ const error = all(document, '[role="alert"]').some(e => e.closest('form, [role="
 return {form:only(forms), entry, emailMode, auth, challenge, error};
 """
 
-_DAILY_SCAN = _DOM + r"""
-if (!sameSite) return null;
-const legacy = '#daily_prize_popup';
-const roots = all(document, dialogs + ', [data-testid="daily-prize"], [data-test="daily-prize"], [data-testid="daily-bonus"], .daily-bonus-card, .daily-prize-card');
+# ───────────────────────────────────────────────────────────
+# Post-login popup state and ranked dismiss candidates
+# ───────────────────────────────────────────────────────────
+
+_POPUP_STATE = r"""
+const popupRoots = dialogs + ', [role="alertdialog"], .modal, .popup, [data-modal], [data-popup], [data-testid$="-modal"], [data-testid$="-popup"]';
 const headings = 'h1, h2, h3, h4, [role="heading"]';
+const owner = e => e.closest(popupRoots);
+const heading = root => title(root) || all(root, headings).filter(e => owner(e) === root).map(text).join(' ');
+const samples = e => {
+    const r = e.getBoundingClientRect();
+    const l = Math.max(0, r.left), t = Math.max(0, r.top);
+    const w = Math.min(innerWidth, r.right) - l, h = Math.min(innerHeight, r.bottom) - t;
+    if (w <= 0 || h <= 0) return [];
+    return [[.5,.5], [.15,.15], [.85,.15], [.15,.85], [.85,.85]]
+        .map(([x,y]) => [l + x*w, t + y*h]);
+};
+// Selenium clicks the in-view center. No Escape, JS click or removal
+// of overlays; a visually covered control is not a candidate.
+const hittable = e => {
+    const center = samples(e)[0];
+    return enabled(e) && !!center && e.contains(document.elementFromPoint(...center));
+};
+const protectedText = /\b(?:verify (?:that )?you are human|security (?:check|verification)|captcha|access denied|you have been blocked|access blocked|(?:location|age|identity|account|phone|email|address) verification|verification required|verify (?:your (?:identity|account|location|age|email|phone|address)|you(?:'re| are) (?:18|21))|confirm your (?:age|location|identity)|(?:not available|restricted) in your (?:state|region|location)|enable (?:location services|geolocation)|allow (?:location access|access to your location)|one[- ]time (?:code|password)|verification code|two[- ]factor|self[- ]exclusion|responsible (?:gaming|play|gambling)|time (?:limit|out)|(?:spending|deposit|purchase|play) limit|(?:terms (?:of (?:use|service)|and conditions) (?:have changed|updated)|updated (?:terms|privacy policy)|(?:select|confirm) your (?:state|country|region)|restricted (?:access|location)|(?:age|identity|location) (?:check|required)|(?:accept|agree to|review) (?:the |our |updated )?terms)|session (?:has )?expired|log in again)\b/;
+const privateInput = 'input[type="password"], input[type="file"], input[autocomplete="one-time-code"], input[autocomplete^="cc-"]';
+const securityFrame = all(document, 'iframe[title], iframe[src]').some(e =>
+    /recaptcha|hcaptcha|turnstile|challenge/i.test((e.title || '') + ' ' + (e.getAttribute('src') || '')) &&
+    !/badge/i.test(e.title || '') && e.getBoundingClientRect().height >= 50 && samples(e).length);
+const wholePageGate = (document.title || '') + ' ' + all(document, 'h1, [role="alert"]')
+    .filter(e => !owner(e) && samples(e).length).map(text).join(' ');
+const modalRoots = all(document, popupRoots)
+    .filter(e => samples(e).length && !e.matches('dialog:not([open])'));
+const covered = new Set();
+const exposed = modalRoots.filter(root => samples(root).some(pt => {
+    const layers = document.elementsFromPoint(...pt);
+    if (!layers.some(e => root.contains(e))) return false;
+    // Ignore a nested candidate when comparing stacking layers.
+    const front = layers.map(owner).find(e => modalRoots.includes(e));
+    if (front && front !== root && !root.contains(front) && !front.contains(root)) covered.add(root);
+    return root.contains(layers[0]);
+}));
+const frontRoots = exposed.filter(e => !covered.has(e));
+const front = frontRoots.filter(e => !frontRoots.some(other => other !== e && e.contains(other)));
+const needsHuman = securityFrame || protectedText.test(norm(wholePageGate)) ||
+    all(document, privateInput).some(e => samples(e).length) ||
+    front.some(e => protectedText.test(heading(e) + ' ' + text(e)));
+const cookies = /\b(?:cookie (?:consent|preferences|settings)|we (?:use|value).*cookies|we value your privacy|manage (?:your )?consent)\b/;
+const necessary = /^(?:reject all(?: cookies)?|reject optional cookies|decline(?: all| optional cookies)?|(?:allow |use |accept )?only (?:strictly )?(?:necessary|essential)(?: cookies)?|(?:necessary|essential) cookies only)$/;
+const dismiss = /^(?:close(?: (?:dialog|modal|popup|offer|announcement|notification))?|dismiss(?: (?:dialog|modal|popup|offer|announcement|notification))?|not now|no,? thanks|maybe later|skip(?: for now)?)$/;
+const explicitClose = '[data-dismiss="modal"], [data-bs-dismiss="modal"], [data-dialog-close], [data-testid="close-button"], [data-testid="modal-close"], .modal-close, .popup-close, .btn-close, button.close';
+const promo = /\b(?:welcome|promotion|special offer|announcement|what.s new|news|notification|google grab|connect (?:with |your )?google|rewards? calendar|free spins|vip|install (?:our |the )?app)\b/;
+const receiptText = value => value.length <= 550 && !unrelated.test(value) &&
+    !/\b(grand prize|already|not|failed|unable|could not)\b/.test(value) &&
+    /\b(?:daily (?:bonus|prize|reward) (?:has been |was |is )?(?:successfully )?(?:claimed|collected)|successfully (?:claimed|collected) (?:your |the )?daily (?:bonus|prize|reward))\b/.test(value);
+// The same close button can be reused when a carousel advances. Track
+// logical dialog changes without logging private text or treating timers as new.
+const popupKey = root => {
+    const signature = (heading(root) + ' ' + text(root).slice(0, 500)).replace(/\d+/g, '#');
+    let hash = 0;
+    for (let i = 0; i < signature.length; i++) hash = Math.imul(31, hash) + signature.charCodeAt(i) | 0;
+    return hash;
+};
+const payment = /\b(?:checkout|order summary|payment (?:details|method)|confirm (?:your )?purchase|redeem (?:your )?(?:prize|balance))\b/;
+const actionsIn = root => all(root, controls).filter(e => owner(e) === root && hittable(e));
+const consentIn = root => only(actionsIn(root).filter(e => necessary.test(name(e))));
+const dismissCandidate = (root, kind) => best(actionsIn(root).flatMap(e => {
+    // Never take a real link or submit a form as a side effect of dismissal.
+    const href = e.getAttribute('href');
+    if ((href && href !== '#') || e.form || e.closest('form') || e.matches('input, [aria-pressed], [aria-haspopup]')) return [];
+    const label = norm(e.getAttribute('aria-label') || e.getAttribute('title') || e.innerText);
+    if (dismiss.test(label)) return [{element:e, score:/^(close|dismiss)/.test(label) ? 40 : 30}];
+    if (/^[×✕✖x]$/.test(label)) return [{element:e, score:35}];
+    if (!label && e.matches(explicitClose)) return [{element:e, score:25}];
+    if (kind === 'promotion' && /^(got it|no,? thanks|maybe later|skip for now)$/.test(label))
+        return [{element:e, score:15}];
+    return [];
+}));
+"""
+
+# ───────────────────────────────────────────────────────────
+# Daily Prize and receipt candidacy
+# ───────────────────────────────────────────────────────────
+
+_DAILY_SCAN = _DOM + r"""
+if (!sameSite) return {manual:'off-site navigation'};
+""" + _POPUP_STATE + r"""
+if (needsHuman) return {manual:'verification or account prompt'};
+const backdropOnly = modalRoots.length && !front.length;
+if (front.length > 1 || backdropOnly) return {popup:{kind:'ambiguous overlay'}};
+const foreground = front[0];
+const claimTitle = label => dailyTitle.test(label) ||
+    /^(?:your )?daily login (?:bonus|reward|prize)!?$/.test(label);
+const legacyRoot = root => root.matches('#daily_prize_popup');
+const dailyRoot = root => {
+    const label = heading(root);
+    return legacyRoot(root) || (!/^grand prize!?$/.test(label) && !unrelated.test(label) &&
+        (claimTitle(label) || all(root, 'img[src*="/daily-prize/title.webp"]').some(e => owner(e) === root)));
+};
+{
+    // Consent banners can be non-modal. Require cookie context and a unique
+    // opt-out control, never infer consent from a generic Accept button.
+    const banner = all(document, controls).filter(e => hittable(e) && !owner(e) && necessary.test(name(e)))
+        .filter(e => {
+            for (let root=e.parentElement, i=0; root && root !== document.body && i<7; root=root.parentElement, i++) {
+                const value = text(root);
+                if (value.length > 1800) break;
+                if (cookies.test(value)) return true;
+            }
+            return false;
+        });
+    if (banner.length) return {popup:{kind:'cookie consent', element:only(banner)}};
+}
+if (foreground && !dailyRoot(foreground)) {
+    const value = heading(foreground) + ' ' + text(foreground);
+    if (payment.test(value)) return {manual:'payment or redemption prompt'};
+    const kind = cookies.test(value) ? 'cookie consent' : promo.test(value) ? 'promotion' : 'unrecognized dialog';
+    const element = kind === 'cookie consent' ? consentIn(foreground) : dismissCandidate(foreground, kind);
+    return {popup:{kind, element, key:popupKey(foreground)}, receipts:receiptText(text(foreground)) ? [text(foreground)] : []};
+}
+const legacy = '#daily_prize_popup';
+const roots = all(document, popupRoots + ', [data-testid="daily-prize"], [data-test="daily-prize"], [data-testid="daily-bonus"], .daily-bonus-card, .daily-prize-card');
 const scopeOfTitle = root => {
     const accessible = title(root);
-    if (accessible) return dailyTitle.test(accessible);
-    return all(root, headings).some(e => dailyTitle.test(text(e)) &&
+    if (accessible) return claimTitle(accessible);
+    return all(root, headings).some(e => claimTitle(text(e)) &&
         (!e.closest(dialogs) || e.closest(dialogs) === root));
 };
 const scopes = roots.filter(root => {
+    if (foreground && !foreground.contains(root)) return false;
     const label = title(root);
-    const own = text(root);
+    const own = text(root).replace(/\bno purchase necessary\b/g, '');
     if (/^grand prize!?$/.test(label) || unrelated.test(label)) return false;
     if (root.matches(legacy)) return true;
-    return !unrelated.test(own) && (scopeOfTitle(root) ||
+    return !unrelated.test(own) && (root === foreground || scopeOfTitle(root) ||
         root.matches('[data-testid="daily-prize"], [data-test="daily-prize"], [data-testid="daily-bonus"], .daily-bonus-card, .daily-prize-card') ||
         (root.matches(dialogs) && root.querySelector('img[src*="/daily-prize/title.webp"]')));
 });
 const unique = scopes.filter(e => !scopes.some(other => other !== e && e.contains(other)));
 const actionSelector = controls + ', #daily_prize_popup .daily_button';
 const validFor = (scope, e) => {
-    const dialog = e.closest(dialogs);
-    return !dialog || dialog === scope || scopes.includes(dialog);
+    const modal = owner(e);
+    return modal === owner(scope) || modal === scope;
 };
 const actionList = scope => all(scope, actionSelector).filter(e => validFor(scope, e));
 const active = [];
@@ -169,7 +287,7 @@ for (const scope of unique) {
         && !/\b(?:already|not|unable|failed|could not)\b/.test(dailyText)) {
         receipts.push(dailyText);
     }
-    for (const e of buttons.filter(enabled)) {
+    for (const e of buttons.filter(hittable)) {
         const finish = e.closest('.grand_prize_finished_container');
         // Legacy finished buttons must belong to the known daily popup.
         if (finish && !legacyScope) continue;
@@ -188,8 +306,8 @@ for (const scope of all(document, dialogs + ', [role="status"], [role="alert"]')
     if (/(?:daily (?:bonus|prize|reward) (?:has been |was |is )?(?:successfully )?(?:claimed|collected)|successfully (?:claimed|collected) (?:your |the )?daily (?:bonus|prize|reward))/.test(value)) receipts.push(value);
     if (/\bdaily prize event has ended\b/.test(value)) unavailable = true;
 }
-const openers = all(document, 'header button, header a, nav button, nav a, main a, main button, main [role="button"]').filter(enabled)
-    .filter(e => !e.closest(dialogs) && dailyTitle.test(name(e)) &&
+const openers = foreground ? [] : all(document, 'header button, header a, nav button, nav a, main a, main button, main [role="button"]').filter(hittable)
+    .filter(e => !owner(e) && claimTitle(name(e)) &&
         !unrelated.test(name(e)) && !scopes.some(scope => scope.contains(e)));
 return {candidate:only(active), opener:only(openers), collected, unavailable, error, receipts,
     ambiguous:active.length > 1, modal:unique.length > 0};
@@ -236,7 +354,7 @@ def _click(element, purpose):
 
 async def _send_status(channel, driver, status, filename, *, login_screen=False):
     # Do not upload a screenshot with visible login inputs, OTPs, or challenges.
-    if not login_screen and driver is not None:
+    if not login_screen and driver is not None and filename:
         try:
             image = driver.get_screenshot_as_png()
             if image:
@@ -357,11 +475,37 @@ async def _claim(driver):
     opened = finished = False
     clicked_phase = None
     before = set()
+    dismiss_attempts = {}
+    popup_clicks = 0
+    last_popup = None
     for poll in range(round(CLAIM_WAIT / POLL_INTERVAL) + 1):
         state = _observe(driver, _DAILY_SCAN) or {}
-        candidate = state.get("candidate") or {}
+        if state.get("manual"):
+            print(f"[Real Prize] {state['manual']}; leaving the page untouched.")
+            return UNVERIFIED, None
         receipts = set(state.get("receipts") or [])
-        if clicked_phase and (state.get("collected") or receipts - before):
+        if clicked_phase and receipts - before:
+            return CLAIMED, "realprize_claimed.png"
+        popup = state.get("popup")
+        if popup:
+            last_popup = popup["kind"]
+            # Never click the same rendered control again while it is
+            # animating or stuck. A new dialog gets a fresh DOM observation.
+            element = popup.get("element")
+            key = (element.id, popup.get("key")) if element is not None else None
+            if key is not None and dismiss_attempts.get(key, 0) < 2:
+                if popup_clicks >= MAX_POPUP_CLICKS:
+                    break
+                popup_clicks += 1
+                dismiss_attempts[key] = dismiss_attempts.get(key, 0) + 1
+                if _click(element, f"{last_popup} dismiss"):
+                    dismiss_attempts[key] = 2
+            if poll < round(CLAIM_WAIT / POLL_INTERVAL):
+                await asyncio.sleep(POLL_INTERVAL)
+            continue
+        last_popup = None
+        candidate = state.get("candidate") or {}
+        if clicked_phase and state.get("collected"):
             return CLAIMED, "realprize_claimed.png"
         if state.get("error"):
             break
@@ -381,6 +525,8 @@ async def _claim(driver):
                 opened = _click(state["opener"], "daily prize entry")
         if poll < round(CLAIM_WAIT / POLL_INTERVAL):
             await asyncio.sleep(POLL_INTERVAL)
+    if last_popup:
+        print(f"[Real Prize] Daily prize blocked by {last_popup}.")
     return UNVERIFIED, "realprize_unverified.png"
 
 

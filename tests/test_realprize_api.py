@@ -10,6 +10,7 @@ PNG = b"\x89PNG\r\n\x1a\nfixture"
 
 class Element:
     def __init__(self, on_click=None):
+        self.id = id(self)
         self.on_click = on_click
         self.clicks = 0
         self.value = ""
@@ -159,6 +160,59 @@ class RealPrizeFlowTests(unittest.IsolatedAsyncioTestCase):
         self.daily_action(collect)
         self.assertEqual(await self.run_api(), (api.UNVERIFIED, "realprize_unverified.png"))
         self.assertEqual(collect.clicks, 1)
+
+    async def test_post_login_rescans_between_two_popups_and_daily_prize(self):
+        self.driver.login = {"auth": True}
+        collect = Element(lambda: setattr(self.driver, "daily", {"collected": True}))
+        promo = Element(lambda: self.daily_action(collect))
+        cookie = Element(lambda: setattr(self.driver, "daily", {"popup": {"kind": "promotion", "element": promo}}))
+        self.driver.daily = {"popup": {"kind": "cookie consent", "element": cookie}}
+        self.assertEqual(await self.run_api(), (api.CLAIMED, "realprize_claimed.png"))
+        self.assertEqual((cookie.clicks, promo.clicks, collect.clicks), (1, 1, 1))
+
+    async def test_reused_close_control_can_dismiss_a_new_popup(self):
+        self.driver.login = {"auth": True}
+        collect = Element(lambda: setattr(self.driver, "daily", {"collected": True}))
+        def next_state():
+            if close.clicks == 1:
+                self.driver.daily = {"popup": {"kind": "promotion", "element": close, "key": 20}}
+            else:
+                self.daily_action(collect)
+        close = Element(next_state)
+        self.driver.daily = {"popup": {"kind": "promotion", "element": close, "key": 10}}
+        self.assertEqual(await self.run_api(), (api.CLAIMED, "realprize_claimed.png"))
+        self.assertEqual((close.clicks, collect.clicks), (2, 1))
+
+    async def test_stuck_popup_is_not_clicked_repeatedly(self):
+        self.driver.login = {"auth": True}
+        close = Element()
+        collect = Element()
+        self.daily_action(collect, popup={"kind": "promotion", "element": close})
+        self.assertEqual(await self.run_api(), (api.UNVERIFIED, "realprize_unverified.png"))
+        self.assertEqual((close.clicks, collect.clicks), (1, 0))
+
+    async def test_manual_verification_has_no_click_or_screenshot(self):
+        self.driver.login = {"auth": True}
+        collect = Element()
+        self.daily_action(collect, manual="verification or account prompt")
+        self.assertEqual(await self.run_api(), (api.UNVERIFIED, None))
+        self.assertEqual((collect.clicks, self.driver.screenshots), (0, 0))
+
+    async def test_no_safe_popup_dismissal_does_not_use_background_collected(self):
+        self.driver.login = {"auth": True}
+        self.driver.daily = {"popup": {"kind": "unrecognized dialog"}, "collected": True}
+        self.assertEqual(await self.run_api(), (api.UNVERIFIED, "realprize_unverified.png"))
+
+    async def test_receipt_dialog_after_collect_verifies_without_closing_receipt(self):
+        self.driver.login = {"auth": True}
+        close = Element()
+        collect = Element(lambda: setattr(self.driver, "daily", {
+            "popup": {"kind": "unrecognized dialog", "element": close},
+            "receipts": ["daily prize was collected"],
+        }))
+        self.daily_action(collect)
+        self.assertEqual(await self.run_api(), (api.CLAIMED, "realprize_claimed.png"))
+        self.assertEqual((collect.clicks, close.clicks), (1, 0))
 
     async def test_missing_ui_and_screenshot_failure_keep_unverified_status(self):
         self.driver.login = {"auth": True}
