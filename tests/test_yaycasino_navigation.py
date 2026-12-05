@@ -24,13 +24,18 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.force_missing_form = False
         self.verification = False
         self.force_enter_failure = False
+        self.authenticated = False
+        self.rejected = False
+        self.stay_on_login = False
 
         def script_result(script, *_):
             if script == api._LOGIN_SCAN:
+                signed_in = self.authenticated or (self.completed_signin() and not self.stay_on_login)
                 return {
-                    "form": None if self.force_missing_form or (self.completed_signin()
-                            and not self.replacements["login_form_visible"].return_value) else self.form,
+                    "form": None if self.force_missing_form or signed_in else self.form,
                     "verification": self.verification,
+                    "signedIn": signed_in,
+                    "rejected": self.rejected,
                 }
             return self.mask if script == api._LOGIN_SHOT_MASK else True
 
@@ -42,7 +47,6 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
             "YAY_CRED": "person@example.test:sample:password",
             "accept_cookie_banner": MagicMock(return_value=False),
             "close_google_prompt": MagicMock(return_value=False),
-            "login_form_visible": MagicMock(return_value=False),
             "daily_card_snapshot": MagicMock(return_value={
                 "card": {"button": self.collect, "enabled": 1, "unavailable": False},
             }),
@@ -175,7 +179,7 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message.kwargs["file"].filename, "yaycasino_login_failed.png")
 
     async def test_login_form_still_visible_sends_masked_screenshot(self):
-        self.replacements["login_form_visible"].return_value = True
+        self.stay_on_login = True
 
         def capture():
             self.sb.execute_script.assert_has_calls([
@@ -211,7 +215,7 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.collect.click.assert_not_called()
 
     async def test_mask_failure_sends_text_without_capturing(self):
-        self.replacements["login_form_visible"].return_value = True
+        self.stay_on_login = True
         original = self.sb.execute_script.side_effect
         self.sb.execute_script.side_effect = lambda script, *a: (
             False if script == api._LOGIN_SHOT_MASK_ACTIVE else original(script, *a)
@@ -221,14 +225,14 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.channel.send.assert_awaited_with("Yay Casino Login Failed.")
 
     async def test_screenshot_failure_sends_text_and_removes_mask(self):
-        self.replacements["login_form_visible"].return_value = True
+        self.stay_on_login = True
         self.sb.driver.get_screenshot_as_png.side_effect = RuntimeError("fixture: capture failed")
         await api.yaycasino_uc(None, self.channel)
         self.sb.execute_script.assert_called_with("arguments[0].remove();", self.mask)
         self.channel.send.assert_awaited_with("Yay Casino Login Failed.")
 
     async def test_redirect_during_screenshot_discards_attachment(self):
-        self.replacements["login_form_visible"].return_value = True
+        self.stay_on_login = True
 
         def capture():
             self.url = "https://accounts.google.com/"
@@ -259,6 +263,37 @@ class YayNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.collect.click.assert_not_called()
         self.sb.uc_gui_click_captcha.assert_not_called()
         self.assert_login_attachment(api.VERIFICATION_REQUIRED)
+
+    async def test_already_signed_in_does_not_reenter_credentials(self):
+        self.authenticated = True
+        self.url = "https://www.yaycasino.com/lobby"
+        await api.yaycasino_uc(None, self.channel)
+        self.email.send_keys.assert_not_called()
+        self.password.send_keys.assert_not_called()
+        self.collect.click.assert_called_once()
+
+    async def test_disappearing_form_is_not_a_successful_login(self):
+        self.stay_on_login = True
+        def enter(value):
+            if value == api.Keys.ENTER:
+                self.force_missing_form = True
+        self.password.send_keys.side_effect = enter
+        await api.yaycasino_uc(None, self.channel)
+        self.assert_login_attachment()
+        self.collect.click.assert_not_called()
+        self.password.send_keys.assert_any_call(api.Keys.ENTER)
+        self.submit.click.assert_not_called()
+
+    async def test_explicit_rejection_does_not_retry_login(self):
+        self.stay_on_login = True
+        def enter(value):
+            if value == api.Keys.ENTER:
+                self.rejected = True
+        self.password.send_keys.side_effect = enter
+        await api.yaycasino_uc(None, self.channel)
+        self.assert_login_attachment()
+        self.submit.click.assert_not_called()
+        self.collect.click.assert_not_called()
 
     def test_origin_validation_is_exact(self):
         for url in (

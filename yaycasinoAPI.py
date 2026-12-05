@@ -15,7 +15,7 @@ from selenium.webdriver.common.keys import Keys
 from seleniumbase import SB
 from claim_state import (
     accept_cookie_banner, close_google_prompt, daily_card_snapshot,
-    login_form_visible, reward_success_signatures, wait_for_daily_confirmation,
+    reward_success_signatures, wait_for_daily_confirmation,
 )
 
 load_dotenv()
@@ -32,6 +32,7 @@ UNEXPECTED_NAVIGATION = "Yay Casino Stopped: Unexpected Navigation."
 LOGIN_FAILED = "Yay Casino Login Failed."
 VERIFICATION_REQUIRED = "[Yay Casino] Human Verification Required."
 LOGIN_POLLS = 20
+LOGIN_RESULT_POLLS = 40
 LOGIN_POLL_INTERVAL = 0.5
 
 COIN_STORE_BTN_XPATH = "/html/body/div[1]/div[2]/main/div[1]/div/nav/div[2]/button"
@@ -94,7 +95,21 @@ for (const password of passwordInputs) {
         break;
     }
 }
-return {verification, form:pairs.length === 1 ? pairs[0] : null};
+// A missing form by itself can also mean loading, an error, or a guest
+// page. Look for the same kind of positive lobby evidence as Luck Party.
+const nav = all(document, 'header :is(button, a, [role="button"]), ' +
+    'nav :is(button, a, [role="button"]), [role="navigation"] :is(button, a, [role="button"]), [role="menuitem"]');
+const guest = nav.some(e => /^(?:log in|login|sign in|sign up|register)$/.test(named(e)));
+const signOut = nav.some(e => /^(?:log out|logout|sign out)$/.test(named(e)));
+const rewards = nav.some(e => /^(?:free coins|get coins|rewards)$/.test(named(e))) ||
+    all(document, 'button.get-coins-btn').length > 0;
+const lobby = /^\/lobby(?:\/|$)/.test(location.pathname);
+const inSignIn = /^\/(?:login|sign-in|signup|sign-up)(?:\/|$)/.test(location.pathname);
+const signedIn = !verification && !guest && !inSignIn &&
+    all(document, 'input[type="password"]').length === 0 && (signOut || (lobby && rewards));
+const rejected = all(document, '[role="alert"], [aria-live], p, small').some(e =>
+    /^(?:invalid (?:email or password|credentials)|incorrect (?:email or password|password)|wrong password)[.!]?$/.test(norm(e.innerText)));
+return {verification, signedIn, rejected, form:pairs.length === 1 ? pairs[0] : null};
 """
 
 
@@ -286,12 +301,12 @@ def _login_state(sb: SB):
     return state if isinstance(state, dict) else {}
 
 
-def _wait_login_state(sb: SB, done):
-    for poll in range(LOGIN_POLLS + 1):
+def _wait_login_state(sb: SB, done, polls=LOGIN_POLLS):
+    for poll in range(polls + 1):
         state = _login_state(sb)
         if done(state):
             return state
-        if poll < LOGIN_POLLS:
+        if poll < polls:
             sb.wait(LOGIN_POLL_INTERVAL)
     return {}
 
@@ -309,10 +324,15 @@ async def _login(sb, channel, username, password):
     try:
         sb.uc_open_with_reconnect(LOGIN_URL, 4)
         sb.wait_for_ready_state_complete()
-        _login_state(sb)  # Stop before cookie or credential controls if verification is already required.
+        if _login_state(sb).get("signedIn"):
+            _close_popups_flexible(sb)
+            return True
         accept_cookie_banner(sb)
 
-        state = _wait_login_state(sb, lambda s: bool(s.get("form")))
+        state = _wait_login_state(sb, lambda s: s.get("signedIn") or s.get("form"))
+        if state.get("signedIn"):
+            _close_popups_flexible(sb)
+            return True
         form = state.get("form")
         if not form:
             raise RuntimeError("No unique email and password form")
@@ -343,9 +363,11 @@ async def _login(sb, channel, username, password):
             latest["submit"].click()
 
         sb.wait(3)
-        result = _wait_login_state(sb, lambda s: "form" in s and not s["form"] and not login_form_visible(sb))
-        if not result:
-            raise RuntimeError("Login form remained visible or could not be verified")
+        result = _wait_login_state(
+            sb, lambda s: s.get("signedIn") or s.get("rejected"), polls=LOGIN_RESULT_POLLS,
+        )
+        if not result.get("signedIn"):
+            raise RuntimeError("Yay did not show a signed-in lobby")
         _close_popups_flexible(sb)
         return True
     except YayVerificationRequired:

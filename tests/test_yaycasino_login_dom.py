@@ -17,7 +17,9 @@ CHROMIUM = os.getenv("REALPRIZE_CHROMIUM") or shutil.which("chromium") or shutil
 @unittest.skipUnless(CHROMIUM, "Chromium is required for Yay login DOM fixtures")
 class YayLoginDOMTests(unittest.TestCase):
     def test_form_candidates_and_verification_text(self):
-        scan = api._LOGIN_SCAN[api._LOGIN_SCAN.index("const norm"):]
+        scan = api._LOGIN_SCAN[api._LOGIN_SCAN.index("const norm"):].replace(
+            "location.pathname", "(window.yayFixturePath || '/login')",
+        )
         with TemporaryDirectory() as folder:
             page = Path(folder) / "fixture.html"
             page.write_text("""<!doctype html><meta charset="utf-8">
@@ -42,6 +44,15 @@ check(classic.replace('<form>', '<form action="https://other.example/">'));
 check(classic.replace('id="password" type="password"', 'id="password" type="password" autocomplete="new-password"'));
 check(classic.replace('id="emailAddress"', 'id="emailAddress" disabled'));
 check(classic + classic);
+window.yayFixturePath = '/lobby';
+check('<nav><button>Get Coins</button></nav>');
+check('<nav><button>Get Coins</button><a>Log in</a></nav>');
+check('<main>Loading</main>');
+check('<nav><a>Sign out</a></nav><p>Please complete the verification</p>');
+check('<nav><a>Sign out</a></nav><input type="password" disabled>');
+window.yayFixturePath = '/login';
+check('<nav><button>Get Coins</button></nav>');
+check(classic + '<p role="alert">Incorrect password</p>');
 document.getElementById('result').textContent = JSON.stringify(output);
 </script>""")
             output = subprocess.run(
@@ -52,7 +63,7 @@ document.getElementById('result').textContent = JSON.stringify(output);
             ).stdout
         values = json.loads(re.search(r'<pre id="result">(.*?)</pre>', output, re.S).group(1))
         classic = {"email": "emailAddress", "password": "password", "submit": "submit", "ready": True}
-        self.assertEqual(values, [
+        self.assertEqual([{k: v for k, v in row.items() if k not in ("signedIn", "rejected")} for row in values[:11]], [
             {"verification": False, "form": classic},
             {"verification": False, "form": {"email": "new-email", "password": "new-password", "submit": "sign-in", "ready": True}},
             {"verification": False, "form": {"email": "alias", "password": "secret", "submit": "go", "ready": True}},
@@ -65,3 +76,5 @@ document.getElementById('result').textContent = JSON.stringify(output);
             {"verification": False, "form": None},
             {"verification": False, "form": None},
         ])
+        self.assertEqual([v["signedIn"] for v in values[11:]], [True, False, False, False, False, False, False])
+        self.assertEqual([v["rejected"] for v in values[11:]], [False, False, False, False, False, False, True])
