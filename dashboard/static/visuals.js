@@ -77,7 +77,14 @@
     }
 
     const selectedName=el('span',{class:'viz-ring-label'},totalLabel);
-    const selectedValue=el('strong',{class:'viz-ring-value'},currency.format(total));
+    const selectedValue=el('strong',{class:'viz-ring-value'});
+    function renderValue(value) {
+      const exact = currency.format(value);
+      const label = exact.length <= 11 ? exact : short.format(value);
+      selectedValue.textContent = label;
+      selectedValue.classList.toggle('is-compact',label.length > 8);
+    }
+    renderValue(total);
     const selectedDetail=el('span',{class:'viz-ring-detail'},String(rows.length)+(rows.length===1?' site':' sites'));
     const stage=el('div',{class:'viz-ring'},chart,el('div',{class:'viz-ring-caption','aria-hidden':'true'},selectedName,selectedValue,selectedDetail));
     const saved=el('p',{class:'visually-hidden'},subject+' totals '+amount(total)+' across '+rows.length+' '+(rows.length===1?'site.':'sites.'));
@@ -88,7 +95,7 @@
       const index=focused>=0 ? focused : hovering>=0 ? hovering : pinned;
       const row=rows[index];
       selectedName.textContent=row ? row.name : totalLabel;
-      selectedValue.textContent=currency.format(row ? row.value : total);
+      renderValue(row ? row.value : total);
       selectedDetail.textContent=row ? (total>0 ? (row.value/total*100).toFixed(1)+'% of total' : '0% of total') :
         rows.length+(rows.length===1?' site':' sites');
       pieces.forEach((piece,i)=>{if(piece)piece.setAttribute('opacity',index===-1||i===index?'1':'.26');});

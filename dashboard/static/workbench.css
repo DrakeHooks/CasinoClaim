@@ -82,12 +82,13 @@
 .viz-empty strong{font-weight:600;color:#3d574a}
 .viz-donut{display:grid;grid-template-columns:minmax(116px,.95fr) minmax(0,1.12fr);align-items:center;gap:10px;min-width:0}
 .viz-donut .viz-empty{grid-column:1/-1}
-.viz-ring{position:relative;max-width:155px;margin-inline:auto;width:100%}
+.viz-ring{position:relative;container-type:inline-size;max-width:155px;margin-inline:auto;width:100%}
 .viz-donut-svg{display:block;width:100%;height:auto}
 .viz-donut-svg circle{transition:opacity .17s ease}
 .viz-ring-caption{position:absolute;inset:0;display:grid;align-content:center;justify-items:center;text-align:center;pointer-events:none}
 .viz-ring-label{max-width:65%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font:10px/1.25 var(--mono)}
-.viz-ring-value{font-size:clamp(16px,5.5cqi,26px);line-height:1.17}
+.viz-ring-value{font-size:clamp(11px,11cqi,17px);line-height:1.17;white-space:nowrap}
+.viz-ring-value.is-compact{font-size:clamp(9px,8.8cqi,14px)}
 .viz-legend{list-style:none;padding:0;max-height:142px;overflow:auto;scrollbar-width:thin}
 .viz-legend-button{width:100%;display:grid;grid-template-columns:11px minmax(0,1fr) auto;align-items:center;gap:4px;text-align:left;
   background:transparent;border:0;border-bottom:1px solid var(--subline);border-radius:5px;min-height:24px;padding:4px 5px;font-size:10px;font-weight:500}
