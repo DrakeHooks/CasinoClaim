@@ -107,7 +107,7 @@ function sumKnown(values) {
   return known.length ? known.reduce((a, b) => a + b, 0) : null;
 }
 function metric(label, value, hint) {
-  return el('article', { class: 'metric' }, el('div', { class: 'eyebrow' }, label), el('div', { class: 'value' }, units(value)), el('div', { class: 'hint' }, hint));
+  return el('article', { class: 'metric' }, el('div', { class: 'eyebrow' }, label), el('div', { class: 'value' }, value == null ? '—' : [currency.format(value), ' ', el('span', {class:'unit'}, 'SC')]), el('div', { class: 'hint' }, hint));
 }
 function renderMetrics() {
   const sites = state.sites || [];
@@ -599,6 +599,32 @@ $('config-details').addEventListener('toggle', () => {
 });
 $('dialog').addEventListener('close', () => { $('dialog-content').replaceChildren(); });
 
+let loadingProjection = false, projectionDate = '', projectionKey = '';
+async function refreshProjection() {
+  if (loadingProjection || document.hidden) return;
+  loadingProjection = true;
+  const now = new Date();
+  const month = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+  const day = now.getDate();
+  const date = month + '-' + day;
+  $('projection-month').textContent = new Intl.DateTimeFormat(undefined, {month:'short',year:'numeric'}).format(now) + ' · USD';
+  try {
+    const data = await request('/api/projection?month=' + month);
+    const key = JSON.stringify([data, day]);
+    if (key !== projectionKey || date !== projectionDate) {
+      setNode('monthly-projection', CCVisuals.projection(data.net_cents_by_day, day, now));
+      projectionKey = key;
+      projectionDate = date;
+    }
+  } catch (_) {
+    // Retain data from this day's last successful read during a transient error.
+    if (projectionDate !== date) {
+      setNode('monthly-projection', el('p', {class:'projection-empty'}, 'Couldn’t load the projection. The dashboard will retry.'));
+      projectionKey = '';
+    }
+  } finally { loadingProjection = false; }
+}
+
 let refreshing = false;
 async function refresh() {
   if (refreshing || mutating || siteDrag || workbench.editing || activeDialog() || document.hidden) return;
@@ -617,7 +643,9 @@ async function refresh() {
 
 greeting();
 refresh();
+refreshProjection();
 setInterval(refresh, 12000);
+setInterval(refreshProjection, 30000);
 setInterval(tick, 1000);
 setInterval(() => {
   if (!state || siteDrag || workbench.editing || activeDialog() || document.hidden) return;
@@ -629,4 +657,4 @@ setInterval(() => {
   }
   tick();
 }, 30000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { greeting(); tick(); refresh(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { greeting(); tick(); refresh(); refreshProjection(); } });

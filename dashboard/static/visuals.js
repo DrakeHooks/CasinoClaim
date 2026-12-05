@@ -246,5 +246,68 @@
     return root;
   }
 
-  window.CCVisuals=Object.freeze({donut,trend,unlock});
+  const usd = new Intl.NumberFormat(undefined, {style:'currency',currency:'USD'});
+  const dollars = cents => usd.format(cents / 100);
+
+  function projection(daily, today, now) {
+    const ledgerLink = () => el('a',{href:'/redemptions'},'Redemptions');
+    const elapsed = daily.slice(0,today);
+    if (!elapsed.some(Number.isFinite)) {
+      return el('p',{class:'projection-empty'},'No cleared entries this month. Log payouts and costs in ',ledgerLink(),' to see a projection.');
+    }
+    let net = 0;
+    const actual = [0,...elapsed.map(cents => net += Number.isFinite(cents) ? cents : 0)];
+    const estimate = Math.round(net * daily.length / today) || 0;
+    const lastDay = today === daily.length;
+    const min = Math.min(0,estimate,...actual);
+    const max = Math.max(0,estimate,...actual);
+    const scaleMin = max === min ? -1 : min;
+    const scaleMax = max === min ? 1 : max;
+    const x = day => 6 + day / daily.length * 408;
+    const y = value => 100 - (value - scaleMin) / (scaleMax - scaleMin) * 78;
+    const coord = (day,value) => x(day).toFixed(2) + ' ' + y(value).toFixed(2);
+    const actualPath = actual.map((value,day) => (day ? 'L' : 'M') + coord(day,value)).join(' ');
+    const label = new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric'});
+    const start = label.format(new Date(now.getFullYear(),now.getMonth(),1));
+    const end = label.format(new Date(now.getFullYear(),now.getMonth(),daily.length));
+    const todayLabel = label.format(now);
+    const stat = (label,value) => el('div',{class:'projection-stat' + (value<0?' loss':'')},
+      el('small',{},label),el('strong',{},dollars(value)));
+    const dotPath = 'M' + coord(today,net) + ' l0 .001';
+    const tint = net < 0 ? '#8b3e32' : '#326750';
+    const gradient = 'projection-fill-' + (++unique);
+    const plot = svg('svg',{class:'projection-line',viewBox:'0 0 420 112',preserveAspectRatio:'none',
+      role:'img','aria-label':'Solid line: cleared net cashflow. Today, ' + todayLabel + ': ' + dollars(net) +
+        (lastDay ? '.' : '. Dashed projection for ' + end + ': ' + dollars(estimate) + '.'),
+    });
+    plot.append(
+      svg('defs',{},svg('linearGradient',{id:gradient,x1:0,x2:0,y1:0,y2:1},
+        svg('stop',{offset:0,'stop-color':tint,'stop-opacity':.15}),
+        svg('stop',{offset:1,'stop-color':tint,'stop-opacity':.04}))),
+      ...[22,61,100].map(row=>svg('line',{x1:6,x2:414,y1:row,y2:row,stroke:'#edf1eb'})),
+      svg('path',{d:actualPath+' L'+coord(today,0)+' L'+coord(0,0)+' Z',fill:'url(#'+gradient+')'}),
+      svg('line',{x1:6,x2:414,y1:y(0),y2:y(0),stroke:'#cbd8cd','stroke-dasharray':'2 4'}),
+      svg('line',{x1:x(today),x2:x(today),y1:12,y2:108,stroke:'#c2d3c7','stroke-dasharray':'2 3'}),
+      svg('path',{d:actualPath,fill:'none',stroke:tint,'stroke-width':2,'stroke-linecap':'round','stroke-linejoin':'round'})
+    );
+    if (!lastDay) {
+      plot.append(svg('path',{d:'M'+coord(today,net)+' L'+coord(daily.length,estimate),
+        fill:'none',stroke:tint,'stroke-opacity':.76,'stroke-width':1.6,'stroke-linecap':'round','stroke-dasharray':'4 5'}));
+    }
+    plot.append(
+      svg('path',{d:dotPath,stroke:'#fff','stroke-width':13,'stroke-linecap':'round'}),
+      svg('path',{class:'projection-today',d:dotPath,stroke:tint,'stroke-width':8,'stroke-linecap':'round'},
+        svg('title',{},'Today · '+todayLabel+' · '+dollars(net)))
+    );
+    return el('div',{class:'projection-body'},
+      el('div',{class:'projection-summary'},stat(lastDay?'Month total':'Projected month-end',estimate),
+        stat('Today · '+todayLabel,net)),
+      plot,
+      el('div',{class:'projection-axis','aria-hidden':'true'},el('span',{},start),
+        !lastDay ? el('span',{class:'projection-key'},el('i',{}),'Projected') : null,el('span',{},end)),
+      el('p',{class:'projection-note'},lastDay ? 'Cleared net cashflow from ' : 'Estimate extends your cleared daily net average from ',
+        ledgerLink(),'. Pending entries and SC balances are excluded.'));
+  }
+
+  window.CCVisuals=Object.freeze({donut,trend,unlock,projection});
 })();

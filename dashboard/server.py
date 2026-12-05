@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+import calendar
 import copy
 import datetime as dt
 import hashlib
@@ -51,7 +52,7 @@ MAX_HISTORY = 366
 MAX_CHARTS = 24
 MAX_WORKSPACE_WIDGETS = 32
 WORKSPACE_WIDGETS = {
-    "home": frozenset(("summary", "scheduler", "sites", "balances", "config")),
+    "home": frozenset(("summary", "scheduler", "sites", "balances", "config", "projection")),
     "redemptions": frozenset(("metrics", "trend", "entries", "filters")),
 }
 MAX_LEDGER = 3000
@@ -705,6 +706,26 @@ class Dashboard:
             return {"entries": copy.deepcopy(entries),
                     "sites": [{"id": site["id"], "name": site["name"]} for site in self._state["sites"]]}
 
+    def projection_snapshot(self, month):
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}", month):
+            raise RequestError("Use a calendar month in YYYY-MM format.")
+        try:
+            first = dt.date.fromisoformat(month + "-01")
+        except ValueError:
+            raise RequestError("Use a valid calendar month.") from None
+        totals = [None] * calendar.monthrange(first.year, first.month)[1]
+        with self._lock:
+            for entry in self._state["redemptions"]:
+                if entry["status"] != "cleared" or entry["date"][:7] != month:
+                    continue
+                index = int(entry["date"][-2:]) - 1
+                cents = entry["amount_cents"]
+                if entry["kind"] in ("purchase", "fee"):
+                    cents = -cents
+                totals[index] = (totals[index] or 0) + cents
+        # No notes, site names, transaction rows, or balance data leave this endpoint.
+        return {"month": month, "net_cents_by_day": totals}
+
     def _redemptions(self, body):
         action = body.get("action")
         if action not in ("add", "update", "remove"):
@@ -854,6 +875,11 @@ class Dashboard:
                         self._json(200, dashboard.snapshot())
                     elif self.path == "/api/redemptions":
                         self._json(200, dashboard.redemption_snapshot())
+                    elif self.path.startswith("/api/projection?month="):
+                        try:
+                            self._json(200, dashboard.projection_snapshot(self.path.split("=", 1)[1]))
+                        except RequestError as error:
+                            self._json(400, {"error": str(error)})
                     elif self.path in STATIC:
                         name, kind = STATIC[self.path]
                         self._reply(200, (STATIC_DIR / name).read_bytes(), kind)

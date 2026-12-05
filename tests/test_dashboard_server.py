@@ -259,6 +259,33 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(ledger["entries"], [])
         self.assertEqual(stat.S_IMODE(self.state_file.stat().st_mode), 0o600)
 
+    def test_projection_only_returns_daily_cleared_net(self):
+        path = "/api/projection?month=2028-02"
+        self.assertEqual(self.request("GET", path, header=False)[0], 401)
+        self.assertEqual(self.request("GET", path, extra={"Host": "other.test"})[0], 403)
+        for month in ("2028-13", "0000-02", "2028-2", "2028-02&month=2028-03"):
+            self.assertEqual(self.request("GET", "/api/projection?month=" + month)[0], 400)
+        draft = {"action": "add", "site": "Private casino", "date": "2028-02-03",
+                 "status": "cleared", "note": "Private note"}
+        for kind, amount, changes in (
+                ("redemption", "120.01", {}), ("purchase", "25", {}), ("fee", "1.01", {}),
+                ("refund", "3", {}), ("redemption", "1000", {"status": "pending"}),
+                ("redemption", "1000", {"date": "2028-03-01"}),
+                ("redemption", "5", {"date": "2028-02-29"}),
+                ("purchase", "5", {"date": "2028-02-29"})):
+            row = dict(draft, kind=kind, amount=amount)
+            row.update(changes)
+            self.assertEqual(self.request("POST", "/api/redemptions", row)[0], 200)
+        totals = [None] * 29
+        totals[2] = 9700
+        totals[28] = 0
+        self.assertEqual(self.request("GET", path)[2], {"month": "2028-02", "net_cents_by_day": totals})
+        panel = {"id": "projection", "width": 7, "height": 4}
+        body = {"page": "home", "widgets": [panel]}
+        code, _, state = self.request("POST", "/api/workspace", body)
+        self.assertEqual(code, 200)
+        self.assertEqual(state["workspace"]["home"], [panel])
+
     def test_ledger_rejects_imprecise_usd_and_invalid_dates(self):
         draft = {"action": "add", "site": "Any casino", "kind": "fee", "date": "2026-12-05",
                  "amount": "10", "status": "cleared"}

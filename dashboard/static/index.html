@@ -15,7 +15,7 @@
   <a class="skip" href="#main">Skip to dashboard</a>
   <header class="shell mast">
     <div class="mast-identity">
-      <a class="brand" href="/" aria-label="CasinoClaim dashboard"><span class="mark" aria-hidden="true"></span>CasinoClaim</a>
+      <a class="brand" href="/" aria-label="CasinoClaim dashboard">CasinoClaim</a>
     </div>
     <nav class="section-nav" aria-label="Pages">
       <a href="/" aria-current="page">Dashboard</a><a class="ledger-link" href="/redemptions">Redemptions</a>
@@ -26,7 +26,7 @@
         <a id="discord-link" target="_blank" rel="noopener noreferrer">discord</a>
       </div>
       <div class="repo-link">
-        <span class="release" aria-label="Dashboard version 0.4.0">v0.4.0</span>
+        <span class="release" aria-label="Dashboard version 0.4.1">v0.4.1</span>
         <a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.12 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg>
         </a>
@@ -82,7 +82,11 @@
           <div id="site-list" class="data-list">Loading sites…</div>
         </div>
       </section>
-      <section class="widget widget-balances" data-widget="balances" data-label="Balances by site" data-rank="6" data-width="7" data-height="4" aria-labelledby="balances-title">
+      <section class="widget widget-projection" data-widget="projection" data-label="Projected earnings" data-rank="6" data-width="7" data-height="3" aria-labelledby="projection-title">
+        <div class="widget-heading"><h2 id="projection-title">Projected earnings</h2><span id="projection-month">USD</span></div>
+        <div class="widget-scroll"><div id="monthly-projection"><p class="empty">Loading cleared cashflow…</p></div></div>
+      </section>
+      <section class="widget widget-balances" data-widget="balances" data-label="Balances by site" data-rank="8" data-width="7" data-height="4" aria-labelledby="balances-title">
         <div class="widget-heading"><h2 id="balances-title">Balances by site</h2><span>SC</span></div>
         <div class="widget-scroll"><div id="balance-list" class="data-list">Loading balances…</div></div>
       </section>

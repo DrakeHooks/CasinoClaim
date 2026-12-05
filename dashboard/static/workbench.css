@@ -50,10 +50,14 @@
 .widget-summary .metrics{margin:0;border:0}
 .widget-summary .metric{padding:7px 0}
 .widget-summary .metric .eyebrow{font:10px/1.35 var(--mono);text-transform:none;color:var(--muted)}
-.widget-summary .metric .value{font-weight:500;letter-spacing:-.055em;font-size:19px}
+.widget-summary .metric .value,.viz-ring-value{
+  font-family:var(--mono);font-weight:400;letter-spacing:-.045em;font-variant-numeric:tabular-nums;
+}
+.widget-summary .metric .value{font-size:18px}
+.widget-summary .metric .unit{font-size:.52em;letter-spacing:.02em;margin-left:.3em;color:var(--muted)}
 .widget-summary .metric .hint{font-style:normal;font-size:10px}
 .widget-summary .metric:first-child{padding:1px 0 10px}
-.widget-summary .metric:first-child .value{grid-column:1/-1;grid-row:2;font-size:clamp(27px,4cqi,36px);margin:1px 0 2px;color:#294a3a}
+.widget-summary .metric:first-child .value{grid-column:1/-1;grid-row:2;font-size:clamp(24px,8cqi,37px);margin:1px 0 2px;color:#294a3a}
 .scheduler-body{display:grid;align-content:start;gap:11px}
 .scheduler-body #bot-state{font-family:Helvetica,Arial,sans-serif;color:#294a3a;font-size:26px;font-weight:400;letter-spacing:-.04em}
 .scheduler-body .runner-buttons{border:0;padding:0;width:max-content;background:transparent}
@@ -83,7 +87,7 @@
 .viz-donut-svg circle{transition:opacity .17s ease}
 .viz-ring-caption{position:absolute;inset:0;display:grid;align-content:center;justify-items:center;text-align:center;pointer-events:none}
 .viz-ring-label{max-width:65%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font:10px/1.25 var(--mono)}
-.viz-ring-value{font-size:clamp(16px,5.5cqi,26px);font-weight:550;letter-spacing:-.045em;line-height:1.17;font-variant-numeric:tabular-nums}
+.viz-ring-value{font-size:clamp(16px,5.5cqi,26px);line-height:1.17}
 .viz-legend{list-style:none;padding:0;max-height:142px;overflow:auto;scrollbar-width:thin}
 .viz-legend-button{width:100%;display:grid;grid-template-columns:11px minmax(0,1fr) auto;align-items:center;gap:4px;text-align:left;
   background:transparent;border:0;border-bottom:1px solid var(--subline);border-radius:5px;min-height:24px;padding:4px 5px;font-size:10px;font-weight:500}
@@ -148,3 +152,20 @@
 .chart-views{display:flex;gap:2px;width:max-content;max-width:100%;padding:2px;margin:0 0 5px;border:1px solid #e4ebe3;border-radius:8px;background:#f4f8f2}
 .chart-views button{min-height:23px;min-width:0;border:0;border-radius:6px;background:transparent;color:var(--muted);padding:3px 7px;font-size:10px;font-weight:500}
 .chart-views button[aria-pressed=true]{background:#fff;color:#345c48;box-shadow:0 1px 3px #20392517}
+
+/* Monthly net cashflow: ledger actuals, then an explicitly dashed projection. */
+.projection-summary{display:flex;align-items:end;justify-content:space-between;gap:4px 18px;flex-wrap:wrap}
+.projection-stat{display:grid;gap:3px}
+.projection-stat:last-child{justify-items:end;margin-left:auto}
+.projection-stat small,.projection-axis{font:10px/1.2 var(--mono);color:var(--muted)}
+.projection-stat strong{font:400 clamp(21px,5cqi,29px)/1.1 var(--mono);letter-spacing:-.052em;color:#294a3a}
+.projection-stat:last-child strong{font-size:clamp(15px,3.5cqi,20px)}
+.projection-stat.loss strong{color:#8b3e32}
+.projection-line{display:block;width:100%;height:clamp(74px,22cqi,106px);margin:5px 0 0;overflow:visible}
+.projection-line path,.projection-line line{vector-effect:non-scaling-stroke}
+.projection-axis{display:flex;justify-content:space-between;align-items:center;gap:6px;margin:-2px 0 7px}
+.projection-key{display:inline-flex;align-items:center;gap:4px;text-align:center}
+.projection-key i{width:11px;border-top:1px dashed currentColor}
+.projection-note{font-size:10px;color:var(--muted);line-height:1.4;margin:0}
+.projection-note a,.projection-empty a{color:var(--accent);text-underline-offset:2px}
+.projection-empty{border-top:1px solid var(--subline);padding:14px 0;color:var(--muted);font-size:12px;line-height:1.5}
