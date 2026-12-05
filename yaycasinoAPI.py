@@ -29,18 +29,74 @@ YAY_CRED = os.getenv("YAYCASINO", "")
 LOGIN_URL = "https://www.yaycasino.com/login"
 YAY_HOSTS = frozenset({"yaycasino.com", "www.yaycasino.com"})
 UNEXPECTED_NAVIGATION = "Yay Casino Stopped: Unexpected Navigation."
+LOGIN_FAILED = "Yay Casino Login Failed."
+VERIFICATION_REQUIRED = "[Yay Casino] Human Verification Required."
+LOGIN_POLLS = 20
+LOGIN_POLL_INTERVAL = 0.5
 
-# Auth fields
-EMAIL_ID = "emailAddress"
-PASSWORD_ID = "password"
-
-# Buttons / XPaths
-LOGIN_BTN_XPATH = "/html/body/div[1]/div[2]/div[1]/div[2]/div/div/div[1]/form/div[5]/button"
 COIN_STORE_BTN_XPATH = "/html/body/div[1]/div[2]/main/div[1]/div/nav/div[2]/button"
-LOGIN_SUBMIT_XPATH = (
-    "//form[.//input[@id='emailAddress'] and .//input[@id='password']]"
-    "//button[@type='submit']"
-)
+
+
+# ───────────────────────────────────────────────────────────
+# Visible login form and verification candidacy
+# ───────────────────────────────────────────────────────────
+_LOGIN_SCAN = r"""
+if (location.protocol !== 'https:' || !['yaycasino.com', 'www.yaycasino.com'].includes(location.hostname)
+    || (location.port && location.port !== '443')) return null;
+const norm = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+const visible = e => {
+    if (!e || !e.getClientRects().length || e.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 &&
+        e.checkVisibility({checkOpacity:true, checkVisibilityCSS:true});
+};
+const all = (root, selector) => [...root.querySelectorAll(selector)].filter(visible);
+const enabled = e => !e.closest(':disabled, [aria-disabled="true"]') && !e.readOnly;
+const named = e => norm(e.getAttribute('aria-label') || e.innerText || e.value);
+const ranked = rows => {
+    const best = Math.max(...rows.map(row => row.score));
+    const winners = rows.filter(row => row.score === best);
+    return winners.length === 1 ? winners[0].element : null;
+};
+const verificationText = /^(?:please (?:complete|pass) (?:the |this )?(?:human |security )?verification|please verify (?:that )?you are human|verify (?:that )?you are human|human verification required)[.!]?$/;
+const accessChallenge = visible(document.querySelector('#challenge-form'));
+const verification = accessChallenge || all(document, '[role="alert"], [aria-live], p, small, span, div')
+    .some(e => verificationText.test(norm(e.innerText)));
+const passwordInputs = all(document, 'input[type="password"]').filter(e =>
+    e.autocomplete !== 'new-password' && enabled(e));
+const emailScore = e => {
+    if (e.id === 'emailAddress') return 30;
+    if (e.type === 'email' || ['email', 'username'].includes(e.autocomplete)) return 20;
+    if (/^(?:email|emailaddress|username)$/i.test(e.name) ||
+        /^email(?: address)?$/.test(norm(e.getAttribute('aria-label'))) ||
+        [...(e.labels || [])].some(label => /^email(?: address)?$/.test(norm(label.innerText)))) return 10;
+    return 0;
+};
+const pairs = [];
+for (const password of passwordInputs) {
+    const native = password.form || password.closest('[role="form"]');
+    for (let root = native || password.parentElement, depth = 0;
+         root && root !== document.body && depth < 7;
+         root = native ? null : root.parentElement, depth++) {
+        const emailChoices = all(root, 'input[type="email"], input[type="text"], input:not([type])')
+            .filter(e => enabled(e) && e.form === password.form);
+        const email = ranked(emailChoices.map(element => ({element, score:emailScore(element)}))
+            .filter(row => row.score > 0));
+        if (!email) continue;
+        const submit = ranked(all(root, 'button, input[type="submit"], [role="button"]')
+            .filter(e => /^(?:log in|login|sign in)$/.test(named(e)) &&
+                (!e.form || e.form === password.form) &&
+                (!e.hasAttribute('formaction') || e.formAction === password.form?.action))
+            .map(element => ({element, score:element.type === 'submit' ? 2 : 1})));
+        if (!submit) continue;
+        if (password.form && new URL(password.form.action, location.href).origin !== location.origin) break;
+        pairs.push({email, password, submit, ready:enabled(submit)});
+        break;
+    }
+}
+return {verification, form:pairs.length === 1 ? pairs[0] : null};
+"""
+
 
 # ───────────────────────────────────────────────────────────
 # Yay Casino Helpers
@@ -48,6 +104,10 @@ LOGIN_SUBMIT_XPATH = (
 
 class UnexpectedYayNavigation(Exception):
     """Raised before interacting with a page outside Yay's HTTPS origins."""
+
+
+class YayVerificationRequired(Exception):
+    """Raised when Yay shows a human verification requirement."""
 
 
 def _require_yay_origin(sb: SB):
@@ -124,8 +184,7 @@ return !!arguments[0]?.isConnected &&
 """
 
 
-async def _send_login_failure(sb: SB, channel: discord.abc.Messageable):
-    caption = "Yay Casino Login Failed."
+async def _send_login_failure(sb: SB, channel: discord.abc.Messageable, caption=LOGIN_FAILED):
     mask = None
     attachment = None
     _require_yay_origin(sb)
@@ -218,18 +277,86 @@ def _force_click_xpath(sb: SB, xpath: str, timeout: float = 12) -> bool:
         return False
 
 
-def _fill_login_field(sb: SB, field_id: str, value: str):
+def _login_state(sb: SB):
     _require_yay_origin(sb)
-    selector = f"input[id='{field_id}']"
-    field = sb.wait_for_element_visible(selector, timeout=10)
+    state = sb.execute_script(_LOGIN_SCAN)
+    _require_yay_origin(sb)
+    if isinstance(state, dict) and state.get("verification"):
+        raise YayVerificationRequired()
+    return state if isinstance(state, dict) else {}
+
+
+def _wait_login_state(sb: SB, done):
+    for poll in range(LOGIN_POLLS + 1):
+        state = _login_state(sb)
+        if done(state):
+            return state
+        if poll < LOGIN_POLLS:
+            sb.wait(LOGIN_POLL_INTERVAL)
+    return {}
+
+
+def _fill_login_field(sb: SB, field, value: str):
     _require_yay_origin(sb)
     field.clear()
     _require_yay_origin(sb)
-    # If the document changes after the check, this WebElement goes stale;
-    # Selenium cannot resolve the same selector on a different website.
+    # Use the element from the observed document, not a fresh selector lookup.
     field.send_keys(value)
     _require_yay_origin(sb)
-    return field
+
+
+async def _login(sb, channel, username, password):
+    try:
+        sb.uc_open_with_reconnect(LOGIN_URL, 4)
+        sb.wait_for_ready_state_complete()
+        _login_state(sb)  # Stop before cookie or credential controls if verification is already required.
+        accept_cookie_banner(sb)
+
+        state = _wait_login_state(sb, lambda s: bool(s.get("form")))
+        form = state.get("form")
+        if not form:
+            raise RuntimeError("No unique email and password form")
+
+        _fill_login_field(sb, form["email"], username)
+        sb.wait(5)
+        state = _login_state(sb)
+        updated = state.get("form") or {}
+        if any(updated.get(key) != form[key] for key in ("email", "password")):
+            raise RuntimeError("Login form changed during entry")
+        _fill_login_field(sb, form["password"], password)
+        sb.wait(10)
+
+        state = _wait_login_state(sb, lambda s: (s.get("form") or {}).get("ready"))
+        updated = state.get("form") or {}
+        if not updated.get("ready") or any(updated.get(key) != form[key] for key in ("email", "password")):
+            raise RuntimeError("Login submit could not be verified")
+        _require_yay_origin(sb)
+        try:
+            form["password"].send_keys(Keys.ENTER)
+        except Exception:
+            # An unconfirmed Enter must not trigger a second submission on
+            # a changed form or a newly presented verification screen.
+            state = _login_state(sb)
+            latest = state.get("form") or {}
+            if not latest.get("ready") or any(latest.get(k) != updated[k] for k in ("email", "password", "submit")):
+                raise
+            latest["submit"].click()
+
+        sb.wait(3)
+        result = _wait_login_state(sb, lambda s: "form" in s and not s["form"] and not login_form_visible(sb))
+        if not result:
+            raise RuntimeError("Login form remained visible or could not be verified")
+        _close_popups_flexible(sb)
+        return True
+    except YayVerificationRequired:
+        await _send_login_failure(sb, channel, VERIFICATION_REQUIRED)
+        return False
+    except UnexpectedYayNavigation:
+        raise
+    except Exception as error:
+        print(f"[YayCasino] Login failed: {type(error).__name__}")
+        await _send_login_failure(sb, channel)
+        return False
 
 
 def _try_click_any(sb: SB, xpaths, timeout_each=10) -> bool:
@@ -292,42 +419,8 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
 
     try:
         with SB(uc=True, headed=True) as sb:
-            # 1) Open the original login route and fill the original fields.
-            try:
-                sb.uc_open_with_reconnect(LOGIN_URL, 4)
-                sb.wait_for_ready_state_complete()
-                _require_yay_origin(sb)
-                print("[YayCasino] Login page loaded.")
-                accept_cookie_banner(sb)
-
-                _fill_login_field(sb, EMAIL_ID, username)
-                sb.wait(5)
-                password_field = _fill_login_field(sb, PASSWORD_ID, password)
-                # Keep the old form-settle time without clicking verification.
-                sb.wait(10)
-                _require_yay_origin(sb)
-
-                # Enter first, then the original login button as fallback.
-                try:
-                    password_field.send_keys(Keys.ENTER)
-                except Exception:
-                    _require_yay_origin(sb)
-                    if not _try_click_any(sb, [LOGIN_BTN_XPATH, LOGIN_SUBMIT_XPATH], timeout_each=10):
-                        raise RuntimeError("Could not submit Yay login")
-
-                # 2) Let the login settle before inspecting the active page.
-                sb.wait(3)
-                _close_popups_flexible(sb)
-                still_on_login = login_form_visible(sb)
-            except UnexpectedYayNavigation:
-                raise
-            except Exception as error:
-                print(f"[YayCasino] Login failed: {type(error).__name__}")
-                await _send_login_failure(sb, channel)
-                return
-
-            if still_on_login:
-                await _send_login_failure(sb, channel)
+            # 1–2) Sign in with the visible first-party email form.
+            if not await _login(sb, channel, username, password):
                 return
 
             # 3) Open Rewards / Get Coins
