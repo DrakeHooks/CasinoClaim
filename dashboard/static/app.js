@@ -644,8 +644,10 @@ async function refresh() {
     state = next;
     render(!before);
   } catch (error) {
-    if (!state) setNode('site-list', el('p', { class: 'empty' }, 'Couldn’t load the dashboard. Check your connection and reload.'));
-    setNotice(error.message, true);
+    if (!window.CCUpdater?.restarting()) {
+      if (!state) setNode('site-list', el('p', { class: 'empty' }, 'Couldn’t load the dashboard. Check your connection and reload.'));
+      setNotice(error.message, true);
+    }
   } finally { refreshing = false; }
 }
 

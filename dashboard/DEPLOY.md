@@ -129,3 +129,5 @@ panel by its handle or move it with the up/down controls; resize from the lower
 corner or with the keyboard size controls. **Save layout** keeps each page's
 arrangement independently. Pinned charts stay put until unpinned. **Reset**
 previews the defaults without changing site data or ledger entries.
+
+For optional in-dashboard updates on an Alpine host, see the [host updater setup](../docs/dashboard-updater.md).

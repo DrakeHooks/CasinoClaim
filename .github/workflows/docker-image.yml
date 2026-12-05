@@ -51,6 +51,9 @@ jobs:
           tags: |
             drakehooks/casinoclaim:${{ steps.vars.outputs.TAG }}
             drakehooks/casinoclaim:${{ steps.vars.outputs.SHORT_SHA }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/DrakeHooks/CasinoClaim
+            org.opencontainers.image.revision=${{ github.sha }}
           # Optional: cache to speed up builds
           cache-from: type=gha
           cache-to: type=gha,mode=max

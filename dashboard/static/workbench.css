@@ -172,3 +172,7 @@
 .projection-empty{border-top:1px solid var(--subline);padding:14px 0;color:var(--muted);font-size:12px;line-height:1.5}
 
 .balance-source{display:block;color:var(--muted);font:9px/1.25 var(--mono);margin-top:2px;overflow-wrap:anywhere}
+.update-note{color:var(--muted);font:11px/1.4 var(--mono);text-align:right;margin:0 0 7px}
+.update-note a{color:var(--accent);text-underline-offset:2px}
+#update-action[data-ready="true"]{background:#305f4a;border-color:#305f4a;color:#fff}
+@media (max-width:720px){.update-note{text-align:left}}

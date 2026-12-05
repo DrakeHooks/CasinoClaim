@@ -26,6 +26,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv.parser import parse_stream
 
+from .update_api import UpdateRequestError, queue_update, update_status
+
 
 LOG = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).with_name("static")
@@ -34,6 +36,7 @@ STATIC = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/updater.js": ("updater.js", "text/javascript; charset=utf-8"),
     "/redemptions": ("redemptions.html", "text/html; charset=utf-8"),
     "/redemptions.html": ("redemptions.html", "text/html; charset=utf-8"),
     "/redemptions.js": ("redemptions.js", "text/javascript; charset=utf-8"),
@@ -43,7 +46,7 @@ STATIC = {
     "/workbench.css": ("workbench.css", "text/css; charset=utf-8"),
     "/fonts/ibm-plex-mono-latin.woff2": ("fonts/ibm-plex-mono-latin.woff2", "font/woff2"),
 }
-MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions", "/api/workspace"))
+MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions", "/api/workspace", "/api/update"))
 SITE_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 CHART_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
 ENV_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
@@ -772,6 +775,11 @@ class Dashboard:
         return self.redemption_snapshot()
 
     def _dispatch(self, path, body):
+        if path == "/api/update":
+            try:
+                return queue_update(self._state_path.parent, body)
+            except UpdateRequestError as error:
+                raise RequestError(str(error)) from None
         if path == "/api/redemptions":
             return self._redemptions(body)
         if path == "/api/sites":
@@ -890,6 +898,8 @@ class Dashboard:
                         return
                     if self.path == "/api/state":
                         self._json(200, dashboard.snapshot())
+                    elif self.path == "/api/update":
+                        self._json(200, update_status(dashboard._state_path.parent))
                     elif self.path == "/api/redemptions":
                         self._json(200, dashboard.redemption_snapshot())
                     elif self.path.startswith("/api/projection?month="):

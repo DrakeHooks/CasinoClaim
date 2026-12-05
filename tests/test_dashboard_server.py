@@ -337,6 +337,21 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(chanced["balance_source"], "manual")
         self.assertEqual(state["history"][-1]["total_balance"], 13)
 
+    def test_updater_is_private_and_host_commands_cannot_be_submitted(self):
+        path = "/api/update"
+        self.assertEqual(self.request("GET", path, header=False)[0], 401)
+        self.assertEqual(self.request("GET", "/updater.js", header=False)[0], 401)
+        self.assertEqual(self.request("GET", path)[2], {"enabled": False, "phase": "offline"})
+        self.assertEqual(self.request("POST", path, {"action": "check"}, extra={"Origin": "https://outside.test"})[0], 403)
+        self.assertEqual(self.request("POST", path, {"action": "check"})[0], 400)
+        import time
+        status = self.root / ".casinoclaim-update-status.json"
+        status.write_text(json.dumps({"phase": "idle", "heartbeat": int(time.time())}))
+        self.assertEqual(self.request("POST", path, {"action": "check", "image": "evil:latest"})[0], 400)
+        self.assertEqual(self.request("POST", path, {"action": "check"})[2]["phase"], "queued")
+        self.assertEqual(self.request("POST", path, {"action": "check"})[0], 400)
+        self.assertEqual(self.request("GET", path)[2]["phase"], "queued")
+
     def test_workspace_retains_order_and_size_for_each_page(self):
         self.assertEqual(self.state()["workspace"], {})
         self.assertFalse(self.state_file.exists())
