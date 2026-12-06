@@ -112,9 +112,13 @@ volume. Run the commands on the bot host, not on your laptop.
   casinos with a schedule or command, including command-only sites. The
   bot can keep a private, same-run wallet checkpoint before a rewards
   screen obscures the display. Fresh verified balances take priority.
-  Sportzino, Spree, Yay and Fortune Wheelz can retry once in their known
-  lobby after reward processing. A clearly identified ordinary promotion
-  may be closed; authentication, verification and payment prompts are not.
+  Any supported integration can retry in its known first-party lobby after
+  reward processing. If the site provides one, the bot can also read a
+  dedicated same-origin balance page or an explicitly identified wallet
+  panel or currency display. It confirms repeated readings and uses visible
+  currency labels, accessible names and local wallet rows rather than relying
+  on generated CSS. Only recognized ordinary promotions can be closed;
+  authentication, verification and payment prompts are left alone.
   It does not log in separately, save HTML or screenshots for balance
   analysis, or try to read past security and checkout screens. If it
   cannot verify a balance, it keeps the last known value and logs the

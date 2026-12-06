@@ -8,6 +8,9 @@ import logging
 import math
 import time
 from urllib.parse import urlsplit
+import re
+
+from wallet_semantics import SEMANTIC_WALLET
 
 LOG = logging.getLogger(__name__)
 _MAX_SC = 100_000_000
@@ -116,7 +119,7 @@ const bounded = el => {
 // A displayed SC amount nested in a labeled sub-balance is not a total.
 // Look only at the amount's own small row, not the aggregate wallet/header.
 const componentAmount = el => {
-    const component = /^(?:redeemable|cashable|available (?:to redeem|for redemption)|unplayed|non[- ]?redeemable|not (?:yet )?redeemable|pending|playthrough required)(?:\b|$)/i;
+    const component = /^(?:redeemable|cashable|available (?:to redeem|for redemption)|eligible for redemption|unplayed|non[- ]?redeemable|not (?:yet )?redeemable|pending|playthrough required)(?:\b|$)/i;
     for (let item=el, depth=0; item.parentElement && depth<2; item=item.parentElement,depth++) {
         const parent=item.parentElement;
         if (parent.matches('header,nav,[role="banner"]') || parent.children.length>6) break;
@@ -214,7 +217,7 @@ for (const el of entries) {
     // Compact header readout with a real currency icon, e.g. SC [0.65].
     // Never turn a plain, unlabeled number, GC, or a coin-store price into SC.
     if (!signedIn || !value || danger.test(value) || danger.test(aria) ||
-        /redeemable|cashable|available (?:to redeem|for redemption)/i.test(symbols) ||
+        /redeemable|cashable|available (?:to redeem|for redemption)|eligible for redemption/i.test(symbols) ||
         !explicitSC(el,symbols) || gcRe.test(symbols) || componentAmount(el)) continue;
     if ((el.closest('header,nav,[role="banner"]') || scope(el)) &&
         !el.matches('header,nav,aside,[role="banner"]') &&
@@ -924,8 +927,9 @@ def checkpoint_wallet(site, browser):
             run.values = values
             run.seen_at = time.monotonic()
         host = _hostname(lobby)
-        if not values and host in _WALLET_LOBBY_PATHS:
-            verified = driver.execute_script(_RECOVERY_SNAPSHOT, host, _WALLET_LOBBY_PATHS[host], "read", False)
+        path = _wallet_lobby_path(lobby)
+        if not values and path:
+            verified = driver.execute_script(_RECOVERY_SNAPSHOT, host, path, "read", False)
             if isinstance(verified, dict) and verified.get("trusted") is True:
                 run.session_seen_at = time.monotonic()
     except Exception:
@@ -933,30 +937,120 @@ def checkpoint_wallet(site, browser):
         pass
 
 
-# A single post-run lobby retry for the sites whose reward flow can hide the
-# wallet. Do not navigate during login/claim, through a gate, or off-origin.
-_WALLET_LOBBY_PATHS = {
-    "sportzino.com": "/", "spree.com": "/slots",
-    "yaycasino.com": "/lobby", "fortunewheelz.com": "/lobby",
-}
-_RECOVERY_SNAPSHOT = _BALANCE_CANDIDATES + r"""
+# Use only known first-party paths from the catalog. Dashboard custom and
+# tracker-only sites never enter this flow. URL parameters and fragments
+# are not carried across a recovery navigation.
+_DETAILED_WALLET_SITES = frozenset({"sportzino", "spree", "yaycasino", "fortunewheelz"})
+
+
+def _wallet_lobby_path(lobby):
+    if not _hostname(lobby):
+        return None
+    parsed = urlsplit(lobby)
+    path = parsed.path.rstrip("/") or "/"
+    if parsed.query or parsed.fragment or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)?", path):
+        return None
+    return path
+
+
+_RECOVERY_SNAPSHOT = _BALANCE_CANDIDATES + SEMANTIC_WALLET + r"""
 const path = arguments[1];
 const action = arguments[2];
 const prior = arguments[3] === true;
-const lobbyRoutes = {'sportzino.com':'/', 'spree.com':'/slots',
-    'yaycasino.com':'/lobby', 'fortunewheelz.com':'/lobby'};
-if (lobbyRoutes[expected] !== path || signedOut ||
+if (typeof path !== 'string' || !/^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/.test(path) || signedOut ||
     /\/(?:game|play|bet|sportsbook)(?:\/|$)/i.test(location.pathname)) return null;
 const cleanPath = p=>p.replace(/\/+$/, '') || '/';
 const isLobby = cleanPath(location.pathname) === path;
 const signed = signedIn || (expected==='yaycasino.com' && visibleOne('.FCDropDown .FCDropDownContainer'));
 const promoSelector = modalSelector + ',[data-testid*="promotion-modal" i],[data-testid*="offer-popup" i],' +
     '[class*="promo-modal" i],[class*="promotion-modal" i],[class*="promo-popup" i],[class*="popup-overlay" i]';
-const layers = nodes(document,promoSelector).filter(visible).slice(0,32);
+const allLayers = nodes(document,promoSelector).filter(visible).slice(0,32);
+const layers = allLayers.filter(el=>!walletHeading(el));
 const guarded = el=>/\b(?:verify|verification|captcha|security check|sign in|log in|session expired|payment|checkout|confirm (?:purchase|redemption)|responsible (?:play|gaming)|self.exclusion|deposit limit|reality check|age requirement|geolocation|gambling limit|terms (?:of|and))\b/i
     .test([text(el),name(el),...nodes(el,'img[alt]').slice(0,20).map(img=>img.alt)].join(' ').slice(0,3500));
-if (layers.some(guarded)) return null;
+if (allLayers.some(guarded)) return null;
 if (!signed && !prior) return null;
+const isSafeControl = el => visible(el) && reached(el) && !el.disabled &&
+    el.getAttribute('aria-disabled')!=='true' && !el.closest('form,a,'+promoSelector) &&
+    (!el.hasAttribute('type') || el.getAttribute('type')==='button');
+if (action==='sweeps-view' || action==='restore-gold') {
+    if (!signed || layers.length || expected==='stake.us') return null;
+    const restore = action==='restore-gold';
+    const wanted = expected==='fortunewheelz.com' ? /^(?:fc|fortune[ -]+coins?)$/i :
+        /^(?:sc|sweep(?:s|stakes)?[ -]+coins?)$/i;
+    const gold = /^(?:gc|gold(?:en)?[ -]+coins?)$/i;
+    const unit = btn => (accessible(btn) || name(btn)).replace(/^(?:switch to |view |show )/i,'').trim();
+    const status = btn=>{
+        const attr = btn.getAttribute('role')==='tab' ? 'aria-selected' :
+            btn.getAttribute('role')==='radio' ? 'aria-checked' : 'aria-pressed';
+        const raw=btn.getAttribute(attr);
+        return raw==='true' ? true : raw==='false' ? false : null;
+    };
+    const pairs=[];
+    for(const header of nodes(document,headerScope).filter(visible).slice(0,25)){
+        for(const group of nodes(header,'[role="tablist"],[role="radiogroup"],[role="group"][aria-label]').slice(0,35)){
+            if(!/^(?:coin|currency|wallet currency|coin mode|currency display|display currency|balance currency|coin type|currency type|switch currency)(?: selector)?$/i.test(accessible(group))) continue;
+            const options=nodes(group,'button,[role="tab"],[role="radio"]').filter(isSafeControl);
+            if(options.length!==2 || options.some(btn=>status(btn)===null || btn.getAttribute('aria-controls') ||
+                btn.getAttribute('aria-haspopup'))) continue;
+            const gc=options.find(btn=>gold.test(unit(btn))), sc=options.find(btn=>wanted.test(unit(btn)));
+            if(gc && sc && status(gc)===!restore && status(sc)===restore) pairs.push(restore ? gc : sc);
+        }
+    }
+    const distinct=[...new Set(pairs)];
+    return distinct.length===1 ? distinct[0] : null;
+}
+if (action==='open-wallet' || action==='close-wallet') {
+    if (layers.length) return null;
+    const closing = action==='close-wallet';
+    const menuName = /^(?:show |open |view |hide |close )?(?:(?:my |account |sc |sweepstakes coins? )?wallet(?: balances?| details?)?|(?:account |coin |sweepstakes coins? |sc )?balances?)(?: details)?$/i;
+    const controls = [];
+    for(const header of nodes(document,headerScope).filter(visible).slice(0,25)){
+        for(const btn of nodes(header,'button[aria-controls][aria-expanded],[role="button"][aria-controls][aria-expanded]').slice(0,60)){
+            if(!isSafeControl(btn) || !menuName.test(accessible(btn) || name(btn))) continue;
+            const ids=clean(btn.getAttribute('aria-controls'));
+            if(!ids || ids.includes(' ') || btn.getAttribute('aria-expanded')!==(closing?'true':'false')) continue;
+            const panel=document.getElementById(ids);
+            if(!panel || panel.contains(btn) || panel.closest(advert) || !panel.matches(accountPane) ||
+                !walletTitle.test(accessible(panel)) || visible(panel)!==closing) continue;
+            if(closing && protectedCopy.test(text(panel).slice(0,2000))) continue;
+            controls.push(btn);
+        }
+        for(const summary of nodes(header,'details > summary').slice(0,20)){
+            const parent=summary.parentElement;
+            if(isSafeControl(summary) && parent.open===closing &&
+                menuName.test(accessible(summary) || name(summary)) &&
+                !parent.closest(advert) && !protectedCopy.test(text(parent).slice(0,2000))) controls.push(summary);
+        }
+    }
+    const distinct=[...new Set(controls)];
+    return distinct.length===1 ? distinct[0] : null;
+}
+if (action==='visit-balances') {
+    if(layers.length) return null;
+    const safePaths = /^\/(?:wallet|account|profile)\/(?:coin-)?balances?\/?$/i;
+    const choices = new Set();
+    for(const header of nodes(document,headerScope).filter(visible).slice(0,25)) {
+        for(const a of nodes(header,'a[href]').slice(0,90)){
+            if(!isSafeControlLink(a) || !/^(?:my |account |wallet |coin |view )?balances?$/i.test(accessible(a) || name(a))) continue;
+            try{
+                const link = new URL(a.getAttribute('href'),location.href);
+                if(link.origin===location.origin && !link.search && !link.hash && !link.username && !link.password &&
+                    safePaths.test(link.pathname) && cleanPath(location.pathname)!==cleanPath(link.pathname))
+                    choices.add(link.pathname);
+            } catch {}
+        }
+    }
+    if(choices.size!==1) return null;
+    const target=[...choices][0];
+    setTimeout(()=>location.assign(target),0);
+    return cleanPath(target);
+}
+function isSafeControlLink(a) {
+    return visible(a) && reached(a) && !a.closest(advert+','+promoSelector) &&
+        !a.hasAttribute('download') && (!a.target || a.target==='_self') &&
+        a.getAttribute('aria-disabled')!=='true';
+}
 if (action === 'visit') {
     if (isLobby || layers.length) return null;
     // Fixed path, not derived from an offer, dashboard input or arbitrary href.
@@ -964,14 +1058,19 @@ if (action === 'visit') {
     return true;
 }
 if (action === 'close-promo') {
-    const close = /^(?:close(?: (?:offer|promotion|promo|dialog|modal|popup))?|dismiss(?: (?:offer|promotion|promo|popup))?|x|×|✕|✖)$/i;
+    const close = /^(?:close(?: (?:offer|promotion|promo|dialog|modal|popup|rewards?|daily bonus))?|dismiss(?: (?:offer|promotion|promo|popup|rewards?|daily bonus))?|x|×|✕|✖)$/i;
     const offers = layers.filter(el=>{
         const copy = [text(el),name(el),...nodes(el,'img[alt]').filter(visible).slice(0,12).map(img=>img.alt)]
             .join(' ').slice(0,2600);
         // A Play Now CTA is never clicked. An offer timer plus that CTA is
         // useful evidence when the artwork itself has no accessible text.
-        return /\b(?:get up to \d+\s*% off|limited.time offer|offers? ends? in|promotional offer|promotion ends)\b/i.test(copy) &&
+        const promo = /\b(?:get up to \d+\s*% off|limited.time offer|offers? ends? in|promotional offer|promotion ends)\b/i.test(copy) &&
             !/\b(?:daily bonus|coin store|account settings)\b/i.test(copy);
+        const finished = /\bdaily (?:bonus|rewards?|prize)\b/i.test(copy) &&
+            /\b(?:already (?:claimed|collected)|successfully (?:claimed|collected)|(?:claimed|collected) successfully|next daily|available in|come back (?:in|tomorrow))\b/i.test(copy) &&
+            !nodes(el,'button,[role="button"],a').slice(0,40).some(btn=>visible(btn) &&
+                /^(?:claim|collect|redeem|buy|purchase|confirm|pay|play)(?: now| bonus| reward| prize)?[!.]?$/i.test(name(btn)));
+        return promo || finished;
     });
     const controls = 'button,[role="button"]';
     const buttons = [...new Set(offers.flatMap(root=>{
@@ -988,15 +1087,26 @@ if (action === 'close-promo') {
     }))];
     return buttons.length===1 ? buttons[0] : null;
 }
-return {lobby:isLobby, ready:document.readyState!=='loading', values:results, ambiguous,
-    layers:layers.length, trusted:signed || prior};
+// Combine independent readouts without silently favoring one when both
+// are credible and disagree. A field's ambiguity never invalidates an
+// independently verified *other* field.
+const agreement = {...results, ...semanticResult};
+const disputes = new Set([...ambiguous, ...semanticConflicts]);
+for(const key of ['balance','redeemable']){
+    if(key in semanticResult && key in results && semanticResult[key]!==results[key]) disputes.add(key);
+    if(disputes.has(key)) delete agreement[key];
+}
+return {path:cleanPath(location.pathname), lobby:isLobby, ready:document.readyState!=='loading',
+    values:agreement, ambiguous:[...disputes], semantic:Object.keys(semanticResult),
+    layers:layers.length, trusted:!!(signed || prior)};
 """
 
 
 def _recover_lobby_wallet(site, driver, lobby, values, *, checkpoint=None, pause=time.sleep):
-    """Try a known promo close or one verified lobby revisit; otherwise leave it alone."""
-    host = _hostname(lobby)
-    path = _WALLET_LOBBY_PATHS[host]
+    """Recover from missing wallet data with bounded, first-party UI steps."""
+    host, path = _hostname(lobby), _wallet_lobby_path(lobby)
+    if not path:
+        return values, False
     session_at = (checkpoint.seen_at if checkpoint and checkpoint.values
                   else checkpoint.session_seen_at if checkpoint else None)
     prior = session_at is not None and time.monotonic() - session_at <= _CHECKPOINT_MAX_AGE
@@ -1004,76 +1114,172 @@ def _recover_lobby_wallet(site, driver, lobby, values, *, checkpoint=None, pause
     def state(action="read"):
         return driver.execute_script(_RECOVERY_SNAPSHOT, host, path, action, prior)
 
-    page = state()
-    if not isinstance(page, dict):
-        return values, False
-    prior = True  # A guarded, trusted page was observed before navigating.
-    attempted, conflict = False, False
-    if page.get("layers"):
-        close = state("close-promo")
-        if close is not None:
-            try:
-                close.click()
-            except Exception:
-                pass  # A disappearing promo can make the element stale.
-            attempted = True
-            _emit_wallet_event("wallet_promo_retry", site)
-            for _ in range(3):
-                pause(0.18)
-                page = state()
-                if not isinstance(page, dict):
-                    return {}, False
-                if not page.get("layers"):
-                    break
-    if not page.get("lobby") and not page.get("layers") and state("visit") is True:
-        attempted = True
-        _emit_wallet_event("wallet_lobby_retry", site)
-        for _ in range(9):
+    def click(action, event=None):
+        control = state(action)
+        if control is None:
+            return False
+        try:
+            control.click()
+        except Exception:
+            return False
+        if event:
+            _emit_wallet_event(event, site)
+        return True
+
+    def wait_for_route(predicate):
+        for _ in range(16):
             pause(0.25)
-            page = state()
-            if not isinstance(page, dict):
-                # A redirect to a login/verification screen ends recovery.
-                return {}, False
-            if page.get("lobby") and page.get("ready"):
+            p = state()
+            if not isinstance(p, dict):
+                # Redirected to login, a gate, or another origin.
+                return None
+            if p.get("ready") and predicate(p):
+                return p
+        return None
+
+    def dismiss_promo(p):
+        if p.get("layers") and click("close-promo", "wallet_promo_retry"):
+            for _ in range(4):
+                pause(0.20)
+                p = state()
+                if not isinstance(p, dict) or not p.get("layers"):
+                    break
+        return p
+
+    def stable_sample(p, attempts):
+        last, current, previous_path = {}, {}, None
+        for i in range(attempts):
+            if not isinstance(p, dict):
+                return {}, set(), None
+            observed = _valid_amounts(p.get("values")) if not p.get("layers") else {}
+            new_path = p.get("path")
+            if new_path != previous_path:
+                last = {}
+            current = {key: value for key, value in observed.items() if last.get(key) == value}
+            if observed and observed == last:
                 break
-        else:
-            return values, False
-        if page.get("layers"):
-            close = state("close-promo")
-            if close is not None:
-                try:
-                    close.click()
-                except Exception:
-                    pass
-                _emit_wallet_event("wallet_promo_retry", site)
-    if not attempted and (not page.get("lobby") or page.get("layers")):
+            last, previous_path = observed, new_path
+            if i+1<attempts:
+                pause(0.24)
+                p = state()
+        ambiguous = set(p.get("ambiguous") or ())
+        return {key: val for key, val in current.items() if key not in ambiguous}, ambiguous, p
+
+    page = state()
+    if not isinstance(page, dict) or page.get("trusted") is not True:
+        return values, False
+    prior = True  # Same-run trust; every subsequent sample still has page gates.
+    page = dismiss_promo(page)
+    if page is None:
+        return {}, False
+
+    # Try the current clean view first; avoid a page load if the data is here.
+    found, conflicts, page = stable_sample(page, 3)
+    if page is None:
+        return {}, False
+    if conflicts:
+        return {key: val for key, val in {**values, **found}.items() if key not in conflicts}, True
+    if found and any(key in values and values[key] != val for key, val in found.items()):
+        # A new stable snapshot takes precedence over earlier partial data.
+        values = found
+    elif found:
+        values = {**values, **found}
+    if len(values) == 2 or page.get("layers"):
         return values, False
 
-    if site == "yaycasino":
-        recovered = _read_yay_wallet(driver, lobby)
-        # Don't fill components across wallet layouts after fresh navigation.
-        return recovered or values, False
-
-    # A short series of consistent samples confirms the wallet after a SPA
-    # transition. A missing/protected sample resets the confirmation.
-    last = None
-    recovered = {}
-    for _ in range(5):
-        pause(0.20)
-        page = state()
-        if not isinstance(page, dict):
+    moved = False
+    if not page.get("lobby") and ("balance" not in values or site in _DETAILED_WALLET_SITES) and state("visit") is True:
+        _emit_wallet_event("wallet_lobby_retry", site)
+        page = wait_for_route(lambda p: p.get("lobby"))
+        if page is None:
             return {}, False
-        conflict = bool(page.get("ambiguous"))
-        current = _valid_amounts(page.get("values")) if not page.get("layers") else {}
-        recovered = {key: value for key, value in current.items() if last and last.get(key) == value}
-        if current and current == last:
-            break
-        last = current
-    if conflict:
-        # A conflicting current field may never resurrect an older reading.
-        fields = set(page.get("ambiguous") or ())
-        return {key: value for key, value in recovered.items() if key not in fields}, True
-    return recovered or values, False
+        moved = True
+        page = dismiss_promo(page)
+        if page is None:
+            return {}, False
+    if site in {"yaycasino", "realprize", "fortunecoins"} and moved:
+        if site == "yaycasino":
+            specific, conflict = _read_yay_wallet(driver, lobby), False
+        elif site == "realprize":
+            specific, conflict = _read_realprize_wallet(driver, lobby)
+        else:
+            specific, conflict = _read_fortune_wins_wallet(driver, lobby)
+        if conflict:
+            return specific, True
+        if specific:
+            values = specific
+        if len(values) == 2:
+            return values, False
+        page = state()
+
+    if not isinstance(page, dict):
+        return {}, False
+    if page.get("layers"):
+        return values, False
+    found, conflicts, page = stable_sample(page, 5 if moved else 2)
+    if page is None:
+        return {}, False
+    if conflicts:
+        return {key: val for key, val in {**values, **found}.items() if key not in conflicts}, True
+    if found:
+        values = found if moved else {**values, **found}
+    if len(values) == 2 or page.get("layers"):
+        return values, False
+
+    # A genuine display-only coin selector can make SC visible. Recheck
+    # the selected view through the same widget and always try to restore it.
+    if "balance" not in values and click("sweeps-view", "wallet_currency_retry"):
+        try:
+            pause(0.25)
+            # Only sample after the exact pair reports that the SC side
+            # became selected. Otherwise the counter may still be gold.
+            for _ in range(5):
+                if state("restore-gold") is not None:
+                    break
+                pause(0.20)
+            else:
+                return values, False
+            found, conflicts, page = stable_sample(state(), 5)
+        finally:
+            click("restore-gold")
+        if page is None:
+            return {}, False
+        if conflicts:
+            return {key: val for key, val in {**values, **found}.items() if key not in conflicts}, True
+        if found:
+            values = found
+        if len(values) == 2:
+            return values, False
+
+    # Names alone are not permission to click: require a real ARIA-linked
+    # disclosure or native details control, and never an action link.
+    if click("open-wallet", "wallet_disclosure_retry"):
+        try:
+            pause(0.25)
+            found, conflicts, page = stable_sample(state(), 5)
+        finally:
+            click("close-wallet")
+        if page is None:
+            return {}, False
+        if conflicts:
+            return {key: val for key, val in {**values, **found}.items() if key not in conflicts}, True
+        if found:
+            values = (found if any(key in values and values[key] != val for key, val in found.items())
+                      else {**values, **found})
+    if "balance" not in values:
+        target = state("visit-balances")
+        if isinstance(target, str):
+            _emit_wallet_event("wallet_balance_page_retry", site)
+            page = wait_for_route(lambda p: p.get("path") == target)
+            if page is None:
+                return {}, False
+            found, conflicts, page = stable_sample(page, 6)
+            if page is None:
+                return {}, False
+            if conflicts:
+                return {key: val for key, val in found.items() if key not in conflicts}, True
+            return found or values, False
+    return values, False
 
 
 def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None):
@@ -1104,7 +1310,7 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                     raise
                 values = {}
                 read_error = error
-        if not conflict and host in _WALLET_LOBBY_PATHS and len(values) < 2:
+        if not conflict and _wallet_lobby_path(lobby) and len(values) < 2:
             try:
                 values, conflict = _recover_lobby_wallet(site, driver, lobby, values, checkpoint=checkpoint)
             except Exception as error:

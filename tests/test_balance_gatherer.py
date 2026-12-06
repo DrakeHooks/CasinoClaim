@@ -25,9 +25,10 @@ class BalanceGathererTests(unittest.TestCase):
         gatherer.capture_shared_balance("jumbo", driver)
         self.sink.assert_called_once_with("jumbo", balance=0)
         self.assertEqual(driver.execute_script.call_args.args[1], "jumbo88.com")
+        scan_count = driver.execute_script.call_count
         for site in ("custom", "zula", None):
             gatherer.capture_shared_balance(site, driver)
-        self.assertEqual(driver.execute_script.call_count, 1)
+        self.assertEqual(driver.execute_script.call_count, scan_count)
         self.assertEqual(gatherer.manual_balance_site(type("Command", (), {"name": "fortunewins"})()), "fortunecoins")
 
     def test_private_browser_recorded_before_context_releases_it(self):

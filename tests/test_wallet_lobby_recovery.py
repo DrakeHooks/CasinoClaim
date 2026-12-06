@@ -56,7 +56,7 @@ class WalletRecoveryTests(unittest.TestCase):
                     return offer
                 if action == "visit":
                     visits.append(path)
-                return {"lobby": True, "ready": True, "layers": int(popup), "ambiguous": [],
+                return {"lobby": True, "trusted": True, "ready": True, "layers": int(popup), "ambiguous": [],
                         "values": {"balance": 11.25, "redeemable": 6} if not popup else {}}
 
         self.driver.execute_script.side_effect = execute
@@ -78,7 +78,7 @@ class WalletRecoveryTests(unittest.TestCase):
                     visits.append(path)
                     lobby = True
                     return True
-                return {"lobby": lobby, "ready": True, "layers": 0, "ambiguous": [], "values": {}}
+                return {"lobby": lobby, "trusted": True, "ready": True, "layers": 0, "ambiguous": [], "values": {}}
             if script == wallet._YAY_WALLET:
                 return {"recognized": True, "values": {"balance": 9.99, "redeemable": 4} if lobby else {}}
             return None
@@ -104,7 +104,7 @@ class WalletRecoveryTests(unittest.TestCase):
                 if args[1] == "visit":
                     redirect = True
                     return True
-                return {"lobby": False, "ready": True, "layers": 0}
+                return {"lobby": False, "trusted": True, "ready": True, "layers": 0}
         self.driver.execute_script.side_effect = execute
         checkpoint = wallet._RunCheckpoint("spree", self.driver, {"balance": 1}, wallet.time.monotonic())
         wallet.capture_balance("spree", self.driver, checkpoint=checkpoint)
@@ -117,7 +117,7 @@ class WalletRecoveryTests(unittest.TestCase):
                 return {}
             if script == wallet._CHECKPOINT_SAFE_PAGE:
                 return True
-            return {"lobby": True, "ready": True, "layers": 0, "values": {},
+            return {"lobby": True, "trusted": True, "ready": True, "layers": 0, "values": {},
                     "ambiguous": ["balance"]}
         self.driver.execute_script.side_effect = execute
         checkpoint = wallet._RunCheckpoint("spree", self.driver, {"balance": 10}, wallet.time.monotonic())

@@ -33,11 +33,21 @@ class RealPrizeCaptureTests(unittest.TestCase):
 
     def _capture(self, samples):
         driver = Mock()
-        driver.execute_script.side_effect = samples
+        sequence = iter(samples)
+        def observe(script, host, *args):
+            self.assertEqual(host, "realprize.com")
+            if script == gatherer._REALPRIZE_BALANCES:
+                read = next(sequence)
+                if isinstance(read, Exception):
+                    raise read
+                return read
+            self.assertEqual(script, gatherer._RECOVERY_SNAPSHOT)
+            self.assertEqual(args[:2], ("/", "read"))
+            return None  # No authenticated generic view established.
+        driver.execute_script.side_effect = observe
         gatherer.capture_shared_balance("realprize", driver)
         self.assertTrue(driver.mock_calls)
-        self.assertTrue(all(c == call.execute_script(gatherer._REALPRIZE_BALANCES, "realprize.com")
-                            for c in driver.mock_calls))
+        self.assertEqual(driver.mock_calls[0], call.execute_script(gatherer._REALPRIZE_BALANCES, "realprize.com"))
 
     @staticmethod
     def _sample(values=None, *, saw=True, conflict=False):
