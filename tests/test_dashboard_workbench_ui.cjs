@@ -155,8 +155,10 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.click('#movement-pin');
     await page.waitForSelector('#movement-pin[aria-pressed="false"]');
     assert.match(await page.$eval('#balance-list', e => e.textContent), /Fortune WinsUSD equivalentAccount\$2\.00/);
-    assert.match(await page.$eval('#balance-list', e => e.textContent), /Fortune WheelzFC · excluded from SC totalsAccount200\.00 FCRedeemable125\.00 FC/);
-    assert.match(await page.$eval('#metrics .metric:first-child', e => e.textContent), /8\.19 SC/);
+    assert.match(await page.$eval('#balance-list', e => e.textContent), /Fortune WheelzAccount200\.00 SCRedeemable125\.00 SC/);
+    assert.doesNotMatch(await page.$eval('#balance-list', e => e.textContent), /excluded from SC totals/);
+    assert.match(await page.$eval('#metrics .metric:first-child', e => e.textContent), /208\.19 SC/);
+    assert.match(await page.$eval('#metrics .metric:nth-child(2)', e => e.textContent), /126\.39 SC/);
     await page.click('[aria-label="Balances for Fortune Wheelz"]');
     await page.waitForSelector('#dialog[open]');
     assert.match(await page.$eval('#dialog', e => e.textContent), /Enter the native Fortune Coins/);
@@ -204,6 +206,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.waitForSelector('#dialog[open] select[name="type"]');
     await page.click('#dialog [type="submit"]');
     await page.waitForSelector('[data-chart]');
+    assert.match(await page.$eval('[data-chart]', e => e.textContent), /Fortune Wheelz/);
     assert.equal(await page.$eval('[data-widget="logs"]', e => e.dataset.span), '7');
     assert.equal(await page.$eval('#layout-actions', e => e.hidden), false);
     await page.click('#layout-save');

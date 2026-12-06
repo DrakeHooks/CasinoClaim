@@ -119,6 +119,10 @@ volume. Run the commands on the bot host, not on your laptop.
   currency labels, accessible names and local wallet rows rather than relying
   on generated CSS. Only recognized ordinary promotions can be closed;
   authentication, verification and payment prompts are left alone.
+  Zula, Yay Casino, Sportzino, American Luck, Luck Party and Win Bonanza also
+  recognize the paired GC/SC lobby switch and its selected-state indicator.
+  The scanner waits for the selected SC amount to settle, then restores GC
+  if it changed the selection.
   It does not log in separately, save HTML or screenshots for balance
   analysis, or try to read past security and checkout screens. If it
   cannot verify a balance, it keeps the last known value and logs the
@@ -126,11 +130,14 @@ volume. Run the commands on the bot host, not on your laptop.
   browser run still use manual entries.
 - **Fortune Wins** is normalized once: 100 native FC have $1 of eligible
   prize value (and are equivalent to 1 SC). An already-converted
-  SC or USD balance is not divided again. Fortune Wheelz is a separate site:
-  its native FC are shown in the site row and excluded from SC totals and
-  balance-change charts. The dashboard shows the
+  SC or USD balance is not divided again. The dashboard shows the
   dollar-equivalent number for Fortune Wins, not a paid-out amount. See the
   [Fortune Wins Sweeps Rules](https://fortunewins.com/sweeps-rules).
+- **Fortune Wheelz** uses a separate accounting rule: 1 site FC contributes
+  1 SC to the dashboard totals and charts. This is not a redemption valuation.
+  Older values with an unknown source unit stay unchanged until replaced;
+  they do not contribute to the totals. Movement starts from the first fresh
+  account observation, without backfilling earlier history.
 - The newest saved manual entry or verified automatic reading wins for each
   field independently. Editing account SC does not change redeemable SC.
   Missing automatic data leaves a previous value alone; a manual edit can

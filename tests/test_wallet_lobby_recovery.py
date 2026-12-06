@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -200,7 +201,7 @@ class FortuneWheelzCurrencyTests(unittest.TestCase):
         return Dashboard(lambda: self.config, self.save_config, self.control,
                          catalog=[*fixture.CATALOG, SITES[-1]])
 
-    def test_native_amounts_persist_without_polluting_sc_history_or_earnings(self):
+    def test_wheelz_fc_counts_one_for_one_without_a_startup_movement_jump(self):
         self.addCleanup(wallet.configure_balance_gatherer, [], None)
         wallet.configure_balance_gatherer([SITES[-1]], self.dashboard.record_balance,
                                            event_sink=self.dashboard.log_event)
@@ -208,10 +209,36 @@ class FortuneWheelzCurrencyTests(unittest.TestCase):
         driver.execute_script.return_value = {"balance": 200, "redeemable": 125}
         with wallet.shared_balance_run("fortunewheelz", driver):
             pass
+        self.assertEqual(self.request("GET", "/api/balance-movement?period=day")[2]["totals"]["comparisons"], 0)
         self.dashboard.record_balance("fortunewheelz", balance=220)
         state = self.request("GET", "/api/state")[2]
         site = next(row for row in state["sites"] if row["id"] == "fortunewheelz")
         self.assertEqual((site["recorded_balance"], site["balance_unit"]), (220, "FC"))
         self.assertEqual((site["recorded_redeemable"], site["redeemable_unit"]), (125, "FC"))
-        self.assertFalse(state["history"])
-        self.assertEqual(self.request("GET", "/api/balance-movement?period=day")[2]["totals"]["comparisons"], 0)
+        self.assertEqual(state["history"][-1]["total_balance"], 220)
+        self.assertEqual(state["history"][-1]["total_redeemable"], 125)
+        self.assertEqual(self.request("GET", "/api/balance-movement?period=day")[2]["totals"], {
+            "net_cents": 2000, "increase_cents": 2000, "decrease_cents": 0, "comparisons": 1,
+        })
+
+    def test_old_units_and_movement_baseline_are_not_inferred(self):
+        self.dashboard.record_balance("zula", balance=10, redeemable=4)
+        old = json.loads(self.state_file.read_text())
+        site = next(row for row in old["sites"] if row["id"] == "fortunewheelz")
+        site.update(recorded_balance=200, balance_source="auto",
+                    recorded_redeemable=80, redeemable_unit="FC")
+        site["_movement_account_baseline"] = {"cents": 20000, "at": int(time.time()) - 60}
+        self.state_file.write_text(json.dumps(old))
+        restored = self.new_dashboard()
+        restored.record_balance("zula", balance=10, redeemable=4)
+        snapshot = restored.snapshot()
+        wheelz = next(row for row in snapshot["sites"] if row["id"] == "fortunewheelz")
+        self.assertEqual((wheelz["recorded_balance"], wheelz["balance_unit"]), (200, None))
+        self.assertEqual(snapshot["history"][-1]["total_balance"], 10)
+        self.assertEqual(snapshot["history"][-1]["total_redeemable"], 84)
+        restored.record_balance("fortunewheelz", balance=220)
+        self.assertEqual(restored.snapshot()["history"][-1]["total_balance"], 230)
+        self.assertEqual(restored.balance_movement_snapshot("period=day")["totals"]["comparisons"], 0)
+        restarted = self.new_dashboard()
+        restarted.record_balance("fortunewheelz", balance=225)
+        self.assertEqual(restarted.balance_movement_snapshot("period=day")["totals"]["net_cents"], 500)

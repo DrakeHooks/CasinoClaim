@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import re
 
 from wallet_semantics import SEMANTIC_WALLET
+from wallet_coin_header import COIN_HEADER, COIN_HEADER_HOSTS
 
 LOG = logging.getLogger(__name__)
 _MAX_SC = 100_000_000
@@ -366,7 +367,7 @@ return converted;
 # controls with a known selected side may be clicked, after the claim flow.
 # There is no generic clicking, discovery of private endpoints, or navigation.
 _ZULA_TOGGLE = _PAGE_GUARD + r"""
-if (!['zulacasino.com','americanluck.com','sportzino.com','spree.com','fortunewheelz.com'].includes(expected) || signedOut || !signedIn) return null;
+if (!['zulacasino.com','yaycasino.com','americanluck.com','sportzino.com','luckparty.com','winbonanza.com','spree.com','fortunewheelz.com'].includes(expected) || signedOut || !signedIn) return null;
 if (nodes(document, modalSelector).some(visible)) return null;
 const groups = nodes(document,
     '[data-testid*="currency-switch" i],[data-testid*="currency-toggle" i],[data-testid*="coin-switch" i],' +
@@ -504,7 +505,7 @@ def _read_realprize_wallet(driver, lobby_url, *, pause=time.sleep):
     return stable, unresolved or (observed_value and not stable)
 
 
-_SWITCH_HOSTS = frozenset({"zulacasino.com", "americanluck.com", "sportzino.com", "spree.com", "fortunewheelz.com"})
+_SWITCH_HOSTS = COIN_HEADER_HOSTS | {"spree.com"}
 
 
 def _toggle(driver, host="zulacasino.com"):
@@ -590,6 +591,108 @@ def _read_zula_sc_view(driver, lobby_url, *, pause=time.sleep):
                 LOG.debug("[Balances] Currency display could not be restored for %s", host)
     # A top-level SC number is not automatically a redeemable balance.
     return values
+
+
+_COIN_HEADER_SNAPSHOT = _PAGE_GUARD + COIN_HEADER
+
+# Only an ordinary daily-rewards view is eligible for dismissal here. No
+# controls in checkout, sign-in, or verification are ever touched.
+_CLOSE_FAMILY_REWARDS = _PAGE_GUARD + r"""
+if (!['zulacasino.com','yaycasino.com','sportzino.com','americanluck.com','luckparty.com','winbonanza.com'].includes(expected) ||
+    signedOut || (!signedIn && !topControls.some(el=>/^inbox$/i.test(name(el))))) return null;
+const selector=modalSelector + ',[data-sentry-component="CoinStoreDialog"],.new-coin-store-dialog';
+const daily='.daily-bonus-box-wrap,[data-sentry-component="DailyBonusBox"],.daily-bonus-rolling-timers';
+const layers=nodes(document,selector).slice(0,35).filter(visible);
+const protectedLayer = el => /\b(?:checkout|order summary|payment (?:method|details)|verify|verification|captcha|responsible (?:gaming|play)|reality check|confirm (?:a |your )?(?:purchase|payment))\b/i.test(text(el).slice(0,2300));
+if(layers.some(protectedLayer)) return null;
+const rewards=layers.filter(el=>nodes(el,daily).slice(0,12).some(visible) ||
+    (/\b(?:coin store|free coins|daily rewards?)\b/i.test(text(el).slice(0,900)) &&
+        /\bdaily (?:bonus|prize|rewards?)\b/i.test(text(el).slice(0,1600))));
+const options=[...new Set(rewards.flatMap(el=>nodes(el,'button').slice(0,50).filter(btn=>{
+    if(!visible(btn) || btn.disabled || btn.closest('form,a') ||
+        btn.getAttribute('aria-disabled')==='true' || (btn.hasAttribute('type') && btn.type!=='button') ||
+        !/^(?:close(?: (?:coin store|rewards|daily bonus|dialog|modal))?|×|✕|✖)$/i.test(name(btn))) return false;
+    const b=btn.getBoundingClientRect();
+    return btn.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+})))];
+return options.length===1 ? options[0] : null;
+"""
+
+
+def _coin_header_snapshot(driver, host):
+    try:
+        row = driver.execute_script(_COIN_HEADER_SNAPSHOT, host)
+    except Exception:
+        return None
+    return row if isinstance(row, dict) and row.get("selected") in {"gc", "sc"} else None
+
+
+def _read_coin_header(site, driver, lobby, *, allow_switch=True, pause=time.sleep):
+    """Read the marked number inside the selected currency control."""
+    host = _hostname(lobby)
+    if host not in COIN_HEADER_HOSTS:
+        return {}, False
+    before = _coin_header_snapshot(driver, host)
+    if before is None and allow_switch and host != "fortunewheelz.com":
+        try:
+            closer = driver.execute_script(_CLOSE_FAMILY_REWARDS, host)
+            if closer is not None:
+                closer.click()
+                for _ in range(3):
+                    pause(0.20)
+                    before = _coin_header_snapshot(driver, host)
+                    if before:
+                        break
+        except Exception:
+            pass
+    if before is None or (before["selected"] == "gc" and (not allow_switch or before.get("sc") is None)):
+        return {}, False
+    switched = False
+    try:
+        if before["selected"] == "gc":
+            before["sc"].click()
+            switched = True
+            _emit_wallet_event("wallet_currency_retry", site)
+        last, stable, streak = None, None, 0
+        ambiguous = False
+        for attempt in range(7 if switched else 4):
+            if attempt or switched:
+                pause(0.24)
+            current = _coin_header_snapshot(driver, host) if attempt or switched else before
+            if current is None or current["selected"] != "sc":
+                last, stable, streak = None, None, 0
+                continue
+            ambiguous = current.get("conflicting") is True
+            value = _valid_amounts({"balance": current.get("balance")}).get("balance")
+            if ambiguous or value is None:
+                last, stable, streak = None, None, 0
+                continue
+            streak = streak + 1 if value == last else 1
+            stable = value if streak >= (3 if switched else 2) else None
+            last = value
+        if stable is None:
+            return {}, ambiguous
+        values = {"balance": stable}
+        if site == "yaycasino" and allow_switch:
+            # A header total is never the redeemable value. On Yay, obtain an
+            # independent matching wallet breakdown while still in SC view.
+            try:
+                details = _read_yay_wallet(driver, lobby, pause=pause)
+            except Exception:
+                details = {}
+            if details.get("balance") == stable and details.get("redeemable") is not None:
+                values["redeemable"] = details["redeemable"]
+        return values, False
+    except Exception:
+        return {}, False
+    finally:
+        if switched:
+            after = _coin_header_snapshot(driver, host)
+            if after and after["selected"] == "sc" and after.get("gc") is not None:
+                try:
+                    after["gc"].click()
+                except Exception:
+                    LOG.debug("[Balances] Coin display could not be restored for %s", host)
 
 
 # Yay's wallet shows a header total and separate redeemable/unplayed rows.
@@ -1228,7 +1331,7 @@ def _recover_lobby_wallet(site, driver, lobby, values, *, checkpoint=None, pause
 
     # A genuine display-only coin selector can make SC visible. Recheck
     # the selected view through the same widget and always try to restore it.
-    if "balance" not in values and click("sweeps-view", "wallet_currency_retry"):
+    if "balance" not in values and host not in COIN_HEADER_HOSTS and click("sweeps-view", "wallet_currency_retry"):
         try:
             pause(0.25)
             # Only sample after the exact pair reports that the SC side
@@ -1310,14 +1413,26 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                     raise
                 values = {}
                 read_error = error
-        if not conflict and _wallet_lobby_path(lobby) and len(values) < 2:
+        header_values, header_conflict = _read_coin_header(site, driver, lobby) if not conflict else ({}, False)
+        if not conflict and not header_conflict and not header_values and _wallet_lobby_path(lobby) and len(values) < 2:
             try:
                 values, conflict = _recover_lobby_wallet(site, driver, lobby, values, checkpoint=checkpoint)
+                # A rewards or promotional route may have hidden the header.
+                # Read it again after recovery on the same first-party site.
+                header_values, header_conflict = _read_coin_header(site, driver, lobby)
             except Exception as error:
-                # A closed tab must not turn a verified prior reading into a
-                # guessed value, or interfere with the casino job.
                 read_error = error
-        if not conflict and allow_display_switch and host in _SWITCH_HOSTS and len(values) < 2:
+        if header_conflict:
+            values.pop("balance", None)
+            conflict = True
+        elif header_values:
+            # The selected, marked wallet beats loosely associated lobby
+            # numbers. Do not combine a disagreeing old total's breakdown.
+            if conflict or ("balance" in values and values["balance"] != header_values["balance"]):
+                values = header_values
+            else:
+                values.update(header_values)
+        if not header_values and not conflict and allow_display_switch and host in _SWITCH_HOSTS and len(values) < 2:
             switched = _read_zula_sc_view(driver, lobby)
             values.update({key: value for key, value in switched.items() if key not in values})
         used_checkpoint = False

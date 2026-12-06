@@ -9,8 +9,7 @@ const defaultLayout = [{ id: 'account-split', type: 'balance', zone: 'top', pinn
 const units = n => n == null ? '—' : currency.format(n) + ' SC';
 const isFortuneWins = site => site.id === 'fortunecoins';
 const isNativeFC = site => site.id === 'fortunewheelz';
-const siteUnits = (site, n) => n == null ? '—' : isNativeFC(site) ? currency.format(n) + ' FC' :
-  isFortuneWins(site) ? '$' + currency.format(n) : units(n);
+const siteUnits = (site, n) => n == null ? '—' : isFortuneWins(site) ? '$' + currency.format(n) : units(n);
 const labelize = s => s.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 const finite = n => typeof n === 'number' && Number.isFinite(n);
 const clone = x => JSON.parse(JSON.stringify(x));
@@ -95,10 +94,12 @@ function updateStatus() {
       (btn.dataset.control === 'stop' && controlState === 'stopped');
   }
 }
-const balanceValue = (site, key) => {
+const rawBalance = (site, key) => {
   const value = key === 'balance' ? site.recorded_balance : site.recorded_redeemable;
   return finite(value) ? value : null;
 };
+const balanceValue = (site, key) =>
+  isNativeFC(site) && site[key + '_unit'] !== 'FC' ? null : rawBalance(site, key);
 function sumKnown(values) {
   const known = values.filter(finite);
   return known.length ? known.reduce((a, b) => a + b, 0) : null;
@@ -107,7 +108,7 @@ function metric(label, value, hint) {
   return el('article', { class: 'metric' }, el('div', { class: 'eyebrow' }, label), el('div', { class: 'value' }, value == null ? '—' : [currency.format(value), ' ', el('span', {class:'unit'}, 'SC')]), el('div', { class: 'hint' }, hint));
 }
 function renderMetrics() {
-  const sites = (state.sites || []).filter(site => !isNativeFC(site));
+  const sites = state.sites || [];
   const total = sites.map(s => balanceValue(s, 'balance')), redeem = sites.map(s => balanceValue(s, 'redeemable'));
   const dates = (state.history || []).map(x => x.total_balance).filter(finite);
   setNode('metrics', [
@@ -177,7 +178,7 @@ function renderBalances() {
   }
   const row = (...children) => el('li', { class: 'data-row' }, children);
   const amount = (site, key, name) => {
-    const value = balanceValue(site, key);
+    const value = rawBalance(site, key);
     const at = site[key + '_recorded_at'];
     const source = site[key + '_source'];
     const observed = finite(at) && at > 0 ? new Date(at * 1000) : null;
@@ -195,8 +196,7 @@ function renderBalances() {
   };
   const balances = shown.map(site => row(
     el('span', { class: 'row-title' }, site.name,
-      isFortuneWins(site) ? el('small', {class: 'balance-source'}, 'USD equivalent') :
-      isNativeFC(site) ? el('small', {class: 'balance-source'}, 'FC · excluded from SC totals') : null),
+      isFortuneWins(site) ? el('small', {class: 'balance-source'}, 'USD equivalent') : null),
     el('div', { class: 'balance-readings' }, amount(site, 'balance', 'Account'), amount(site, 'redeemable', 'Redeemable')),
     button('Edit', () => editBalance(site), { class: 'quiet-button', 'aria-label': 'Balances for ' + site.name })));
   setNode('balance-list', el('ul', { 'aria-label': 'Casino balances', class: 'balance-rows' }, balances));
@@ -361,8 +361,7 @@ function editCredentials(site) {
     fields, 'Save credentials', data => save('/api/credentials', { id: site.id, username: data.get('username'), password: data.get('password') }, 'Credentials saved to .env.', { dialog: true }));
 }
 function editBalance(site) {
-  const previous = {balance: balanceValue(site, 'balance'), redeemable: balanceValue(site, 'redeemable')};
-  const priorInput = key => isNativeFC(site) && site[key + '_unit'] !== 'FC' ? null : previous[key];
+  const priorInput = key => balanceValue(site, key);
   const opts = { type: 'number', step: '0.01', min: '0', max: '100000000', inputmode: 'decimal' };
   const unit = isFortuneWins(site) ? 'USD equivalent' : isNativeFC(site) ? 'FC' : 'SC';
   const fields = [
@@ -426,7 +425,7 @@ function svg(tag, attrs = {}) {
   return element;
 }
 function splitChart(kind) {
-  const data = (state.sites || []).filter(site => !isNativeFC(site)).map(site => ({name: site.name, value: balanceValue(site, kind)}));
+  const data = (state.sites || []).map(site => ({name: site.name, value: balanceValue(site, kind)}));
   return CCVisuals.donut(data,{kind});
 }
 function trendChart() { return CCVisuals.trend(state.history || []); }

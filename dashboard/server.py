@@ -92,9 +92,10 @@ DATA_FIELDS = (
     "balance_recorded_at", "redeemable_recorded_at", "balance_source", "redeemable_source",
     "balance_unit", "redeemable_unit",
 )
-# Wheelz and Wins are different operators' currencies; do not mix native
-# Wheelz FC into normalized SC until a verified conversion rate is available.
+# Wheelz native FC count 1:1 in SC dashboard accounting, not as cash.
+# Keep the source-unit marker so older unmarked balances are not relabeled.
 NATIVE_FC_SITE = "fortunewheelz"
+WHEELZ_FC_MOVEMENT_BASELINE = "_wheelz_fc_movement_baseline"
 BALANCE_FIELDS = {"recorded_balance": "balance", "recorded_redeemable": "redeemable"}
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -505,7 +506,9 @@ class Dashboard:
                             or not 0 <= prior["cents"] <= int(MAX_BALANCE * 100)
                             or type(prior["at"]) is not int or not 0 < prior["at"] < 4102444800):
                         raise ValueError
-                    if site.get("balance_source") != "auto":
+                    if (site.get("balance_source") != "auto" or
+                            (key == NATIVE_FC_SITE and (site.get("balance_unit") != "FC" or
+                                                        site.get(WHEELZ_FC_MOVEMENT_BASELINE) is not True))):
                         site.pop(MOVEMENT_ACCOUNT_BASELINE)
                 # Older dashboards displayed manual overrides ahead of underlying records.
                 # Promote the visible amount into the latest-observation model without
@@ -517,6 +520,8 @@ class Dashboard:
                         site[field] = _balance(legacy)
                         site[f"{measure}_source"] = "manual"
                         site[f"{measure}_recorded_at"] = None
+                        if key == NATIVE_FC_SITE:
+                            site.pop(f"{measure}_unit", None)
                         if measure == "balance":
                             site.pop(MOVEMENT_ACCOUNT_BASELINE, None)
         except (KeyError, TypeError, ValueError, RequestError):
@@ -724,8 +729,10 @@ class Dashboard:
     def _save_daily(self, candidate):
         date = dt.datetime.now(self._timezone).date().isoformat()
         def total(field):
+            unit_key = f"{BALANCE_FIELDS[field]}_unit"
             samples = [Decimal(str(s[field])) for s in candidate["sites"]
-                       if s["id"] != NATIVE_FC_SITE and s.get(field) is not None]
+                       if s.get(field) is not None and
+                       (s["id"] != NATIVE_FC_SITE or s.get(unit_key) == "FC")]
             return float(sum(samples)) if samples else None
         row = {"date": date, "total_balance": total("recorded_balance"), "total_redeemable": total("recorded_redeemable")}
         if row["total_balance"] is not None or row["total_redeemable"] is not None:
@@ -760,7 +767,12 @@ class Dashboard:
             except RequestError:
                 return
             now = int(time.time())
-            if id != NATIVE_FC_SITE and "recorded_balance" in values:
+            if "recorded_balance" in values:
+                if id == NATIVE_FC_SITE:
+                    if (site.get("balance_unit") != "FC" or
+                            site.get(WHEELZ_FC_MOVEMENT_BASELINE) is not True):
+                        site.pop(MOVEMENT_ACCOUNT_BASELINE, None)
+                    site[WHEELZ_FC_MOVEMENT_BASELINE] = True
                 self._track_account_movement(candidate, site, values["recorded_balance"], now)
             self._record_balance_fields(site, values, "auto", now)
             self._save_daily(candidate)

@@ -35,7 +35,7 @@ EVENTS = {
     "wallet_balance_page_retry": ("DEBUG", "Balance gatherer", "Checked the site's dedicated balance page."),
     "wallet_lobby_retry": ("DEBUG", "Balance gatherer", "Wallet hidden; retried in the signed-in lobby."),
     "wallet_native_fc_missing": ("INFO", "Balance gatherer", "Skipped wallet update: no verified FC balance was found."),
-    "wallet_native_fc": ("INFO", "Balance gatherer", "Saved verified Fortune Coins (FC) without a currency conversion."),
+    "wallet_native_fc": ("INFO", "Balance gatherer", "Saved the verified Fortune Wheelz wallet in dashboard balance totals."),
     "wallet_checkpoint": ("INFO", "Balance gatherer", "Used a verified wallet reading taken earlier in this run."),
     "wallet_not_tracked": ("DEBUG", "Balance gatherer", "Skipped wallet update: site is not tracked on the dashboard."),
     "wallet_read_error": ("WARNING", "Balance gatherer", "Wallet check failed; no reading was saved."),
