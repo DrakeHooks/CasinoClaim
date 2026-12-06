@@ -90,7 +90,11 @@ CASINO_CONFIG_KEYS = ("key", "display_name", "enabled", "interval_minutes")
 DATA_FIELDS = (
     "recorded_balance", "recorded_redeemable", "available_at",
     "balance_recorded_at", "redeemable_recorded_at", "balance_source", "redeemable_source",
+    "balance_unit", "redeemable_unit",
 )
+# Wheelz and Wins are different operators' currencies; do not mix native
+# Wheelz FC into normalized SC until a verified conversion rate is available.
+NATIVE_FC_SITE = "fortunewheelz"
 BALANCE_FIELDS = {"recorded_balance": "balance", "recorded_redeemable": "redeemable"}
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -720,7 +724,8 @@ class Dashboard:
     def _save_daily(self, candidate):
         date = dt.datetime.now(self._timezone).date().isoformat()
         def total(field):
-            samples = [Decimal(str(s[field])) for s in candidate["sites"] if s.get(field) is not None]
+            samples = [Decimal(str(s[field])) for s in candidate["sites"]
+                       if s["id"] != NATIVE_FC_SITE and s.get(field) is not None]
             return float(sum(samples)) if samples else None
         row = {"date": date, "total_balance": total("recorded_balance"), "total_redeemable": total("recorded_redeemable")}
         if row["total_balance"] is not None or row["total_redeemable"] is not None:
@@ -736,6 +741,8 @@ class Dashboard:
             site[field] = value
             site[f"{measure}_recorded_at"] = recorded_at if value is not None else None
             site[f"{measure}_source"] = source if value is not None else None
+            if site["id"] == NATIVE_FC_SITE:
+                site[f"{measure}_unit"] = "FC" if value is not None else None
 
     def record_balance(self, id, balance=None, redeemable=None):
         """Save verified observations; None leaves an unobserved measure untouched."""
@@ -753,7 +760,7 @@ class Dashboard:
             except RequestError:
                 return
             now = int(time.time())
-            if "recorded_balance" in values:
+            if id != NATIVE_FC_SITE and "recorded_balance" in values:
                 self._track_account_movement(candidate, site, values["recorded_balance"], now)
             self._record_balance_fields(site, values, "auto", now)
             self._save_daily(candidate)

@@ -8,7 +8,9 @@ const chartLabels = { balance: 'Account balance by site', redeemable: 'Redeemabl
 const defaultLayout = [{ id: 'account-split', type: 'balance', zone: 'top', pinned: false }, { id: 'balance-trend', type: 'trend', zone: 'main', pinned: false }, { id: 'unlock-window', type: 'countdowns', zone: 'bottom', pinned: false }];
 const units = n => n == null ? '—' : currency.format(n) + ' SC';
 const isFortuneWins = site => site.id === 'fortunecoins';
-const siteUnits = (site, n) => !isFortuneWins(site) ? units(n) : n == null ? '—' : '$' + currency.format(n);
+const isNativeFC = site => site.id === 'fortunewheelz';
+const siteUnits = (site, n) => n == null ? '—' : isNativeFC(site) ? currency.format(n) + ' FC' :
+  isFortuneWins(site) ? '$' + currency.format(n) : units(n);
 const labelize = s => s.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 const finite = n => typeof n === 'number' && Number.isFinite(n);
 const clone = x => JSON.parse(JSON.stringify(x));
@@ -105,7 +107,7 @@ function metric(label, value, hint) {
   return el('article', { class: 'metric' }, el('div', { class: 'eyebrow' }, label), el('div', { class: 'value' }, value == null ? '—' : [currency.format(value), ' ', el('span', {class:'unit'}, 'SC')]), el('div', { class: 'hint' }, hint));
 }
 function renderMetrics() {
-  const sites = state.sites || [];
+  const sites = (state.sites || []).filter(site => !isNativeFC(site));
   const total = sites.map(s => balanceValue(s, 'balance')), redeem = sites.map(s => balanceValue(s, 'redeemable'));
   const dates = (state.history || []).map(x => x.total_balance).filter(finite);
   setNode('metrics', [
@@ -185,14 +187,16 @@ function renderBalances() {
       new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}).format(date) : label;
     return el('span', { class: 'balance-reading', title: name + (note ? ' · ' + note : '') },
       el('span', { class: 'small' }, name),
-      el('strong', {}, siteUnits(site, value)),
+      el('strong', {}, isNativeFC(site) && finite(value) && site[key + '_unit'] !== 'FC'
+        ? currency.format(value) + ' (unverified unit)' : siteUnits(site, value)),
       note && finite(value) ? el(date ? 'time' : 'span', {
         class: 'balance-source', datetime: date ? date.toISOString() : null,
       }, note) : null);
   };
   const balances = shown.map(site => row(
     el('span', { class: 'row-title' }, site.name,
-      isFortuneWins(site) ? el('small', {class: 'balance-source'}, 'USD equivalent') : null),
+      isFortuneWins(site) ? el('small', {class: 'balance-source'}, 'USD equivalent') :
+      isNativeFC(site) ? el('small', {class: 'balance-source'}, 'FC · excluded from SC totals') : null),
     el('div', { class: 'balance-readings' }, amount(site, 'balance', 'Account'), amount(site, 'redeemable', 'Redeemable')),
     button('Edit', () => editBalance(site), { class: 'quiet-button', 'aria-label': 'Balances for ' + site.name })));
   setNode('balance-list', el('ul', { 'aria-label': 'Casino balances', class: 'balance-rows' }, balances));
@@ -358,20 +362,21 @@ function editCredentials(site) {
 }
 function editBalance(site) {
   const previous = {balance: balanceValue(site, 'balance'), redeemable: balanceValue(site, 'redeemable')};
+  const priorInput = key => isNativeFC(site) && site[key + '_unit'] !== 'FC' ? null : previous[key];
   const opts = { type: 'number', step: '0.01', min: '0', max: '100000000', inputmode: 'decimal' };
-  const unit = isFortuneWins(site) ? 'USD equivalent' : 'SC';
+  const unit = isFortuneWins(site) ? 'USD equivalent' : isNativeFC(site) ? 'FC' : 'SC';
   const fields = [
-    field('balance', 'Account balance (' + unit + ')', { ...opts, value: previous.balance }),
-    field('redeemable', 'Redeemable balance (' + unit + ')', { ...opts, value: previous.redeemable }),
+    field('balance', 'Account balance (' + unit + ')', { ...opts, value: priorInput('balance') }),
+    field('redeemable', 'Redeemable balance (' + unit + ')', { ...opts, value: priorInput('redeemable') }),
   ];
   dialogForm(site.name + ' balances',
-    'The last successful entry wins for each balance. Change just the field you want, or empty a field to clear it.' + (isFortuneWins(site) ? ' Enter the USD equivalent: 100 FC = $1 prize value.' : ''),
+    'The last successful entry wins for each balance. Change just the field you want, or empty a field to clear it.' + (isFortuneWins(site) ? ' Enter the USD equivalent: 100 FC = $1 prize value.' : isNativeFC(site) ? ' Enter the native Fortune Coins shown on the site.' : ''),
     fields, 'Save balances', data => {
       const changes = {};
       for (const key of ['balance', 'redeemable']) {
         const raw = data.get(key);
         const value = raw === '' ? null : Number(raw);
-        if (value !== previous[key]) changes[key] = value;
+        if (value !== priorInput(key)) changes[key] = value;
       }
       if (!Object.keys(changes).length) { $('dialog').close(); return; }
       return save('/api/balance', { id: site.id, action: 'record', ...changes }, 'Balances saved.', { dialog: true });
@@ -421,7 +426,7 @@ function svg(tag, attrs = {}) {
   return element;
 }
 function splitChart(kind) {
-  const data = (state.sites || []).map(site => ({name: site.name, value: balanceValue(site, kind)}));
+  const data = (state.sites || []).filter(site => !isNativeFC(site)).map(site => ({name: site.name, value: balanceValue(site, kind)}));
   return CCVisuals.donut(data,{kind});
 }
 function trendChart() { return CCVisuals.trend(state.history || []); }

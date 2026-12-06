@@ -112,6 +112,9 @@ volume. Run the commands on the bot host, not on your laptop.
   casinos with a schedule or command, including command-only sites. The
   bot can keep a private, same-run wallet checkpoint before a rewards
   screen obscures the display. Fresh verified balances take priority.
+  Sportzino, Spree, Yay and Fortune Wheelz can retry once in their known
+  lobby after reward processing. A clearly identified ordinary promotion
+  may be closed; authentication, verification and payment prompts are not.
   It does not log in separately, save HTML or screenshots for balance
   analysis, or try to read past security and checkout screens. If it
   cannot verify a balance, it keeps the last known value and logs the
@@ -119,7 +122,9 @@ volume. Run the commands on the bot host, not on your laptop.
   browser run still use manual entries.
 - **Fortune Wins** is normalized once: 100 native FC have $1 of eligible
   prize value (and are equivalent to 1 SC). An already-converted
-  SC or USD balance is not divided again. The dashboard shows the
+  SC or USD balance is not divided again. Fortune Wheelz is a separate site:
+  its native FC are shown in the site row and excluded from SC totals and
+  balance-change charts. The dashboard shows the
   dollar-equivalent number for Fortune Wins, not a paid-out amount. See the
   [Fortune Wins Sweeps Rules](https://fortunewins.com/sweeps-rules).
 - The newest saved manual entry or verified automatic reading wins for each

@@ -18,6 +18,8 @@ const initial = {
     {id: 'yaycasino', name: 'Yay Casino', recorded_balance: 2.19, recorded_redeemable: 0.19, balance_source: 'auto', redeemable_source: 'auto'},
     {id: 'zula', name: 'Zula Casino', recorded_balance: 4},
     {id: 'fortunecoins', name: 'Fortune Wins', recorded_balance: 2, recorded_redeemable: 1.2},
+    {id: 'fortunewheelz', name: 'Fortune Wheelz', recorded_balance: 200, recorded_redeemable: 125,
+      balance_unit:'FC', redeemable_unit:'FC'},
   ],
   history: [],
   config: {
@@ -153,6 +155,12 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.click('#movement-pin');
     await page.waitForSelector('#movement-pin[aria-pressed="false"]');
     assert.match(await page.$eval('#balance-list', e => e.textContent), /Fortune WinsUSD equivalentAccount\$2\.00/);
+    assert.match(await page.$eval('#balance-list', e => e.textContent), /Fortune WheelzFC · excluded from SC totalsAccount200\.00 FCRedeemable125\.00 FC/);
+    assert.match(await page.$eval('#metrics .metric:first-child', e => e.textContent), /8\.19 SC/);
+    await page.click('[aria-label="Balances for Fortune Wheelz"]');
+    await page.waitForSelector('#dialog[open]');
+    assert.match(await page.$eval('#dialog', e => e.textContent), /Enter the native Fortune Coins/);
+    await page.keyboard.press('Escape');
     await page.click('[aria-label="Balances for Fortune Wins"]');
     await page.waitForSelector('#dialog[open]');
     assert.match(await page.$eval('#dialog', e => e.textContent), /100 FC = \$1 prize value/);
@@ -161,7 +169,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.focus('#balance-filter');
     await page.keyboard.type('yay');
     assert.equal((await page.$$('.balance-rows .data-row')).length, 1);
-    assert.equal((await page.$$('.api-rows .data-row')).length, 3);
+    assert.equal((await page.$$('.api-rows .data-row')).length, 4);
     await page.click('[aria-label="Balances for Yay Casino"]');
     await page.waitForSelector('#dialog[open]');
     assert.equal(await page.$eval('#dialog input[name="redeemable"]', e => e.value), '0.19');

@@ -38,7 +38,7 @@ class WalletCheckpointTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_uses_later_values_and_fills_only_missing_field_from_same_run(self):
-        def dom(script, host):
+        def dom(script, host, *args):
             self.assertEqual(host, "sportzino.com")
             if script == gatherer._VISIBLE_BALANCES:
                 return reading.copy()
@@ -65,7 +65,7 @@ class WalletCheckpointTests(unittest.TestCase):
     def test_refuses_checkpoint_on_redirect_or_expired_sample(self):
         pass_guard = False
         reading = {"balance": 3.0}
-        def dom(script, host):
+        def dom(script, host, *args):
             if script == gatherer._VISIBLE_BALANCES:
                 return reading.copy()
             if script == gatherer._CHECKPOINT_SAFE_PAGE:
@@ -78,7 +78,7 @@ class WalletCheckpointTests(unittest.TestCase):
         self.sink.assert_not_called()
         pass_guard = True
         reading = {"balance": 8.0}
-        with patch.object(gatherer.time, "monotonic", side_effect=[10.0, 300.0]):
+        with patch.object(gatherer.time, "monotonic", side_effect=[10.0, 300.0, 300.0]):
             with gatherer.balance_browser(existing(self.browser), "sportzino"):
                 gatherer.checkpoint_wallet("sportzino", self.browser)
                 reading = {}
@@ -156,5 +156,5 @@ document.getElementById('out').textContent=JSON.stringify(got);
             {"sc": {"balance": 2.25, "redeemable": 1.2}, "fc": {}, "usd": {}, "conflicts": []},
             {"sc": {}, "fc": {}, "usd": {}, "conflicts": []}, None, None, None,
             {"balance": 4, "redeemable": 1.25}, {"balance": 7.5, "redeemable": 3.1},
-            {"balance": 16.23, "redeemable": 5.25}, "gc", "gc", "gc", None, None, None, False, False, True,
+            {"balance": 16.23, "redeemable": 5.25}, "gc", "gc", "gc", None, None, None, None, None, True,
         ])

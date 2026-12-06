@@ -43,31 +43,39 @@ const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
 const nodes = (root, selector) => [...root.querySelectorAll(selector)];
 const text = node => clean(node.innerText);
 const visibleOne = selector => nodes(document, selector).some(visible);
-const authHeader = 'header,nav,[role="banner"],[data-testid*="wallet" i],[data-testid*="balance" i],' +
+const authHeader = 'header,nav,[role="banner"],[class*="site-header" i],[class*="topbar" i],[class*="navbar" i],[data-testid*="wallet" i],[data-testid*="balance" i],' +
     '[class*="user-balance" i],[class*="wallet-balance" i],[class*="wallet" i]';
 const pageTitle = document.title || '';
-if (/^(?:just a moment|access denied|403 forbidden|security verification|request blocked|verify your identity)\b/i.test(pageTitle) ||
-    visibleOne('#challenge-form,input[type="password"],input[autocomplete="one-time-code"],iframe[title*="captcha" i],iframe[title*="security challenge" i]')) return null;
+if (/^(?:just a moment|access denied|403 forbidden|security verification|request blocked|verify your identity|attention required)\b/i.test(pageTitle) ||
+    visibleOne('#challenge-form,input[type="password"],input[autocomplete="one-time-code"],iframe[title*="captcha" i],iframe[title*="security challenge" i],' +
+        'iframe[src*="/recaptcha/api2/anchor" i],iframe[src*="hcaptcha.com" i],iframe[src*="challenges.cloudflare.com" i]')) return null;
 const danger = /\b(?:buy|purchase|checkout|order summary|payment method|add funds|deposit|bonus|offer|minimum|maximum|pending|wagers?|prize|package|payout|reward)\b/i;
-const modalSelector = 'dialog[open],[role="dialog"],[aria-modal="true"]';
+const modalSelector = 'dialog[open],[role="dialog"],[aria-modal="true"],[role="alertdialog"]';
+const protectedPath = /\/(?:blocked|403|captcha|security-check|verify(?:-account|-identity)?|account-verification|payouts?|purchases?|redeem|redemption|withdrawals?|buy-coins)(?:\/|$)/i;
+if (protectedPath.test(location.pathname)) return null;
 const unsafeModal = nodes(document,modalSelector).some(el => visible(el) &&
-    /\b(?:checkout|payment method|order summary|verify (?:that )?you are human|(?:identity|location|security|age) verification|verification required|sign in to your account|log in to your account)\b/i.test(text(el).slice(0,1600)));
+    /\b(?:checkout|payment method|order summary|verify (?:that )?you are human|(?:identity|location|security|age) verification|verification required|sign in to your account|log in to your account|captcha|session (?:has )?expired|verify (?:your )?(?:identity|account|location|age))\b/i.test(text(el).slice(0,1600)));
 const gatedHeading = nodes(document,'h1,h2,[role="alert"],[role="alertdialog"]')
     .slice(0,48).some(el=>visible(el) &&
         /^(?:sorry, you (?:have been|are) blocked|access denied|you are unable to access|please verify (?:that )?you are human|(?:security|identity|age|location) verification required|human verification required|sign in to continue|your session (?:has )?expired)\b/i.test(text(el).slice(0,160)));
 if (unsafeModal || gatedHeading) return null;
 const buttons = 'button,[role="button"],a,[role="tab"],[role="radio"]';
 const name = el => clean(el.getAttribute('aria-label') || text(el) || el.getAttribute('title'));
-const headerScope = 'header,nav,[role="banner"],[data-testid="top-bar"],[data-testid="site-header"]';
+const headerScope = 'header,nav,[role="banner"],[data-testid="top-bar"],[data-testid="site-header"],' +
+    '[class*="site-header" i],[class*="topbar" i],[class*="navbar" i]';
 const topControls = nodes(document, authHeader).slice(0,40).flatMap(el=>nodes(el, buttons).slice(0,80)).filter(visible);
 const signedOut = topControls.some(el=>/^(?:log ?in|sign ?in|sign ?up|register|join now)$/i.test(name(el)));
 const signedIn = topControls.some(el=>/^(?:(?:open |my |user )?(?:profile|account|account menu|user menu|profile menu|player menu|player profile)|log ?out|sign ?out)$/i.test(name(el))) ||
-    visibleOne('[data-testid="user-menu"],[data-testid="profile-menu"],[data-testid="account-menu"],[data-testid="player-menu"]');
+    visibleOne('[data-testid="user-menu"],[data-testid="profile-menu"],[data-testid="account-menu"],[data-testid="player-menu"]') ||
+    nodes(document,headerScope).slice(0,30).some(root=>nodes(root,
+        'a[href],button[data-testid],[role="button"][data-testid]').slice(0,90).some(el=>visible(el) &&
+        (/^\/(?:my-)?(?:profile|account)(?:\/|[?#]|$)/i.test(el.getAttribute('href') || '') ||
+            /^(?:header-)?(?:avatar|user-avatar|account-avatar|profile-button|user-profile)$/i.test(el.getAttribute('data-testid') || ''))));
 if (signedOut && !signedIn) return null;
 """
 
 _BALANCE_CANDIDATES = _PAGE_GUARD + r"""
-const sc = expected === 'stake.us' ? '(?:SC|stake[ -]+cash)' : '(?:SC|sweep(?:s|stakes)?[ -]+(?:coins?|credits?|cash))';
+const sc = expected === 'fortunewheelz.com' ? '(?:FC|fortune[ -]+coins?)' : expected === 'stake.us' ? '(?:SC|stake[ -]+cash)' : '(?:SC|sweep(?:s|stakes)?[ -]+(?:coins?|credits?|cash))';
 const num = '((?:\\d{1,3}(?:,\\d{3})+|\\d{1,9})(?:\\.\\d{1,2})?)';
 const separator = '\\s*(?::|–|—|\\s)\\s*';
 const redeem = '(?:redeemable(?: (?:account )?balance)?(?: ' + sc + ')?|' + sc +
@@ -75,8 +83,8 @@ const redeem = '(?:redeemable(?: (?:account )?balance)?(?: ' + sc + ')?|' + sc +
     ')?|cashable(?: balance)?(?: ' + sc + ')?)';
 const account = '(?:(?:total |account |current |available |your )?' + sc + '(?: (?:account |total )?balance)|' +
     '(?:(?:account|total|current|wallet|your|available) )?balance(?: (?:in )?' + sc + ')?)';
-const scRe = new RegExp('\\b' + sc + '\\b','i');
-const gcRe = /\b(?:GC|gold coins?)\b/i;
+const scRe = new RegExp('(?:^|[^a-z])' + sc + '(?:$|[^a-z])','i');
+const gcRe = /\b(?:GC|gold(?:en)? coins?)\b/i;
 const kindRules = {
     balance: new RegExp('^' + account + '$','i'),
     redeemable: new RegExp('^' + redeem + '(?: balance)?$','i'),
@@ -94,10 +102,12 @@ const promoted = el => !!el.closest('[data-testid*="product" i],[data-testid*="o
     '[data-testid*="reward" i],[class*="coin-store-reward" i],[class*="coin-store-package" i],' +
     '[data-testid*="checkout" i],[class*="promo-card" i],[class*="package-card" i],form') ||
     (expected==='realprize.com' && !!el.closest('[aria-label*="buy " i],[aria-label*="purchase " i]'));
+const walletsMayMove = ['spree.com','sportzino.com','yaycasino.com','fortunewheelz.com'].includes(expected);
 const wallet = headerScope + ',[data-testid*="wallet" i],[data-testid*="balance" i],' +
     '[data-qa*="wallet" i],[data-qa*="balance" i],[data-cy*="wallet" i],[data-cy*="balance" i],' +
     '[data-tid*="wallet" i],[data-tid*="balance" i],' +
-    '[class*="wallet" i],[class*="balance" i],[data-currency]';
+    '[class*="wallet" i],[class*="balance" i],[data-currency]' +
+    (walletsMayMove ? ',[data-testid*="currency" i],[class*="currency-display" i],[class*="coin-counter" i]' : '');
 const scope = el => el.closest(wallet);
 const bounded = el => {
     const t = text(el);
@@ -116,6 +126,12 @@ const componentAmount = el => {
     return false;
 };
 const rows = {balance:[],redeemable:[]};
+const unitSlug = expected==='fortunewheelz.com' ? '(?:fc|fortune-coins?)' : '(?:sc|sweeps?-coins?)';
+const reached = el => {
+    const rect=el.getBoundingClientRect();
+    const hit=document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+    return !!hit && el.contains(hit);
+};
 const emit = (key, match, score) => {
     if (!match) return;
     const n = Number(match[1].replace(/,/g,''));
@@ -149,7 +165,11 @@ for (const el of entries) {
         const labelled = [value,aria,title,related].some(x=>kindRules[key].test(x));
         const testid = key==='redeemable' ? /^(?:sc-)?(?:redeemable|cashable)(?:-sc|-sweeps?-coins?)?-(?:balance|amount)$/i :
             /^(?:(?:total-|account-|wallet-)?(?:sc|sweeps?-coins?)-(?:wallet-)?balance(?:-amount)?|total-sc|balance-sc)$/i;
-        if (testid.test(index) && (index.includes('sc') || index.includes('sweep') || explicitSC(el,symbols))) {
+        const walletId = key==='balance' ?
+            new RegExp('^(?:wallet-)?(?:'+unitSlug+'-(?:wallet-)?(?:balance|amount)|(?:balance|amount)-'+unitSlug+'|total-'+unitSlug+')(?:-amount)?$', 'i') :
+            new RegExp('^(?:'+unitSlug+'-)?(?:redeemable|cashable)(?:-'+unitSlug+')?-(?:balance|amount)$','i');
+        if ((testid.test(index) && expected!=='fortunewheelz.com' || walletId.test(index)) &&
+            (new RegExp('(?:^|-)'+unitSlug+'(?:-|$)','i').test(index) || explicitSC(el,symbols))) {
             emit(key, amountOnly.exec(value), 95);
         }
         if (!labelled) continue;
@@ -174,6 +194,23 @@ for (const el of entries) {
             }
         }
     }
+    // Some first-party headers put currency on one element and the amount on
+    // its sibling without a Balance label. Keep the same small wallet row.
+    if (walletsMayMove && signedIn && reached(el) && !el.matches(headerScope) &&
+        !componentAmount(el) && !gcRe.test(symbols)) {
+        const code = new RegExp('^' + sc + '$','i');
+        const children = [...el.children].filter(visible);
+        if (children.length===2 && children.every(child=>!promoted(child))) {
+            const [a,b]=children;
+            for (const [currency, amount] of [[a,b],[b,a]]) {
+                const codeText = bounded(currency) || iconText(currency) ||
+                    clean(currency.getAttribute('alt') || currency.getAttribute('aria-label') ||
+                          currency.getAttribute('data-currency'));
+                if (code.test(codeText) && !componentAmount(amount))
+                    emit('balance',amountOnly.exec(bounded(amount)),83);
+            }
+        }
+    }
     // Compact header readout with a real currency icon, e.g. SC [0.65].
     // Never turn a plain, unlabeled number, GC, or a coin-store price into SC.
     if (!signedIn || !value || danger.test(value) || danger.test(aria) ||
@@ -186,11 +223,13 @@ for (const el of entries) {
     }
 }
 const results = {};
+const ambiguous = [];
 for (const [key, candidates] of Object.entries(rows)) {
     if (!candidates.length) continue;
     const top = Math.max(...candidates.map(([,score])=>score));
     const peers = [...new Set(candidates.filter(([,score])=>score>=top-8).map(([value])=>value))];
     if (peers.length===1) results[key]=peers[0];
+    else ambiguous.push(key);
 }
 """
 
@@ -324,7 +363,7 @@ return converted;
 # controls with a known selected side may be clicked, after the claim flow.
 # There is no generic clicking, discovery of private endpoints, or navigation.
 _ZULA_TOGGLE = _PAGE_GUARD + r"""
-if (!['zulacasino.com','americanluck.com','sportzino.com'].includes(expected) || signedOut || !signedIn) return null;
+if (!['zulacasino.com','americanluck.com','sportzino.com','spree.com','fortunewheelz.com'].includes(expected) || signedOut || !signedIn) return null;
 if (nodes(document, modalSelector).some(visible)) return null;
 const groups = nodes(document,
     '[data-testid*="currency-switch" i],[data-testid*="currency-toggle" i],[data-testid*="coin-switch" i],' +
@@ -334,10 +373,10 @@ const code = el => {
     const hints = [name(el), el.querySelector('img[alt]')?.getAttribute('alt'), el.getAttribute('data-currency')]
         .map(hint => clean(hint).toLowerCase()).filter(Boolean);
     if (hints.some(n=>/\b(?:buy|purchase|shop|confirm|submit|deposit|checkout)\b/.test(n))) return '';
-    const n = hints.find(hint=>/^(?:(?:switch to |show |use )?(?:sc|gc|sweep(?:s|stakes)? coins?|gold coins?))$/.test(hint))
+    const n = hints.find(hint=>/^(?:(?:switch to |show |use )?(?:sc|gc|fc|fortune coins?|sweep(?:s|stakes)? coins?|gold(?:en)? coins?))$/.test(hint))
         ?.replace(/^(?:switch to |show |use )/, '') || '';
-    if (/^(?:sc|sweep(?:s|stakes)? coins?)$/.test(n)) return 'sc';
-    if (/^(?:gc|gold coins?)$/.test(n)) return 'gc';
+    if (expected==='fortunewheelz.com' ? /^(?:fc|fortune coins?)$/.test(n) : /^(?:sc|sweep(?:s|stakes)? coins?)$/.test(n)) return 'sc';
+    if (/^(?:gc|gold(?:en)? coins?)$/.test(n)) return 'gc';
     return '';
 };
 const pressed = el => ['aria-selected','aria-checked','aria-pressed'].some(attr=>el.getAttribute(attr)==='true') ||
@@ -462,7 +501,7 @@ def _read_realprize_wallet(driver, lobby_url, *, pause=time.sleep):
     return stable, unresolved or (observed_value and not stable)
 
 
-_SWITCH_HOSTS = frozenset({"zulacasino.com", "americanluck.com", "sportzino.com"})
+_SWITCH_HOSTS = frozenset({"zulacasino.com", "americanluck.com", "sportzino.com", "spree.com", "fortunewheelz.com"})
 
 
 def _toggle(driver, host="zulacasino.com"):
@@ -563,11 +602,14 @@ const safeWallet = el => visible(el) && !el.closest('form,a,'+modalSelector) &&
     !el.disabled && el.getAttribute('aria-disabled')!=='true' &&
     (!el.hasAttribute('type') || el.getAttribute('type')==='button');
 const scopedRewards = modalSelector + ',[data-sentry-component="CoinStoreDialog"],[class*="CoinStoreModal" i],[class*="coin-store-modal" i]';
-const explicitWallet = nodes(document,authHeader)
+const explicitWallet = nodes(document,authHeader + ',' + headerScope).slice(0,48)
     .flatMap(root=>nodes(root,'button[aria-label],button[title],[role="button"][aria-label]')).filter(el=>
         safeWallet(el) && /^(?:open |show |view )?(?:(?:my |sc |sweeps coins? )?wallet|(?:sc |sweep(?:s|stakes)? coins? )balance)(?: details)?$/i.test(name(el)));
 for (const el of new Set(explicitWallet)) {
-    const match = scAmount.exec(text(el));
+    const raw = text(el);
+    const hasCode = /^(?:sc|sweep(?:s|stakes)? coins?)$/i.test(clean(el.getAttribute('data-currency'))) ||
+        nodes(el,'img[alt="SC" i],svg[aria-label="SC" i]').some(visible);
+    const match = scAmount.exec(raw) || (hasCode && new RegExp('^(' + amount + ')$').exec(raw));
     const value = match ? Number((match[1]||match[2]).replace(/,/g,'')) : null;
     controls.add({el,value:Number.isFinite(value) && value<=100000000 ? value : null,linked:true});
 }
@@ -828,6 +870,7 @@ class _RunCheckpoint:
     shared: bool = False
     navigated: bool = False
     remaining_checkpoints: int = 2
+    session_seen_at: float | None = None
 
 
 _CHECKPOINT_SAFE_PAGE = _PAGE_GUARD + r"""
@@ -838,7 +881,7 @@ return !signedOut &&
         /\b(?:confirm (?:your )?purchase|order summary|payment (?:details|method|verification)|redeem (?:your )?(?:balance|prize)|verify (?:your )?(?:identity|account|location|age)|verification required|captcha|access denied)\b/i.test(text(el).slice(0,1200))));
 """
 _CHECKPOINT_MAX_AGE = 120.0
-_STABLE_DOM_HOSTS = frozenset({"sportzino.com", "zulacasino.com", "americanluck.com"})
+_STABLE_DOM_HOSTS = frozenset({"sportzino.com", "zulacasino.com", "americanluck.com", "spree.com", "fortunewheelz.com"})
 
 
 def _stable_visible(driver, lobby_url, *, pause=time.sleep):
@@ -880,9 +923,157 @@ def checkpoint_wallet(site, browser):
         if values:
             run.values = values
             run.seen_at = time.monotonic()
+        host = _hostname(lobby)
+        if not values and host in _WALLET_LOBBY_PATHS:
+            verified = driver.execute_script(_RECOVERY_SNAPSHOT, host, _WALLET_LOBBY_PATHS[host], "read", False)
+            if isinstance(verified, dict) and verified.get("trusted") is True:
+                run.session_seen_at = time.monotonic()
     except Exception:
         # The same run can still collect the balance when it finishes.
         pass
+
+
+# A single post-run lobby retry for the sites whose reward flow can hide the
+# wallet. Do not navigate during login/claim, through a gate, or off-origin.
+_WALLET_LOBBY_PATHS = {
+    "sportzino.com": "/", "spree.com": "/slots",
+    "yaycasino.com": "/lobby", "fortunewheelz.com": "/lobby",
+}
+_RECOVERY_SNAPSHOT = _BALANCE_CANDIDATES + r"""
+const path = arguments[1];
+const action = arguments[2];
+const prior = arguments[3] === true;
+const lobbyRoutes = {'sportzino.com':'/', 'spree.com':'/slots',
+    'yaycasino.com':'/lobby', 'fortunewheelz.com':'/lobby'};
+if (lobbyRoutes[expected] !== path || signedOut ||
+    /\/(?:game|play|bet|sportsbook)(?:\/|$)/i.test(location.pathname)) return null;
+const cleanPath = p=>p.replace(/\/+$/, '') || '/';
+const isLobby = cleanPath(location.pathname) === path;
+const signed = signedIn || (expected==='yaycasino.com' && visibleOne('.FCDropDown .FCDropDownContainer'));
+const promoSelector = modalSelector + ',[data-testid*="promotion-modal" i],[data-testid*="offer-popup" i],' +
+    '[class*="promo-modal" i],[class*="promotion-modal" i],[class*="promo-popup" i],[class*="popup-overlay" i]';
+const layers = nodes(document,promoSelector).filter(visible).slice(0,32);
+const guarded = el=>/\b(?:verify|verification|captcha|security check|sign in|log in|session expired|payment|checkout|confirm (?:purchase|redemption)|responsible (?:play|gaming)|self.exclusion|deposit limit|reality check|age requirement|geolocation|gambling limit|terms (?:of|and))\b/i
+    .test([text(el),name(el),...nodes(el,'img[alt]').slice(0,20).map(img=>img.alt)].join(' ').slice(0,3500));
+if (layers.some(guarded)) return null;
+if (!signed && !prior) return null;
+if (action === 'visit') {
+    if (isLobby || layers.length) return null;
+    // Fixed path, not derived from an offer, dashboard input or arbitrary href.
+    setTimeout(()=>location.assign(path),0);
+    return true;
+}
+if (action === 'close-promo') {
+    const close = /^(?:close(?: (?:offer|promotion|promo|dialog|modal|popup))?|dismiss(?: (?:offer|promotion|promo|popup))?|x|×|✕|✖)$/i;
+    const offers = layers.filter(el=>{
+        const copy = [text(el),name(el),...nodes(el,'img[alt]').filter(visible).slice(0,12).map(img=>img.alt)]
+            .join(' ').slice(0,2600);
+        // A Play Now CTA is never clicked. An offer timer plus that CTA is
+        // useful evidence when the artwork itself has no accessible text.
+        return /\b(?:get up to \d+\s*% off|limited.time offer|offers? ends? in|promotional offer|promotion ends)\b/i.test(copy) &&
+            !/\b(?:daily bonus|coin store|account settings)\b/i.test(copy);
+    });
+    const controls = 'button,[role="button"]';
+    const buttons = [...new Set(offers.flatMap(root=>{
+        // Portal buttons can be outside the dialog but must explicitly name
+        // that exact dialog. Never search by screen position or click an X
+        // in another popup merely because it is nearby.
+        const portals = root.id ? nodes(document, 'button[aria-controls],[role="button"][aria-controls]')
+            .slice(0,80).filter(el=>el.getAttribute('aria-controls')===root.id && !el.closest(promoSelector)) : [];
+        return [...nodes(root,controls), ...portals].slice(0,100).filter(el=>
+            visible(el) && reached(el) && !el.disabled && !el.closest('form,a') &&
+            el.getAttribute('aria-disabled')!=='true' &&
+            (!el.hasAttribute('type') || el.getAttribute('type') === 'button') &&
+            [el.getAttribute('aria-label'),el.getAttribute('title'),text(el)].some(label=>close.test(clean(label))));
+    }))];
+    return buttons.length===1 ? buttons[0] : null;
+}
+return {lobby:isLobby, ready:document.readyState!=='loading', values:results, ambiguous,
+    layers:layers.length, trusted:signed || prior};
+"""
+
+
+def _recover_lobby_wallet(site, driver, lobby, values, *, checkpoint=None, pause=time.sleep):
+    """Try a known promo close or one verified lobby revisit; otherwise leave it alone."""
+    host = _hostname(lobby)
+    path = _WALLET_LOBBY_PATHS[host]
+    session_at = (checkpoint.seen_at if checkpoint and checkpoint.values
+                  else checkpoint.session_seen_at if checkpoint else None)
+    prior = session_at is not None and time.monotonic() - session_at <= _CHECKPOINT_MAX_AGE
+
+    def state(action="read"):
+        return driver.execute_script(_RECOVERY_SNAPSHOT, host, path, action, prior)
+
+    page = state()
+    if not isinstance(page, dict):
+        return values, False
+    prior = True  # A guarded, trusted page was observed before navigating.
+    attempted, conflict = False, False
+    if page.get("layers"):
+        close = state("close-promo")
+        if close is not None:
+            try:
+                close.click()
+            except Exception:
+                pass  # A disappearing promo can make the element stale.
+            attempted = True
+            _emit_wallet_event("wallet_promo_retry", site)
+            for _ in range(3):
+                pause(0.18)
+                page = state()
+                if not isinstance(page, dict):
+                    return {}, False
+                if not page.get("layers"):
+                    break
+    if not page.get("lobby") and not page.get("layers") and state("visit") is True:
+        attempted = True
+        _emit_wallet_event("wallet_lobby_retry", site)
+        for _ in range(9):
+            pause(0.25)
+            page = state()
+            if not isinstance(page, dict):
+                # A redirect to a login/verification screen ends recovery.
+                return {}, False
+            if page.get("lobby") and page.get("ready"):
+                break
+        else:
+            return values, False
+        if page.get("layers"):
+            close = state("close-promo")
+            if close is not None:
+                try:
+                    close.click()
+                except Exception:
+                    pass
+                _emit_wallet_event("wallet_promo_retry", site)
+    if not attempted and (not page.get("lobby") or page.get("layers")):
+        return values, False
+
+    if site == "yaycasino":
+        recovered = _read_yay_wallet(driver, lobby)
+        # Don't fill components across wallet layouts after fresh navigation.
+        return recovered or values, False
+
+    # A short series of consistent samples confirms the wallet after a SPA
+    # transition. A missing/protected sample resets the confirmation.
+    last = None
+    recovered = {}
+    for _ in range(5):
+        pause(0.20)
+        page = state()
+        if not isinstance(page, dict):
+            return {}, False
+        conflict = bool(page.get("ambiguous"))
+        current = _valid_amounts(page.get("values")) if not page.get("layers") else {}
+        recovered = {key: value for key, value in current.items() if last and last.get(key) == value}
+        if current and current == last:
+            break
+        last = current
+    if conflict:
+        # A conflicting current field may never resurrect an older reading.
+        fields = set(page.get("ambiguous") or ())
+        return {key: value for key, value in recovered.items() if key not in fields}, True
+    return recovered or values, False
 
 
 def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None):
@@ -913,9 +1104,16 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                     raise
                 values = {}
                 read_error = error
-        if allow_display_switch and host in _SWITCH_HOSTS and len(values) < 2:
+        if not conflict and host in _WALLET_LOBBY_PATHS and len(values) < 2:
+            try:
+                values, conflict = _recover_lobby_wallet(site, driver, lobby, values, checkpoint=checkpoint)
+            except Exception as error:
+                # A closed tab must not turn a verified prior reading into a
+                # guessed value, or interfere with the casino job.
+                read_error = error
+        if not conflict and allow_display_switch and host in _SWITCH_HOSTS and len(values) < 2:
             switched = _read_zula_sc_view(driver, lobby)
-            values.update(switched)
+            values.update({key: value for key, value in switched.items() if key not in values})
         used_checkpoint = False
         if checkpoint is not None and not conflict and len(values) < 2 and checkpoint.values and (
                 time.monotonic() - checkpoint.seen_at <= _CHECKPOINT_MAX_AGE):
@@ -930,11 +1128,13 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
         if not values:
             if read_error is not None:
                 raise read_error
-            _emit_wallet_event("wallet_conflicting" if conflict else "wallet_no_read", site)
+            _emit_wallet_event("wallet_conflicting" if conflict else
+                               "wallet_native_fc_missing" if site == "fortunewheelz" else "wallet_no_read", site)
         elif sink(site, **values) is False:
             _emit_wallet_event("wallet_not_tracked", site)
         else:
-            event = ("wallet_checkpoint" if used_checkpoint else "wallet_both" if len(values) == 2
+            event = ("wallet_checkpoint" if used_checkpoint else "wallet_native_fc" if site == "fortunewheelz"
+                     else "wallet_both" if len(values) == 2
                      else "wallet_account" if "balance" in values else "wallet_redeemable")
             _emit_wallet_event(event, site)
     except Exception as error:
@@ -983,7 +1183,7 @@ def shared_balance_run(site, driver):
         yield
     finally:
         try:
-            capture_balance(site, driver, checkpoint=run)
+            capture_balance(site, driver, checkpoint=run, allow_display_switch=(site == "fortunewheelz"))
         finally:
             _wallet_run.reset(token)
 
