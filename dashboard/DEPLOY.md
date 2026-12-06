@@ -1,8 +1,9 @@
 # Private CasinoClaim dashboard
 
-The dashboard runs in the bot process. It uses real Discord connection state and
-the same scheduler and TOML file as the Discord commands. It is **off by default**
-and does not expose any public endpoint by itself.
+The dashboard runs in the bot process and uses the same scheduler and TOML
+file as the Discord commands. It is **off by default** and does not expose any
+public endpoint by itself. Settings shows the real Discord connection state
+and the update controls.
 
 ## Run on the bot host
 
@@ -135,9 +136,10 @@ minus purchases and fees give the recorded net cash flow. Pending entries and
 casino account balances are excluded. The dashboard never submits a purchase or
 redemption. Keep the ledger in the same private backup as dashboard-state.json.
 
-Use **Edit layout** on Dashboard or Redemptions to arrange its panels. Drag a
-panel by its handle or move it with the up/down controls; resize from the lower
-corner or with the keyboard size controls. **Save layout** keeps each page's
+Use **Edit layout** on Dashboard or Redemptions to arrange its panels. On
+Dashboard, the edit controls also include **Add chart**. Save the layout to
+keep the chart's placement. Drag a panel by its handle or move it with the
+up/down controls; resize from the lower corner or with the keyboard controls. **Save layout** keeps each page's
 arrangement independently. Pinned charts stay put until unpinned. **Reset**
 previews the defaults without changing site data or ledger entries.
 

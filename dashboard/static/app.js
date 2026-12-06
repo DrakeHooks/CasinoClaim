@@ -81,13 +81,6 @@ function greeting() {
 }
 function updateStatus() {
   const connected = !!state.discord?.connected;
-  const lamp = $('discord-light');
-  lamp.classList.toggle('online', connected);
-  lamp.title = connected ? 'Discord connected' : 'Discord disconnected';
-  lamp.setAttribute('aria-label', lamp.title);
-  const invite = safeURL(state.discord?.invite);
-  $('discord-link').href = invite || 'https://discord.com/developers/applications';
-  $('discord-link').title = 'Discord';
   const controlState = state.bot?.state || 'unknown';
   $('bot-state').textContent = labelize(controlState);
   for (const btn of $('controls').querySelectorAll('button')) {
@@ -410,8 +403,9 @@ function changeChart(id, change) {
   return writeLayout(layout);
 }
 function addChart() {
+  if (!state || !workbench.editing || workbench.busy || mutating || activeDialog()) return;
   const choices = el('select', { name: 'type', required: true }, Object.entries(chartLabels).map(([k, v]) => option(k, v)));
-  dialogForm('Add chart', 'Add it to the dashboard, then use Edit layout to place and size it.',
+  dialogForm('Add chart', 'The chart is added immediately. Move or resize it, then save the layout to keep its position.',
     [selectField('Chart type', choices)], 'Add chart', data => {
       const id = 'chart-' + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36));
       return save('/api/layout', { layout: [...currentLayout(), { id, type: data.get('type'), zone: 'main', pinned: false }] }, 'Chart added.', { dialog: true });
@@ -597,10 +591,8 @@ async function refresh() {
     state = next;
     render(!before);
   } catch (error) {
-    if (!window.CCUpdater?.restarting()) {
-      if (!state) setNode('site-list', el('p', { class: 'empty' }, 'Couldn’t load the dashboard. Check your connection and reload.'));
-      setNotice(error.message, true);
-    }
+    if (!state) setNode('site-list', el('p', { class: 'empty' }, 'Couldn’t load the dashboard. Check your connection and reload.'));
+    setNotice(error.message, true);
   } finally { refreshing = false; }
 }
 

@@ -142,7 +142,7 @@
   .workspace-page .mast-tools{grid-column:2;grid-row:1;gap:10px}
   .dashboard-head,.workspace-page .ledger-intro{align-items:start;flex-direction:column;padding:19px 0 8px;gap:10px}
   .workspace-page h1{font-size:clamp(31px,8.6vw,49px)}
-  .workbench-actions{justify-content:start}
+  .workbench-actions,#layout-actions{justify-content:start}
   .workbench{grid-template-columns:minmax(0,1fr);gap:11px}
   .workbench .widget{grid-column:1}
   .tile-tools .tile-width{display:none}
@@ -207,6 +207,14 @@
 .settings-page{padding-bottom:30px}
 .settings-panel{width:min(100%,900px);margin-top:11px;border:1px solid var(--line);border-radius:16px;background:var(--paper);padding:0 16px 15px}
 .settings-panel>.widget-heading{padding-inline:0}
+.settings-service{display:grid;gap:6px;padding:10px 0;border-top:1px solid var(--subline)}
+.settings-service:last-child{padding-bottom:0}
+.settings-service-heading{display:flex;min-height:36px;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.settings-service-heading h3{font-size:13px;font-weight:600}
+.settings-service-description{color:var(--muted);font-size:12px;line-height:1.45}
+.settings-service .update-note{margin:0;text-align:left}
+.settings-service .layout-button{border-radius:999px;border-color:#d6dfd3;background:#fdfefc;padding:8px 14px;font-size:12px;font-weight:500}
+.settings-service .lamp.unknown{background:#9da89b}
 .settings-form{display:grid;gap:13px;padding-top:3px}
 .settings-form fieldset{min-width:0;border:1px solid var(--line);border-radius:10px;background:#fcfdfb;padding:12px;margin:0}
 .settings-form legend{font-weight:600;color:var(--muted);padding:0 6px}

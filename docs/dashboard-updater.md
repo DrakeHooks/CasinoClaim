@@ -18,7 +18,7 @@ a check or installation of the exact image the helper has already staged.
    volumes. If it reports a bootstrap error, leave the existing containers
    alone and check `rc-service casinoclaim-updater status` first.
 
-After bootstrap, refresh the Dashboard page. Choose **Check for update**.
+After bootstrap, open **Settings → Check for update**.
 The check downloads the image while the bot stays running. If there is a
 new build, the same button becomes **Install testing <revision>**. A new build
 requires a brief bot restart; the tab stays open and polls until the same

@@ -8,17 +8,38 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/workbench.css">
   <script defer src="/settings.js"></script>
+  <script defer src="/updater.js"></script>
 </head>
 <body class="workspace-page">
   <a class="skip" href="#main">Skip to settings</a>
   <header class="shell mast ledger-mast">
   <a class="brand" href="/" aria-label="CasinoClaim dashboard">CasinoClaim</a>
   <nav class="section-nav" aria-label="Primary"><a href="/">Dashboard</a><a href="/redemptions">Redemptions</a><a href="/settings" aria-current="page">Settings</a></nav>
-  <div class="mast-tools"><div class="repo-link"><span class="release">v0.5.0</span><a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.11 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg></a></div></div>
+  <div class="mast-tools"><div class="repo-link"><span class="release">v0.5.1</span><a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.11 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg></a></div></div>
 </header>
   <main id="main" class="shell settings-page" tabindex="-1">
     <header class="dashboard-head"><div><h1>Settings</h1><p>Bot preferences, browser cleanup and casino schedules.</p></div></header>
     <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+    <section class="settings-panel settings-maintenance" aria-labelledby="maintenance-title">
+      <div class="widget-heading"><h2 id="maintenance-title">Status &amp; updates</h2></div>
+      <div class="settings-service">
+        <div class="settings-service-heading">
+          <h3>Discord connection</h3>
+          <div class="header-status">
+            <span id="discord-light" class="lamp unknown" role="status" aria-label="Discord status unknown" title="Discord status unknown"></span>
+            <a id="discord-link" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">discord</a>
+          </div>
+        </div>
+      </div>
+      <div class="settings-service">
+        <div class="settings-service-heading">
+          <h3>Bot updates</h3>
+          <button type="button" id="update-action" class="layout-button" aria-describedby="update-hint update-status">Check for update</button>
+        </div>
+        <p id="update-hint" class="settings-service-description">Checking for an update downloads and unpacks the image on the host.</p>
+        <p id="update-status" class="update-note" role="status" aria-live="polite" hidden></p>
+      </div>
+    </section>
     <section class="settings-panel" aria-labelledby="bot-settings-title">
       <div class="widget-heading"><h2 id="bot-settings-title">Bot settings</h2><span>TOML</span></div>
       <form id="config-form" class="settings-form"><p class="empty">Loading settings…</p></form>

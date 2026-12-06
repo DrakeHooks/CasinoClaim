@@ -4,7 +4,8 @@
   const $ = id => document.getElementById(id);
   const finite = n => typeof n === 'number' && Number.isFinite(n);
   const labelize = s => s.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
-  let state, saving = false;
+  let state, saving = false, statusRequestInFlight = false;
+  const fallbackDiscordURL = "https://discord.com/developers/applications";
   function el(tag, options = {}, ...children) {
     const node = document.createElement(tag);
     for (const [key, value] of Object.entries(options)) {
@@ -24,11 +25,12 @@
     notice.classList.toggle('error', error);
     notice.hidden = false;
   }
-  async function request(path, body) {
+  async function request(path, body, signal) {
     const response = await fetch(path, {
       credentials: 'same-origin',
       referrerPolicy: 'same-origin',
       cache: 'no-store',
+      signal,
       ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Dashboard-Request': '1' }, body: JSON.stringify(body) } : {}),
     });
     const data = await response.json().catch(() => ({}));
@@ -129,9 +131,56 @@
     } catch (error) { setNotice(error.message, true); }
   }
 
+  function updateDiscordStatus(discord) {
+    const connected = discord?.connected;
+    const label = connected === true ? 'Discord connected' :
+      connected === false ? 'Discord disconnected' : 'Discord status unknown';
+    const lamp = $('discord-light');
+    if (lamp.title !== label) {
+      lamp.title = label;
+      lamp.setAttribute('aria-label', label);
+      lamp.classList.toggle('online', connected === true);
+      lamp.classList.toggle('unknown', typeof connected !== 'boolean');
+    }
+
+    // A temporary failed read does not discard the last valid invite.
+    if (discord === undefined) return;
+    let href = fallbackDiscordURL;
+    try {
+      const invite = new URL(discord?.invite);
+      if (invite.protocol === 'https:' && !invite.username && !invite.password && !invite.port &&
+          ['discord.com', 'www.discord.com', 'discord.gg'].includes(invite.hostname)) href = invite.href;
+    } catch (_) { /* No Discord invite was configured. */ }
+    $('discord-link').href = href;
+  }
+
+  async function loadStatus({ initial = false } = {}) {
+    if (statusRequestInFlight || (!initial && document.hidden)) return;
+    statusRequestInFlight = true;
+    try {
+      const next = await request('/api/state', undefined, AbortSignal.timeout(6000));
+      updateDiscordStatus(next.discord);
+      // Never rebuild a working form during status polling: the user may be editing it.
+      if (!state) {
+        state = next;
+        renderConfig();
+        $('notice').hidden = true;
+      }
+    } catch (error) {
+      updateDiscordStatus(undefined);
+      if (!state && initial) {
+        setNode('config-form', el('p', { class: 'empty' }, 'Settings could not be loaded. Reconnecting…'));
+        setNotice(error.message, true);
+      }
+    } finally {
+      statusRequestInFlight = false;
+    }
+  }
+
   $('config-form').addEventListener('submit', submitConfig);
-  request('/api/state').then(data => { state = data; renderConfig(); }).catch(error => {
-    setNode('config-form', el('p', { class: 'empty' }, 'Settings could not be loaded. Reload the page to retry.'));
-    setNotice(error.message, true);
+  void loadStatus({ initial: true });
+  window.setInterval(loadStatus, 20000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void loadStatus();
   });
 })();

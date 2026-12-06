@@ -64,6 +64,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       mutations.push({route, body});
       if (route === '/api/workspace') state.workspace.home = body.widgets;
       else if (route === '/api/config') state.config = body.config;
+      else if (route === '/api/layout') state.layout = body.layout;
       return json(state);
     }
     if (route === '/api/state') return json(state);
@@ -96,6 +97,9 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     const origin = 'http://127.0.0.1:' + server.address().port;
     await page.goto(origin, {waitUntil: 'networkidle0'});
     await page.waitForSelector('#logs-list .log-row[data-level="warning"]');
+    assert.equal(await page.$('#update-action'), null);
+    assert.equal(await page.$('#discord-light'), null);
+    assert.equal(await page.$eval('#add-chart', button => button.getClientRects().length), 0);
     assert.equal(await page.$eval('.log-row[data-level="warning"] .log-message', node => node.textContent), attack);
     assert.equal(await page.$('#logs-list img'), null);
     assert.deepEqual(await page.$$eval('#workbench > .widget', all =>
@@ -135,9 +139,18 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.click('#layout-edit');
     await page.click('[aria-label="Widen Live logs"]');
     assert.equal(await page.$eval('[data-widget="logs"]', e => e.dataset.span), '7');
+    await page.click('#add-chart');
+    await page.waitForSelector('#dialog[open] select[name="type"]');
+    await page.click('#dialog [type="submit"]');
+    await page.waitForSelector('[data-chart]');
+    assert.equal(await page.$eval('[data-widget="logs"]', e => e.dataset.span), '7');
+    assert.equal(await page.$eval('#layout-actions', e => e.hidden), false);
     await page.click('#layout-save');
     await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
     assert.equal(state.workspace.home.find(widget => widget.id === 'logs').width, 7);
+    assert.equal(state.layout.length, 1);
+    assert.ok(state.workspace.home.some(widget => widget.id === 'chart:' + state.layout[0].id));
+    assert.equal(await page.$eval('#add-chart', button => button.getClientRects().length), 0);
 
     await page.click('[data-control="restart"]');
     await page.waitForSelector('#dialog[open]');
@@ -149,6 +162,9 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.click('nav a[href="/settings"]');
     await page.waitForSelector('[name="bot:loop_stagger_seconds"]');
     assert.equal(await page.title(), 'CasinoClaim | Settings');
+    await page.waitForSelector('#discord-light.online');
+    assert.equal(await page.$eval('#discord-link', e => e.textContent), 'discord');
+    assert.ok(await page.$('#update-action'));
     await page.$eval('[name="bot:loop_stagger_seconds"]', input => { input.value = '47'; });
     await page.click('#config-form [type="submit"]');
     await page.waitForFunction(() => document.getElementById('notice').textContent === 'Settings saved to TOML.');
