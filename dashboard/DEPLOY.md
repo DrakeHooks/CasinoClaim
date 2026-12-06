@@ -112,6 +112,13 @@ volume. Run the commands on the bot host, not on your laptop.
   casinos with a schedule or command, including command-only sites. The
   bot can keep a private, same-run wallet checkpoint before a rewards
   screen obscures the display. Fresh verified balances take priority.
+  The first pass is passive: it searches the signed-in document for labelled
+  wallet rows and already loaded account readouts without clicking or
+  navigating. When that confirms an account balance, it stops there; a
+  separate redeemable amount is not inferred. On supported coin switches it
+  can use a positively identified, populated account counter already in the
+  page; hidden zeros are not assumed to be real. Only balance readings and
+  scan status leave the browser, never raw page contents, scripts or storage.
   Any supported integration can retry in its known first-party lobby after
   reward processing. If the site provides one, the bot can also read a
   dedicated same-origin balance page or an explicitly identified wallet

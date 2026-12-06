@@ -15,6 +15,7 @@ const family = ['zulacasino.com','yaycasino.com','sportzino.com','americanluck.c
 if (!family.includes(expected) || signedOut ||
     /\/(?:games?\/[^/]+|play|bet|sportsbook|checkout|payment|cashier)(?:\/|$)/i.test(location.pathname)) return null;
 const wheelz = expected==='fortunewheelz.com';
+const passive = arguments[1]==='passive' || (typeof passiveWalletMode!=='undefined' && passiveWalletMode===true);
 const sweepUnit = wheelz ? '(?:FC|fortune[ -]+coins?)' :
     '(?:SC|sweep(?:s|stakes)?[ -]+(?:coins?|cash|credits?))';
 const goldUnit = '(?:GC|gold(?:en)?[ -]+coins?)';
@@ -35,8 +36,13 @@ const advert='article,footer,form,[role="alertdialog"],[class*="promo-card" i],[
     '[class*="package-card" i],[class*="game-card" i],[data-testid*="checkout" i],[data-testid*="payment" i]';
 const actionable=/\b(?:buy|purchase|confirm|deposit|checkout|payment|cashier|withdraw|redeem|claim|play now|spin|promo(?:tion)?|offer|bonus|pack(?:age)?)\b/i;
 const privateArea = modalSelector + ',[data-sentry-component="CoinStoreDialog"],[class*="coinstoremodal" i]';
-if(nodes(document,privateArea).slice(0,45).some(el=>visible(el) &&
-    !/^(?:my |account |sc )?wallet(?: balances?| details?)?$/i.test(name(el)))) return null;
+if(nodes(document,privateArea).slice(0,45).some(el=>{
+    if(!visible(el) || /^(?:my |account |sc )?wallet(?: balances?| details?)?$/i.test(name(el))) return false;
+    // Only the passive read may look at an otherwise visible header
+    // behind an ordinary marketing notice. Never click across a layer.
+    return !(passive && /\b(?:promotional offer|offers? ends? in|promotion ends|limited.time offer)\b/i
+        .test(text(el).slice(0,1000)));
+})) return null;
 const hit = (el, container=el) => {
     const b=el.getBoundingClientRect();
     if(b.width<1 || b.height<1) return false;
@@ -53,7 +59,7 @@ const hintType = value => {
     return '';
 };
 const controls = 'button,[role="button"],[role="tab"],[role="radio"]';
-const isButton = el=> visible(el) && hit(el) && !el.closest('a,'+advert+','+privateArea) &&
+const isButton = el=> visible(el) && (passive || hit(el)) && !el.closest('a,'+advert+','+privateArea) &&
     !el.disabled && label(el,'aria-disabled')!=='true' && !el.hasAttribute('formaction') &&
     !el.hasAttribute('data-href') && (!el.hasAttribute('type') || label(el,'type')==='button') &&
     !actionable.test([label(el,'aria-label'),label(el,'title'),text(el)].join(' '));
@@ -86,13 +92,30 @@ function markedNumber(el, currency){
     const pattern=currency==='sc'?swAmount:goldAmount;
     const candidates=new Set();
     for(const piece of nodes(el,numericPart).slice(0,50)){
-        if(!visible(piece) || !hit(piece,el)) continue;
+        if(!visible(piece) || (!passive && !hit(piece,el))) continue;
         const value=asAmount(numeric.exec(amountText(piece)) || pattern.exec(amountText(piece)));
         if(value!==null) candidates.add(value);
     }
     if(candidates.size>1) return {value:null,conflict:true};
     if(candidates.size===1) return {value:[...candidates][0],conflict:false};
     return {value:asAmount(pattern.exec(amountText(el))),conflict:false};
+}
+// Only the exact first-party paired wallet layout can expose its already
+// populated inactive counter. Read its marked amount nodes, not arbitrary
+// hidden elements, cookies, scripts, frames or network state. A collapsed
+// zero could be an uninitialized placeholder, so let the visible path verify it.
+function preloadedCounter(el){
+    const qualified = '[data-sentry-component="FitBalance"],[data-testid="sc-wallet-balance"],[data-testid="fc-wallet-balance"]';
+    const parts = nodes(el,qualified).slice(0,12);
+    const values = new Set();
+    for (const part of parts) {
+        if (part.closest('form,template,[inert]') || part.querySelector('script,style,input,iframe')) continue;
+        if (part.getAttribute('aria-busy') === 'true') continue;
+        const raw=clean(part.textContent).replace(/([0-9])\s*\.\s*([0-9])/g,'$1.$2');
+        const amount=asAmount(numeric.exec(raw) || swAmount.exec(raw));
+        if(amount!==null && amount!==0) values.add(amount);
+    }
+    return values.size===1 ? [...values][0] : null;
 }
 const pairs=[];
 for(const root of roots){
@@ -130,8 +153,10 @@ for(const root of roots){
         if(!mode || (!accountLike(root) && !(bothKnown && modes.length===1 &&
                 (gcNumber.value!==null || scNumber.value!==null)))) continue;
         if(pairs.some(p=>p.gc===gc && p.sc===sc)) continue;
+        const preloaded = passive && !wheelz && mode==='gc' && bothKnown && modes.length===1 && accountLike(root) &&
+            !pool.closest('[aria-busy="true"],[inert]') ? preloadedCounter(sc) : null;
         pairs.push({gc,sc,selected:mode,balance:mode==='sc'?scNumber.value:null,
-            conflicting:mode==='sc' && scNumber.conflict});
+            preloaded,conflicting:mode==='sc' && scNumber.conflict});
     }
 }
 if(pairs.length>1) return null;
@@ -144,7 +169,7 @@ const compactAmounts=new Set();
 for(const root of roots){
     if(!accountLike(root)) continue;
     for(const row of nodes(root,'span,div,output,[role="group"],button').slice(0,300)){
-        if(!visible(row) || !hit(row) || row.closest(advert+','+privateArea) ||
+        if(!visible(row) || (!passive && !hit(row)) || row.closest(advert+','+privateArea) ||
             actionable.test(text(row)+' '+label(row,'aria-label')+' '+label(row,'title')) ||
             /\b(?:redeemable|cashable|winnings|pending|unplayed|USD|GC|gold(?:en)? coins?)\b|[$%]/i.test(text(row))) continue;
         const raw=amountText(row);
@@ -153,7 +178,7 @@ for(const root of roots){
         const local=new Set();
         const exactValue=asAmount(swAmount.exec(raw));
         if(exactValue!==null) local.add(exactValue);
-        const kids=[...row.children].filter(el=>visible(el) && hit(el,row));
+        const kids=[...row.children].filter(el=>visible(el) && (passive || hit(el,row)));
         const unitLabel = new RegExp('^(?:account |wallet |current |total )?'+sweepUnit+'(?: (?:account )?balance)?$','i');
         const ownFC=unitLabel.test(label(row,'data-currency')) || unitLabel.test(label(row,'aria-label')) ||
             unitLabel.test(label(row,'title'));

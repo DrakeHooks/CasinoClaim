@@ -12,6 +12,7 @@ import re
 
 from wallet_semantics import SEMANTIC_WALLET
 from wallet_coin_header import COIN_HEADER, COIN_HEADER_HOSTS
+from wallet_passive import PASSIVE_WALLET
 
 LOG = logging.getLogger(__name__)
 _MAX_SC = 100_000_000
@@ -120,6 +121,7 @@ const bounded = el => {
 // A displayed SC amount nested in a labeled sub-balance is not a total.
 // Look only at the amount's own small row, not the aggregate wallet/header.
 const componentAmount = el => {
+    if (el.closest('[data-wallet-field="redeemable-balance" i],[data-wallet-field="unplayed-balance" i],[data-wallet-field="pending-balance" i]')) return true;
     const component = /^(?:redeemable|cashable|available (?:to redeem|for redemption)|eligible for redemption|unplayed|non[- ]?redeemable|not (?:yet )?redeemable|pending|playthrough required)(?:\b|$)/i;
     for (let item=el, depth=0; item.parentElement && depth<2; item=item.parentElement,depth++) {
         const parent=item.parentElement;
@@ -1004,6 +1006,68 @@ def _stable_visible(driver, lobby_url, *, pause=time.sleep):
     return stable
 
 
+_PASSIVE_SNAPSHOT = (
+    _BALANCE_CANDIDATES.replace("return null;", "return {state:'protected'};")
+    + SEMANTIC_WALLET + PASSIVE_WALLET.replace("__COIN_HEADER__", COIN_HEADER)
+)
+
+
+def _read_passive_wallet(driver, lobby, *, checkpoint=False, pause=time.sleep):
+    """Confirm already-present account values without changing the page."""
+    host = _hostname(lobby)
+    if not host:
+        return {}, set(), "unavailable"
+    last, last_path, streaks = {}, None, {}
+    stable = {}
+    seen = set()
+    previous_conflicts = set()
+    kind = "unavailable"
+    for attempt in range(3 if checkpoint else 8):
+        if attempt:
+            pause(0.22)
+        try:
+            sample = driver.execute_script(_PASSIVE_SNAPSHOT, host)
+        except Exception:
+            if attempt == 0:
+                continue
+            return {}, set(), "unavailable"
+        if not isinstance(sample, dict) or sample.get("state") not in {"ready", "protected", "no-session"}:
+            return {}, set(), "unavailable"
+        if sample["state"] == "protected":
+            return {}, set(), "protected"
+        if sample["state"] == "no-session":
+            if not checkpoint and attempt < 2 and not last:
+                continue  # Account landmarks may be mounted after hydration.
+            return {}, set(), "no-session"
+        path = sample.get("route")
+        if not isinstance(path, str) or not path:
+            return {}, set(), "unavailable"
+        if last_path is not None and path != last_path:
+            last, streaks, stable, seen = {}, {}, {}, set()
+            previous_conflicts = set()
+        last_path = path
+        reported = sample.get("conflicts")
+        disputed = {key for key in reported if key in ("balance", "redeemable")} if isinstance(reported, list) else set()
+        previous_conflicts = disputed
+        current = {key: val for key, val in _valid_amounts(sample.get("values")).items() if key not in disputed}
+        proof = sample.get("provenance")
+        proof = proof if isinstance(proof, dict) else {}
+        staged = {key: (value, proof.get(key)) for key, value in current.items()}
+        streaks = {key: 1 + (streaks.get(key, 0) if last.get(key) == reading else 0)
+                   for key, reading in staged.items()}
+        seen.update(current)
+        stable = {key: reading[0] for key, reading in staged.items()
+                  if streaks[key] >= (3 if reading[1] == "preloaded" else 2)}
+        if "balance" in stable:
+            kind = "preloaded" if proof.get("balance") == "preloaded" else "dom"
+            if len(stable) == 2 or attempt >= 2 or checkpoint:
+                return stable, previous_conflicts | (seen - stable.keys()), kind
+        if not current and not last and attempt >= (0 if checkpoint else 4):
+            break
+        last = staged
+    return stable, previous_conflicts | (seen - stable.keys()), kind
+
+
 def checkpoint_wallet(site, browser):
     """Keep private numeric evidence in this job only, never commit an early sample."""
     run = _wallet_run.get()
@@ -1016,7 +1080,14 @@ def checkpoint_wallet(site, browser):
         run.remaining_checkpoints -= 1
     try:
         driver = browser if run.shared else browser.driver
-        if site == "fortunecoins":
+        passive, disputed, passive_state = (_read_passive_wallet(driver, lobby, checkpoint=True)
+                                              if site not in {"realprize", "fortunecoins"}
+                                              else ({}, set(), "unavailable"))
+        if passive_state == "protected":
+            return
+        if "balance" in passive:
+            values = passive
+        elif site == "fortunecoins":
             values, _ = _read_fortune_wins_wallet(driver, lobby)
         elif site == "yaycasino":
             evidence = _yay_evidence(driver)
@@ -1026,6 +1097,7 @@ def checkpoint_wallet(site, browser):
                 values = _stable_visible(driver, lobby)
         else:
             values = _stable_visible(driver, lobby)
+        values = {key: val for key, val in {**passive, **values}.items() if key not in disputed}
         if values:
             run.values = values
             run.seen_at = time.monotonic()
@@ -1398,10 +1470,27 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
         conflict = False
         read_error = None
         host = _hostname(lobby)
+        passive, disputed, passive_state = (_read_passive_wallet(driver, lobby)
+                                              if site not in {"realprize", "fortunecoins"}
+                                              else ({}, set(), "unavailable"))
+        if passive_state == "protected":
+            _emit_wallet_event("wallet_protected", site)
+            return
+        if "balance" in passive:
+            # Do not click or navigate solely to hunt for an optional
+            # redeemable breakdown when a confirmed current total exists.
+            if sink(site, **passive) is False:
+                _emit_wallet_event("wallet_not_tracked", site)
+            else:
+                _emit_wallet_event("wallet_passive_preloaded" if passive_state == "preloaded" else "wallet_passive", site)
+            return
         if site == "realprize":
             values, conflict = _read_realprize_wallet(driver, lobby)
         elif site == "yaycasino":
-            values = _read_yay_wallet(driver, lobby)
+            try:
+                values = _read_yay_wallet(driver, lobby)
+            except Exception as error:
+                values, read_error = {}, error
         elif site == "fortunecoins":
             values, conflict = _read_fortune_wins_wallet(driver, lobby)
         else:
@@ -1409,8 +1498,6 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                 values = (_stable_visible(driver, lobby) if host in _STABLE_DOM_HOSTS
                           else read_visible_balances(driver, lobby, strict=True))
             except Exception as error:
-                if host not in _SWITCH_HOSTS or not allow_display_switch:
-                    raise
                 values = {}
                 read_error = error
         header_values, header_conflict = _read_coin_header(site, driver, lobby) if not conflict else ({}, False)
@@ -1435,6 +1522,11 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
         if not header_values and not conflict and allow_display_switch and host in _SWITCH_HOSTS and len(values) < 2:
             switched = _read_zula_sc_view(driver, lobby)
             values.update({key: value for key, value in switched.items() if key not in values})
+        for key in disputed - header_values.keys():
+            values.pop(key, None)
+            conflict = True
+        if not conflict:
+            values = {**passive, **values}
         used_checkpoint = False
         if checkpoint is not None and not conflict and len(values) < 2 and checkpoint.values and (
                 time.monotonic() - checkpoint.seen_at <= _CHECKPOINT_MAX_AGE):
@@ -1449,7 +1541,7 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
         if not values:
             if read_error is not None:
                 raise read_error
-            _emit_wallet_event("wallet_conflicting" if conflict else
+            _emit_wallet_event("wallet_conflicting" if conflict else "wallet_session_missing" if passive_state == "no-session" else
                                "wallet_native_fc_missing" if site == "fortunewheelz" else "wallet_no_read", site)
         elif sink(site, **values) is False:
             _emit_wallet_event("wallet_not_tracked", site)
