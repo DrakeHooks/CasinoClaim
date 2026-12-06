@@ -75,30 +75,30 @@ class WalletSiteCoverageTests(unittest.TestCase):
                 if key in ACTIVE and key not in wallet._PRIVATE_BROWSERS:
                     self.assertEqual(scan.call_args.args, (key, shared))
 
-    def test_shared_navigation_is_same_host_bounded_and_fresh_read_wins(self):
+    def test_shared_navigation_records_only_bounded_same_host_markers(self):
         driver = Mock()
         lobby = ACTIVE["spinpals"]["url"]
-        sample = {"balance": 5.0, "redeemable": 2.0}
 
-        def execute(script, host):
+        def execute(script, host, *args):
             self.assertEqual(host, "spinpals.com")
-            return True if script == wallet._CHECKPOINT_SAFE_PAGE else sample.copy()
+            if script == wallet._POST_CLAIM_VIEW:
+                return {"account": True}
+            if script == wallet._VISIBLE_BALANCES:
+                return {"balance": 6.0}
+            return None
 
         driver.execute_script.side_effect = execute
-        with patch.object(wallet, "_stable_visible", wraps=wallet._stable_visible) as read:
-            with wallet.shared_balance_run("spinpals", driver):
+        with wallet.shared_balance_run("spinpals", driver):
+            wallet.shared_wallet_navigation(driver, lobby)
+            wallet.shared_wallet_navigation(driver, lobby, completed=True)
+            wallet.shared_wallet_navigation(driver, "https://example.invalid/")
+            self.assertEqual(driver.execute_script.call_count, 0)
+            for _ in range(5):
                 wallet.shared_wallet_navigation(driver, lobby)
-                self.assertEqual(read.call_count, 0)
-                wallet.shared_wallet_navigation(driver, lobby, completed=True)
-                wallet.shared_wallet_navigation(driver, "https://example.invalid/")
-                self.assertEqual(read.call_count, 0)
-                for _ in range(5):
-                    wallet.shared_wallet_navigation(driver, lobby)
-                self.assertEqual(read.call_count, 2)
-                self.sink.assert_not_called()
-                sample.clear()
-                sample["balance"] = 6.0
-        self.sink.assert_called_once_with("spinpals", balance=6.0, redeemable=2.0)
+            self.assertEqual(driver.execute_script.call_count, 2)
+            self.assertTrue(all(c.args[0] == wallet._POST_CLAIM_VIEW for c in driver.execute_script.call_args_list))
+            self.sink.assert_not_called()
+        self.sink.assert_called_once_with("spinpals", balance=6.0)
 
     def test_debug_routes_wallet_reads_to_the_resolved_casino_not_debug(self):
         debug = next(n for n in MAIN.body if isinstance(n, ast.AsyncFunctionDef) and command_name(n) == "debug")

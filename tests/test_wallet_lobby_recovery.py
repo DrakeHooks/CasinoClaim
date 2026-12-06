@@ -97,8 +97,6 @@ class WalletRecoveryTests(unittest.TestCase):
             nonlocal redirect
             if script == wallet._VISIBLE_BALANCES:
                 return {}
-            if script == wallet._CHECKPOINT_SAFE_PAGE:
-                return False
             if script == wallet._RECOVERY_SNAPSHOT:
                 if redirect:
                     return None
@@ -107,21 +105,19 @@ class WalletRecoveryTests(unittest.TestCase):
                     return True
                 return {"lobby": False, "trusted": True, "ready": True, "layers": 0}
         self.driver.execute_script.side_effect = execute
-        checkpoint = wallet._RunCheckpoint("spree", self.driver, {"balance": 1}, wallet.time.monotonic())
+        checkpoint = wallet._RunCheckpoint("spree", self.driver, session_seen_at=wallet.time.monotonic())
         wallet.capture_balance("spree", self.driver, checkpoint=checkpoint)
         self.assertTrue(redirect)
         self.sink.assert_not_called()
 
-    def test_conflict_does_not_reuse_earlier_checkpoint(self):
+    def test_conflict_is_not_persisted_even_with_a_session_marker(self):
         def execute(script, *_):
             if script == wallet._VISIBLE_BALANCES:
                 return {}
-            if script == wallet._CHECKPOINT_SAFE_PAGE:
-                return True
             return {"lobby": True, "trusted": True, "ready": True, "layers": 0, "values": {},
                     "ambiguous": ["balance"]}
         self.driver.execute_script.side_effect = execute
-        checkpoint = wallet._RunCheckpoint("spree", self.driver, {"balance": 10}, wallet.time.monotonic())
+        checkpoint = wallet._RunCheckpoint("spree", self.driver, session_seen_at=wallet.time.monotonic())
         wallet.capture_balance("spree", self.driver, checkpoint=checkpoint)
         self.sink.assert_not_called()
         self.events.assert_called_with("wallet_conflicting", "spree")

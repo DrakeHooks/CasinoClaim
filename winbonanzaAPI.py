@@ -543,6 +543,7 @@ def open_lobby_if_needed(sb: SB):
 def open_coin_store(sb: SB) -> bool:
     open_lobby_if_needed(sb)
     close_popups(sb)
+    checkpoint_wallet("winbonanza", sb)
     sleep(1)
 
     selectors = [
@@ -725,7 +726,6 @@ def run_claim_flow(sb: SB) -> str:
     sleep(2)
 
     close_popups(sb)
-    checkpoint_wallet("winbonanza", sb)
 
     if not open_coin_store(sb):
         return "store_failed"

@@ -37,52 +37,39 @@ class WalletCheckpointTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_uses_later_values_and_fills_only_missing_field_from_same_run(self):
+    def test_uses_only_fresh_fields_after_claim(self):
+        reading = {"balance": 2.0, "redeemable": 0.83}
+        scripts = []
         def dom(script, host, *args):
             self.assertEqual(host, "sportzino.com")
+            scripts.append(script)
+            if script == gatherer._POST_CLAIM_VIEW:
+                return {"account": True}
             if script == gatherer._VISIBLE_BALANCES:
                 return reading.copy()
-            if script == gatherer._CHECKPOINT_SAFE_PAGE:
-                return True
             return None
-        reading = {"balance": 2.0, "redeemable": 0.83}
         self.driver.execute_script.side_effect = dom
         with gatherer.balance_browser(existing(self.browser), "sportzino"):
             gatherer.checkpoint_wallet("sportzino", self.browser)
+            self.assertEqual(scripts, [gatherer._POST_CLAIM_VIEW])
             self.sink.assert_not_called()
             reading = {"balance": 3.25}
-        self.sink.assert_called_once_with("sportzino", balance=3.25, redeemable=0.83)
+        self.sink.assert_called_once_with("sportzino", balance=3.25)
         self.assertEqual(self.log.call_args_list, [
-            call("wallet_check", "sportzino"), call("wallet_checkpoint", "sportzino"),
+            call("wallet_check", "sportzino"), call("wallet_account", "sportzino"),
         ])
 
-        self.sink.reset_mock()
-        reading = {}
-        with gatherer.balance_browser(existing(self.browser), "sportzino"):
-            pass
-        self.sink.assert_not_called()
-
-    def test_refuses_checkpoint_on_redirect_or_expired_sample(self):
-        pass_guard = False
-        reading = {"balance": 3.0}
+    def test_refuses_final_capture_on_protected_redirect(self):
         def dom(script, host, *args):
-            if script == gatherer._VISIBLE_BALANCES:
-                return reading.copy()
-            if script == gatherer._CHECKPOINT_SAFE_PAGE:
-                return pass_guard
-            return None
+            self.assertEqual(script, gatherer._POST_CLAIM_VIEW)
+            return marker
+        marker = {"account": True}
         self.driver.execute_script.side_effect = dom
         with gatherer.balance_browser(existing(self.browser), "sportzino"):
             gatherer.checkpoint_wallet("sportzino", self.browser)
-            reading = {}
+            marker = None
         self.sink.assert_not_called()
-        pass_guard = True
-        reading = {"balance": 8.0}
-        with patch.object(gatherer.time, "monotonic", side_effect=[10.0, 300.0, 300.0]):
-            with gatherer.balance_browser(existing(self.browser), "sportzino"):
-                gatherer.checkpoint_wallet("sportzino", self.browser)
-                reading = {}
-        self.sink.assert_not_called()
+        self.log.assert_called_with("wallet_protected", "sportzino")
 
 
 class FortuneNormalizationTests(unittest.TestCase):
@@ -132,14 +119,11 @@ const got = [
     check(pair,'rollingriches.com',SWITCH),
     check(pair.replace('Switch to Sweepstakes Coins','Buy Sweepstakes Coins'),s,SWITCH),
     see(slot(pair)+'<div role="dialog">Payment method</div>',a,SWITCH),
-    check('',s,CHECKPOINT,'/verify-account'),
-    see(slot('')+'<div role="alertdialog">Verify your identity</div>',s,CHECKPOINT),
-    see(slot('')+'<div role="dialog">Daily Bonus</div>',s,CHECKPOINT),
 ];
 document.getElementById('out').textContent=JSON.stringify(got);
 """
         settings = {"SCAN": gatherer._VISIBLE_BALANCES, "FORTUNE": gatherer._FORTUNE_WINS_BALANCES,
-                    "SWITCH": gatherer._ZULA_TOGGLE, "CHECKPOINT": gatherer._CHECKPOINT_SAFE_PAGE}
+                    "SWITCH": gatherer._ZULA_TOGGLE}
         declarations = "\n".join(f"const {name} = {json.dumps(value)};" for name, value in settings.items())
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "wallet-profiles.html"
@@ -156,5 +140,5 @@ document.getElementById('out').textContent=JSON.stringify(got);
             {"sc": {"balance": 2.25, "redeemable": 1.2}, "fc": {}, "usd": {}, "conflicts": []},
             {"sc": {}, "fc": {}, "usd": {}, "conflicts": []}, None, None, None,
             {"balance": 4, "redeemable": 1.25}, {"balance": 7.5, "redeemable": 3.1},
-            {"balance": 16.23, "redeemable": 5.25}, "gc", "gc", "gc", None, None, None, None, None, True,
+            {"balance": 16.23, "redeemable": 5.25}, "gc", "gc", "gc", None, None, None,
         ])

@@ -110,9 +110,11 @@ volume. Run the commands on the bot host, not on your laptop.
   Discord message. The scheduler interval isn't used as a site's timer.
 - **Balances** are checked on existing browser runs for all 38 catalog
   casinos with a schedule or command, including command-only sites. The
-  bot can keep a private, same-run wallet checkpoint before a rewards
-  screen obscures the display. Fresh verified balances take priority.
-  The first pass is passive: it searches the signed-in document for labelled
+  bot keeps only a sign-in marker during the claim. After claim logic
+  and status reporting finish, it returns from a recognized rewards
+  view to the same-site lobby if needed. It stops on sign-in, security,
+  or transaction screens rather than reusing a pre-claim balance.
+  The first wallet pass is passive: it searches the signed-in document for labelled
   wallet rows and already loaded account readouts without clicking or
   navigating. When that confirms an account balance, it stops there; a
   separate redeemable amount is not inferred. On supported coin switches it

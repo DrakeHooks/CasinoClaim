@@ -54,7 +54,7 @@ class PassiveWalletRuntimeTests(unittest.TestCase):
 
     def test_protected_destination_does_not_reuse_prior_data_or_go_interactive(self):
         self.driver.execute_script.side_effect = [snapshot(8), {"state": "protected"}]
-        checkpoint = wallet._RunCheckpoint("zula", self.driver, {"balance": 2}, wallet.time.monotonic())
+        checkpoint = wallet._RunCheckpoint("zula", self.driver, session_seen_at=wallet.time.monotonic())
         wallet.capture_balance("zula", self.driver, allow_display_switch=True, checkpoint=checkpoint)
         self.sink.assert_not_called()
         self.log.assert_called_with("wallet_protected", "zula")

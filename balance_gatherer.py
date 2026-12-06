@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 import logging
 import math
@@ -34,7 +34,7 @@ _PRIVATE_BROWSERS = frozenset({
 # Visible, first-party balance candidates
 # ───────────────────────────────────────────────────────────
 
-_PAGE_GUARD = r"""
+_PAGE_CONTEXT = r"""
 const expected = arguments[0];
 if (location.protocol !== 'https:' || (location.port && location.port !== '443') ||
     location.hostname.replace(/^www\./,'') !== expected ||
@@ -59,12 +59,21 @@ const danger = /\b(?:buy|purchase|checkout|order summary|payment method|add fund
 const modalSelector = 'dialog[open],[role="dialog"],[aria-modal="true"],[role="alertdialog"]';
 const protectedPath = /\/(?:blocked|403|captcha|security-check|verify(?:-account|-identity)?|account-verification|payouts?|purchases?|redeem|redemption|withdrawals?|buy-coins)(?:\/|$)/i;
 if (protectedPath.test(location.pathname)) return null;
+"""
+
+_TRANSACTION_GUARD = r"""
 const unsafeModal = nodes(document,modalSelector).some(el => visible(el) &&
     /\b(?:checkout|payment method|order summary|verify (?:that )?you are human|(?:identity|location|security|age) verification|verification required|sign in to your account|log in to your account|captcha|session (?:has )?expired|verify (?:your )?(?:identity|account|location|age))\b/i.test(text(el).slice(0,1600)));
+"""
+
+_ACCESS_GUARD = r"""
 const gatedHeading = nodes(document,'h1,h2,[role="alert"],[role="alertdialog"]')
     .slice(0,48).some(el=>visible(el) &&
         /^(?:sorry, you (?:have been|are) blocked|access denied|you are unable to access|please verify (?:that )?you are human|(?:security|identity|age|location) verification required|human verification required|sign in to continue|your session (?:has )?expired)\b/i.test(text(el).slice(0,160)));
-if (unsafeModal || gatedHeading) return null;
+if (gatedHeading) return null;
+"""
+
+_ACCOUNT_MARKERS = r"""
 const buttons = 'button,[role="button"],a,[role="tab"],[role="radio"]';
 const name = el => clean(el.getAttribute('aria-label') || text(el) || el.getAttribute('title'));
 const headerScope = 'header,nav,[role="banner"],[data-testid="top-bar"],[data-testid="site-header"],' +
@@ -79,6 +88,8 @@ const signedIn = topControls.some(el=>/^(?:(?:open |my |user )?(?:profile|accoun
             /^(?:header-)?(?:avatar|user-avatar|account-avatar|profile-button|user-profile)$/i.test(el.getAttribute('data-testid') || ''))));
 if (signedOut && !signedIn) return null;
 """
+
+_PAGE_GUARD = _PAGE_CONTEXT + _ACCESS_GUARD + _TRANSACTION_GUARD + "if (unsafeModal) return null;\n" + _ACCOUNT_MARKERS
 
 _BALANCE_CANDIDATES = _PAGE_GUARD + r"""
 const sc = expected === 'fortunewheelz.com' ? '(?:FC|fortune[ -]+coins?)' : expected === 'stake.us' ? '(?:SC|stake[ -]+cash)' : '(?:SC|sweep(?:s|stakes)?[ -]+(?:coins?|credits?|cash))';
@@ -985,22 +996,66 @@ def manual_balance_site(command):
 class _RunCheckpoint:
     site: str
     browser: object
-    values: dict = field(default_factory=dict)
-    seen_at: float = 0.0
     shared: bool = False
     navigated: bool = False
     remaining_checkpoints: int = 2
     session_seen_at: float | None = None
+    post_claim: bool = False
 
 
-_CHECKPOINT_SAFE_PAGE = _PAGE_GUARD + r"""
-return !signedOut &&
-    !/\/(?:blocked|403|captcha|security-check|verify(?:-account|-identity)?|account-verification|payouts?|purchases?|redeem|withdrawals?)(?:\/|$)/i.test(location.pathname) &&
-    !nodes(document, modalSelector + ',[role="alertdialog"],[data-testid*="checkout" i],[data-testid*="payment" i]')
-    .slice(0,30).some(el=>visible(el) && (el.matches('[data-testid*="checkout" i],[data-testid*="payment" i]') ||
-        /\b(?:confirm (?:your )?purchase|order summary|payment (?:details|method|verification)|redeem (?:your )?(?:balance|prize)|verify (?:your )?(?:identity|account|location|age)|verification required|captcha|access denied)\b/i.test(text(el).slice(0,1200))));
+# The regular scan stops at any checkout copy. This separate preflight
+# distinguishes a known daily-reward view with an upsell from an actual
+# transaction, security prompt, sign-out, or off-site redirect. It reads
+# no amounts and never clicks a button or opens a link from the page.
+_POST_CLAIM_VIEW = _PAGE_CONTEXT + _ACCESS_GUARD + _ACCOUNT_MARKERS + _TRANSACTION_GUARD + r"""
+const lobby = arguments[1];
+const action = arguments[2];
+const prior = arguments[3] === true;
+if (signedOut || typeof lobby !== 'string' ||
+    !/^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/.test(lobby)) return null;
+const path = location.pathname.replace(/\/+$/, '') || '/';
+const layers = nodes(document, modalSelector +
+    ',[data-sentry-component="CoinStoreDialog"],[data-testid="coin-store-modal"],.new-coin-store-dialog,.coin-store-modal')
+    .slice(0,45).filter(visible);
+const stop = /\b(?:verify|verification|captcha|access denied|restricted account|unavailable in your (?:region|location)|checking your browser|authenticat(?:e|ion)|security check|session (?:has )?expired|log in|sign in|responsible (?:gaming|play)|reality check|self.exclusion|deposit limit|geolocation|order summary|billing address|payment (?:method|details|pending|processing)|card number|confirm (?:your |a )?(?:payment|purchase|redeem|redemption|withdrawal))\b/i;
+const checkout = '[data-testid*="payment" i],[data-testid*="checkout" i]:not(button,a,[role="button"]),' +
+    '[data-testid*="verification" i],input[autocomplete^="cc-" i],input[name="cardNumber" i],iframe[title*="payment" i],iframe[title*="checkout" i]';
+const transactionHeading = nodes(document,'h1,h2,[role="alert"]').slice(0,45).some(el=>visible(el) &&
+    /^(?:checkout|order summary|payment (?:method|details|pending|processing)|confirm (?:your )?(?:purchase|withdrawal|redemption)|location verification|account restricted)\b/i.test(text(el)));
+if (visibleOne(checkout) || transactionHeading ||
+    layers.some(el=>nodes(el, 'form,input,select,textarea').some(visible) ||
+        stop.test(text(el).slice(0,4000)))) return null;
+const rewardMark = '[data-testid="new-daily-bonus"],[data-sentry-component="DailyBonusBox"],' +
+    '.serial-daily-bonus-box,.daily-bonus-box-wrap,.daily-bonus-rolling-timers';
+const dailyLayer = el => el.matches(rewardMark) || nodes(el,rewardMark).slice(0,16).some(visible) ||
+    (/\b(?:daily bonus|daily rewards?|daily prize)\b/i.test(text(el).slice(0,1600)) &&
+        (nodes(el,'button,[role="button"]').slice(0,60).some(btn=>visible(btn) &&
+            /^(?:collect|claim)(?: (?:daily )?(?:bonus|rewards?|prize))?[!.]?$/i.test(name(btn))) ||
+        /\b(?:already (?:claimed|collected)|(?:bonus|reward|prize) (?:claimed|collected)|successfully (?:claimed|collected)|next daily|available in|come back tomorrow)\b/i.test(text(el).slice(0,1600))));
+const storeLayer = el => expected==='winbonanza.com' &&
+    el.matches('[data-sentry-component="CoinStoreDialog"],[data-testid="coin-store-modal"],.new-coin-store-dialog,.coin-store-modal') &&
+    [name(el),...nodes(el,'h1,h2,h3,[role="heading"]').slice(0,18).filter(visible).map(text)]
+        .some(value=>/^(?:coin store|free coins|daily rewards)$/i.test(value));
+const terminal = /(?:^|\/)(?:daily[-_](?:bonus|rewards?)|promotions?|rewards?|coin[-_]store|bonuses|bonus)(?:\/[a-z0-9_-]+)?$/i.test(path);
+const memberHeader = 'header,nav,[role="banner"],[data-sentry-component="HeaderAuth"],[class*="headerAuth" i],[class*="navbar" i]';
+const account = signedIn || nodes(document, memberHeader).slice(0,28).some(root=>visible(root) &&
+    nodes(root,'button,a,[role="button"]').slice(0,130).some(el=>visible(el) && /^(?:inbox|my profile|my account)$/i.test(name(el)))) ||
+    (expected==='winbonanza.com' && path===lobby &&
+        visibleOne('button[data-testid="coin-store-entry"],button.coin-store-button') &&
+        visibleOne('[data-testid*="avatar" i],.FCButtonSection,.FCDropDown'));
+const rewardView = layers.length > 0 && layers.every(el=>dailyLayer(el) || storeLayer(el));
+if (unsafeModal && !rewardView) return null;
+const gameplay = /\/(?:game|games|play|sportsbook|bet)(?:\/|$)/i.test(path);
+const move = !gameplay && (account || prior) && (rewardView || (path!==lobby && terminal && layers.length===0));
+if (action==='return') {
+    if (!move) return false;
+    setTimeout(()=>location.assign(lobby),0);
+    return true;
+}
+return {account:!!account, move:!!move, lobby:path===lobby, rewards:rewardView,
+    ready:document.readyState!=='loading', documentEpoch:performance.timeOrigin};
 """
-_CHECKPOINT_MAX_AGE = 120.0
+_CHECKPOINT_MAX_AGE = 180.0
 _STABLE_DOM_HOSTS = frozenset({"sportzino.com", "zulacasino.com", "americanluck.com", "spree.com", "fortunewheelz.com", "taofortune.com"})
 
 
@@ -1085,47 +1140,61 @@ def _read_passive_wallet(driver, lobby, *, checkpoint=False, pause=time.sleep):
 
 
 def checkpoint_wallet(site, browser):
-    """Keep private numeric evidence in this job only, never commit an early sample."""
+    """Remember only a same-run account marker; the claim owns the browser."""
     run = _wallet_run.get()
     lobby = _sources.get(site)
-    if run is None or not lobby or _sink is None or run.site != site or run.browser is not browser:
+    if (run is None or not lobby or _sink is None or run.site != site or run.browser is not browser
+            or run.post_claim or run.remaining_checkpoints <= 0):
         return
-    if run.shared:
-        if run.remaining_checkpoints <= 0:
-            return
-        run.remaining_checkpoints -= 1
+    run.remaining_checkpoints -= 1
     try:
         driver = browser if run.shared else browser.driver
-        passive, disputed, passive_state = (_read_passive_wallet(driver, lobby, checkpoint=True)
-                                              if site not in {"realprize", "fortunecoins"}
-                                              else ({}, set(), "unavailable"))
-        if passive_state == "protected":
-            return
-        if "balance" in passive:
-            values = passive
-        elif site == "fortunecoins":
-            values, _ = _read_fortune_wins_wallet(driver, lobby)
-        elif site == "yaycasino":
-            evidence = _yay_evidence(driver)
-            if evidence and evidence["recognized"]:
-                values = _valid_amounts(evidence.get("values"))
-            else:
-                values = _stable_visible(driver, lobby)
-        else:
-            values = _stable_visible(driver, lobby)
-        values = {key: val for key, val in {**passive, **values}.items() if key not in disputed}
-        if values:
-            run.values = values
-            run.seen_at = time.monotonic()
-        host = _hostname(lobby)
         path = _wallet_lobby_path(lobby)
-        if not values and path:
-            verified = driver.execute_script(_RECOVERY_SNAPSHOT, host, path, "read", False)
-            if isinstance(verified, dict) and verified.get("trusted") is True:
+        if path:
+            marker = driver.execute_script(_POST_CLAIM_VIEW, _hostname(lobby), path, "read", False)
+            if isinstance(marker, dict) and marker.get("account") is True:
                 run.session_seen_at = time.monotonic()
     except Exception:
-        # The same run can still collect the balance when it finishes.
+        # Never delay, retry, or change a claim just to get this marker.
         pass
+
+
+def _same_run_account(run):
+    return (run is not None and run.session_seen_at is not None and
+            time.monotonic() - run.session_seen_at <= _CHECKPOINT_MAX_AGE)
+
+
+def _prepare_post_claim_wallet(site, driver, lobby, run, *, pause=time.sleep):
+    """Hand off an ordinary rewards page to the signed-in lobby once."""
+    path = _wallet_lobby_path(lobby)
+    if not path:
+        return True
+    host, prior = _hostname(lobby), _same_run_account(run)
+
+    def view(action="read"):
+        return driver.execute_script(_POST_CLAIM_VIEW, host, path, action, prior)
+
+    state = view()
+    if not isinstance(state, dict):
+        return False
+    if not state.get("move"):
+        return True  # Existing passive-first scanner for ordinary surfaces.
+    previous_document = state.get("documentEpoch")
+    if view("return") is not True:
+        return False
+    # Allow the navigation to commit before the first sample. Do not keep
+    # attempting navigation if it ends on login, another site, or a gate.
+    for _ in range(20):
+        pause(0.22)
+        state = view()
+        if not isinstance(state, dict):
+            return False
+        if (state.get("lobby") and state.get("ready") and not state.get("rewards") and
+                state.get("documentEpoch") != previous_document):
+            _emit_wallet_event("wallet_post_claim_lobby", site)
+            return True
+    _emit_wallet_event("wallet_post_claim_lobby_timeout", site)
+    return None
 
 
 # Use only known first-party paths from the catalog. Dashboard custom and
@@ -1298,9 +1367,7 @@ def _recover_lobby_wallet(site, driver, lobby, values, *, checkpoint=None, pause
     host, path = _hostname(lobby), _wallet_lobby_path(lobby)
     if not path:
         return values, False
-    session_at = (checkpoint.seen_at if checkpoint and checkpoint.values
-                  else checkpoint.session_seen_at if checkpoint else None)
-    prior = session_at is not None and time.monotonic() - session_at <= _CHECKPOINT_MAX_AGE
+    prior = _same_run_account(checkpoint)
 
     def state(action="read"):
         return driver.execute_script(_RECOVERY_SNAPSHOT, host, path, action, prior)
@@ -1497,6 +1564,12 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
         conflict = False
         read_error = None
         host = _hostname(lobby)
+        if checkpoint is not None and checkpoint.post_claim:
+            prepared = _prepare_post_claim_wallet(site, driver, lobby, checkpoint)
+            if prepared is not True:
+                if prepared is False:
+                    _emit_wallet_event("wallet_protected", site)
+                return
         passive, disputed, passive_state = (_read_passive_wallet(driver, lobby)
                                               if site not in {"realprize", "fortunecoins"}
                                               else ({}, set(), "unavailable"))
@@ -1557,17 +1630,6 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
             conflict = True
         if not conflict:
             values = {**passive, **values}
-        used_checkpoint = False
-        if checkpoint is not None and not conflict and len(values) < 2 and checkpoint.values and (
-                time.monotonic() - checkpoint.seen_at <= _CHECKPOINT_MAX_AGE):
-            # Never resurrect prior observations on redirected, logged-out,
-            # verification or checkout surfaces. A checkpoint can only fill
-            # fields we could not read later in this same authenticated job.
-            if driver.execute_script(_CHECKPOINT_SAFE_PAGE, host) is True:
-                fallback = {key: value for key, value in checkpoint.values.items() if key not in values}
-                if fallback:
-                    values = {**fallback, **values}
-                    used_checkpoint = True
         if not values:
             if read_error is not None:
                 raise read_error
@@ -1576,7 +1638,7 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
         elif sink(site, **values) is False:
             _emit_wallet_event("wallet_not_tracked", site)
         else:
-            event = ("wallet_checkpoint" if used_checkpoint else "wallet_native_fc" if site == "fortunewheelz"
+            event = ("wallet_native_fc" if site == "fortunewheelz"
                      else "wallet_both" if len(values) == 2
                      else "wallet_account" if "balance" in values else "wallet_redeemable")
             _emit_wallet_event(event, site)
@@ -1603,9 +1665,9 @@ def capture_browser_balance(site, browser, *, allow_display_switch=False):
 
 
 def shared_wallet_navigation(driver, url, *, completed=False):
-    """Sample before the job's own subsequent first-party navigation, never navigate ourselves."""
+    """Keep a bounded account marker before existing first-party claim navigation."""
     run = _wallet_run.get()
-    if (run is None or not run.shared or run.browser is not driver
+    if (run is None or not run.shared or run.post_claim or run.browser is not driver
             or not isinstance(url, str) or _hostname(url) != _hostname(_sources.get(run.site))):
         return
     if completed:
@@ -1625,6 +1687,7 @@ def shared_balance_run(site, driver):
     try:
         yield
     finally:
+        run.post_claim = True
         try:
             capture_balance(site, driver, checkpoint=run, allow_display_switch=(site == "fortunewheelz"))
         finally:
@@ -1635,10 +1698,12 @@ def shared_balance_run(site, driver):
 def balance_browser(browser_manager, site):
     """Observe the same authenticated SeleniumBase window before it closes."""
     with browser_manager as browser:
-        token = _wallet_run.set(_RunCheckpoint(site, browser))
+        run = _RunCheckpoint(site, browser)
+        token = _wallet_run.set(run)
         try:
             yield browser
         finally:
+            run.post_claim = True
             try:
                 capture_browser_balance(site, browser, allow_display_switch=(
                     _hostname(_sources.get(site)) in _SWITCH_HOSTS))
