@@ -4192,7 +4192,7 @@ def _start_private_dashboard():
         )
         if instance.start():
             _dashboard = instance
-            configure_balance_gatherer(CATALOG, instance.record_balance)
+            configure_balance_gatherer(CATALOG, instance.record_balance, event_sink=instance.log_event)
             configure_claim_countdown_sink(instance.record_countdown)
     except (ImportError, OSError, ValueError):
         logging.exception("[Dashboard] Could not start the private dashboard; Discord can still run.")

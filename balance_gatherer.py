@@ -10,6 +10,7 @@ LOG = logging.getLogger(__name__)
 _MAX_SC = 100_000_000
 _sources = {}
 _sink = None
+_event_sink = None
 _claim_countdown_sink = None
 
 # Different site names used in Discord are not different wallets.
@@ -57,7 +58,7 @@ const signedIn = topControls.some(el=>/^(?:(?:open |my |user )?(?:profile|accoun
 if (signedOut && !signedIn) return null;
 """
 
-_VISIBLE_BALANCES = _PAGE_GUARD + r"""
+_BALANCE_CANDIDATES = _PAGE_GUARD + r"""
 const sc = '(?:SC|sweep(?:s|stakes)? coins?)';
 const num = '((?:\\d{1,3}(?:,\\d{3})+|\\d{1,9})(?:\\.\\d{1,2})?)';
 const separator = '\\s*(?::|–|—|\\s)\\s*';
@@ -80,7 +81,8 @@ const iconText = el => nodes(el,currencyIcon).filter(visible).map(x=>clean(x.get
 const explicitSC = (el, value) => scRe.test(value + ' ' + iconText(el) + ' ' +
     clean(el.getAttribute('data-currency')) + ' ' + clean(el.getAttribute('aria-label')));
 const promoted = el => !!el.closest('[data-testid*="product" i],[data-testid*="offer" i],' +
-    '[data-testid*="reward" i],[class*="coin-store-reward" i],[class*="coin-store-package" i],form');
+    '[data-testid*="reward" i],[class*="coin-store-reward" i],[class*="coin-store-package" i],form') ||
+    (expected==='realprize.com' && !!el.closest('[aria-label*="buy " i],[aria-label*="purchase " i]'));
 const wallet = 'header,nav,[role="banner"],[data-testid*="wallet" i],[data-testid*="balance" i],' +
     '[class*="wallet" i],[class*="balance" i],[data-currency]';
 const scope = el => el.closest(wallet);
@@ -174,7 +176,65 @@ for (const [key, candidates] of Object.entries(rows)) {
     const peers = [...new Set(candidates.filter(([,score])=>score>=top-8).map(([value])=>value))];
     if (peers.length===1) results[key]=peers[0];
 }
-return results;
+"""
+
+_VISIBLE_BALANCES = _BALANCE_CANDIDATES + "\nreturn results;"
+
+# RealPrize renders the account number inside the header's shop trigger.
+# That accessible name describes what a click would do, not what the visible
+# number means. Read its tightly scoped currency/number pair, never click it.
+_REALPRIZE_BALANCES = _BALANCE_CANDIDATES + r"""
+if (expected !== 'realprize.com' || signedOut ||
+    /\/(?:cashier|coins?-store|store|purchase|shop|redeem|withdraw|payments?)(?:\/|$)/i.test(location.pathname)) return null;
+const top = 'header, [role="banner"], nav';
+const protectedSurface = /\b(?:checkout|payment (?:details|method)|order summary|confirm (?:your )?purchase|buy now|redeem (?:your )?(?:balance|prize)|(?:security|identity|age|location|account) verification|verification required|verify (?:that )?you are human|captcha|access denied|session (?:has )?expired)\b/i;
+const overlays = nodes(document, modalSelector + ',[role="alertdialog"],[role="alert"],[data-testid*="checkout" i],[data-testid*="payment" i]')
+    .filter(visible).slice(0,30);
+if (overlays.some(el => el.matches('[data-testid*="checkout" i],[data-testid*="payment" i]') ||
+        protectedSurface.test(text(el).slice(0,1500))) ||
+    visibleOne('iframe[title*="captcha" i],iframe[title*="security challenge" i]')) return null;
+const namedControl = /^(?:(?:buy|purchase|get) sweep(?:s|stakes)? coins?|(?:view |open |my )?(?:sc|sweep(?:s|stakes)? coins?) (?:wallet|balance))$/i;
+const balanceMarker = /--balance-reading-(?:code|sep)/i;
+const scCode = /^(?:sc|sweep(?:s|stakes)? coins?)$/i;
+const numeric = new RegExp('^' + num + '$');
+const money = /(?:\$|\b(?:usd|gc|gold coins?)\b)/i;
+const visibleReceipt = overlays.some(el => /\bdaily (?:bonus|prize|reward) (?:has been |was |is )?(?:successfully )?(?:claimed|collected)\b/i.test(text(el).slice(0,600)));
+const accounts = new Set();
+let sawWallet = false;
+const headerControls = nodes(document, top).filter(el=>visible(el) && !el.closest('article,aside,footer,'+modalSelector))
+    .slice(0,12).flatMap(el=>nodes(el,'button[type="button"],button:not([type]),[role="button"]').slice(0,50));
+for (const control of new Set(headerControls)) {
+    if (!visible(control) || control.closest('form,a,article,[data-testid*="offer" i],'+modalSelector)) continue;
+    const label = clean(control.getAttribute('aria-label') || control.getAttribute('title'));
+    const children = nodes(control, 'span, output, strong, b, div').slice(0,60);
+    if (!namedControl.test(label) && !children.some(el => visible(el) &&
+        balanceMarker.test((el.getAttribute('class') || '') + ' ' + (el.getAttribute('style') || '')))) continue;
+    sawWallet = true;
+    if (money.test(text(control))) continue;
+    for (const scope of children) {
+        if (!visible(scope)) continue;
+        const parts = [...scope.children].filter(el=>visible(el) && text(el));
+        if (parts.length!==2 || !scCode.test(text(parts[0]))) continue;
+        const amount = parts[1], match = numeric.exec(text(amount));
+        if (!match) continue;
+        const rect = amount.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2);
+        // Some prize receipts dim a still-visible header with a backdrop.
+        // Don't read through an unknown overlay, login prompt, or checkout.
+        if (!visibleReceipt && (!hit || !control.contains(hit))) continue;
+        const value = Number(match[1].replace(/,/g, ''));
+        if (Number.isFinite(value) && value>=0 && value<=100000000) accounts.add(value);
+    }
+}
+const displayed = [...accounts];
+if (displayed.length>1 || (displayed.length===1 && results.balance!==undefined &&
+    results.balance!==displayed[0])) {
+    delete results.balance;
+    return {values:results, conflicting:true, sawWallet:true};
+}
+if (displayed.length===1) results.balance = displayed[0];
+else if (sawWallet) delete results.balance;
+return {values:results, conflicting:false, sawWallet};
 """
 
 # Zula's display selector is optional. Only a recognized pair of currency
@@ -220,7 +280,7 @@ def _hostname(lobby_url):
     return ""
 
 
-def read_visible_balances(driver, lobby_url):
+def read_visible_balances(driver, lobby_url, *, strict=False):
     """Read only visible account totals on this casino's verified HTTPS origin."""
     hostname = _hostname(lobby_url)
     if not hostname or driver is None:
@@ -228,6 +288,8 @@ def read_visible_balances(driver, lobby_url):
     try:
         amounts = driver.execute_script(_VISIBLE_BALANCES, hostname)
     except Exception:
+        if strict:
+            raise
         return {}
     return _valid_amounts(amounts)
 
@@ -238,6 +300,35 @@ def _valid_amounts(amounts):
     return {key: value for key, value in amounts.items()
             if key in {"balance", "redeemable"} and type(value) in (int, float)
             and 0 <= value <= _MAX_SC and math.isfinite(value)}
+
+
+def _read_realprize_wallet(driver, lobby_url, *, pause=time.sleep):
+    """Require two matching snapshots after the existing RealPrize run."""
+    if _hostname(lobby_url) != "realprize.com":
+        return {}, False
+    previous = None
+    stable = {}
+    observed_value = False
+    unresolved = False
+    for attempt in range(4):
+        result = driver.execute_script(_REALPRIZE_BALANCES, "realprize.com")
+        if not isinstance(result, dict):
+            # Login, protected UI, or navigation. Never return the last page's data.
+            return {}, False
+        current = _valid_amounts(result.get("values"))
+        conflict = result.get("conflicting") is True
+        stable = {key: value for key, value in current.items()
+                  if previous is not None and previous.get(key) == value}
+        unresolved = conflict or (observed_value and not stable)
+        if current and current == previous and not conflict:
+            return stable, False
+        observed_value |= bool(current)
+        if not current and not conflict and not result.get("sawWallet") and not observed_value:
+            return {}, False
+        if attempt < 3:
+            pause(0.22)
+        previous = current
+    return stable, unresolved or (observed_value and not stable)
 
 
 def _toggle(driver):
@@ -485,10 +576,7 @@ return hit && button.contains(hit) ? button : null;
 
 
 def _yay_evidence(driver):
-    try:
-        result = driver.execute_script(_YAY_WALLET, "yaycasino.com")
-    except Exception:
-        return None
+    result = driver.execute_script(_YAY_WALLET, "yaycasino.com")
     if isinstance(result, dict) and type(result.get("recognized")) is bool:
         return result
     return None
@@ -519,12 +607,22 @@ def _read_yay_wallet(driver, lobby_url, *, pause=time.sleep):
     try:
         last = None
         stable = {}
+        read_error = None
         for _ in range(4):
             pause(0.3)
-            current = _yay_evidence(driver)
-            values = _valid_amounts(current.get("values")) if current and current["recognized"] else {}
+            try:
+                current = _yay_evidence(driver)
+                values = _valid_amounts(current.get("values")) if current and current["recognized"] else {}
+                read_error = None
+            except Exception as error:
+                # One transient browser error during the animation is not
+                # fatal; keep looking, and never confirm across a failed sample.
+                values = {}
+                read_error = error
             stable = values if values and values == last else {}
             last = values
+        if not stable and read_error is not None:
+            raise read_error
         return stable
     finally:
         if opened:
@@ -535,11 +633,21 @@ def _read_yay_wallet(driver, lobby_url, *, pause=time.sleep):
 # Run integration / persistence
 # ───────────────────────────────────────────────────────────
 
-def configure_balance_gatherer(catalog, sink):
+def configure_balance_gatherer(catalog, sink, event_sink=None):
     """Enable observations only while the private dashboard is active."""
-    global _sources, _sink
+    global _sources, _sink, _event_sink
     _sources = {row["id"]: row["url"] for row in catalog if row.get("url") and row.get("mode") in {"auto", "command"}}
     _sink = sink
+    _event_sink = event_sink
+
+
+def _emit_wallet_event(event, site):
+    if _event_sink is not None:
+        try:
+            _event_sink(event, site)
+        except Exception:
+            # The log feed must never prevent a wallet observation or job.
+            pass
 
 
 def configure_claim_countdown_sink(sink):
@@ -577,18 +685,43 @@ def manual_balance_site(command):
 def capture_balance(site, driver, *, allow_display_switch=False):
     lobby = _sources.get(site)
     sink = _sink
-    if not lobby or sink is None or driver is None:
+    if not lobby or sink is None:
+        return
+    _emit_wallet_event("wallet_check", site)
+    if driver is None:
+        _emit_wallet_event("wallet_read_error", site)
         return
     try:
-        values = (_read_yay_wallet(driver, lobby) if site == "yaycasino"
-                  else read_visible_balances(driver, lobby))
+        conflict = False
+        read_error = None
+        if site == "realprize":
+            values, conflict = _read_realprize_wallet(driver, lobby)
+        elif site == "yaycasino":
+            values = _read_yay_wallet(driver, lobby)
+        else:
+            try:
+                values = read_visible_balances(driver, lobby, strict=True)
+            except Exception as error:
+                if site != "zula" or not allow_display_switch:
+                    raise
+                values = {}
+                read_error = error
         if allow_display_switch and site == "zula" and len(values) < 2:
             switched = _read_zula_sc_view(driver, lobby)
             values.update(switched)
-        if values:
-            sink(site, **values)
+        if not values:
+            if read_error is not None:
+                raise read_error
+            _emit_wallet_event("wallet_conflicting" if conflict else "wallet_no_read", site)
+        elif sink(site, **values) is False:
+            _emit_wallet_event("wallet_not_tracked", site)
+        else:
+            event = ("wallet_both" if len(values) == 2 else "wallet_account"
+                     if "balance" in values else "wallet_redeemable")
+            _emit_wallet_event(event, site)
     except Exception as error:
         # Telemetry is never allowed to change the claim result or fail a job.
+        _emit_wallet_event("wallet_read_error", site)
         LOG.warning("[Balances] %s observation skipped (%s)", site, type(error).__name__)
 
 
@@ -602,6 +735,7 @@ def capture_browser_balance(site, browser, *, allow_display_switch=False):
         try:
             capture_balance(site, browser.driver, allow_display_switch=allow_display_switch)
         except Exception as error:
+            _emit_wallet_event("wallet_read_error", site)
             LOG.debug("[Balances] %s browser unavailable (%s)", site, type(error).__name__)
 
 

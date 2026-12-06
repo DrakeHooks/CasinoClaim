@@ -108,23 +108,20 @@ volume. Run the commands on the bot host, not on your laptop.
 - **Countdowns** reflect confirmed timers the bot records. After a successful
   Yay Casino claim, a visible timer can update the dashboard without a second
   Discord message. The scheduler interval isn't used as a site's timer.
-- **Recorded balances** update during existing scheduled runs and site
-  commands, including supported sites that open their own browser. The bot
-  reads the site's visible wallet on a verified first-party page. On Zula it
-  can also try a recognized GC/SC display switch and restore the original
-  setting. On Yay Casino, the bot checks the visible wallet after a claim
-  and keeps account and redeemable SC separate. Ambiguous, missing, and
-  hidden values are skipped. A site with
-  no bot integration still needs manual entry. Search **Balances by site**
-  to narrow the list without changing its totals or the saved values.
-- Account SC and redeemable SC are separate. The latter must be explicitly
-  identified and is never inferred from the former. The current aggregate
-  sums each site's latest known reading once; it is not earnings or an
-  amount added on every run. Daily history holds one recorded snapshot
-  per day. Both timestamps and manual/automatic sources are shown. **Record
-  balance** can fill a gap; a later verified reading can replace it.
-  **Manual override** remains in place across automatic reads and does
-  not change recorded history.
+- **Balances** are read during existing scheduled runs and site commands,
+  including supported sites with their own browser. The bot reads visible
+  wallet information on a verified first-party page. It reads RealPrize's
+  top-bar SC amount without clicking the purchase control. Yay can read
+  its wallet after a claim. Ambiguous, missing, and hidden values are skipped.
+  Live logs show which kinds of readings were found or skipped without
+  exposing balance amounts or page content.
+- The newest saved manual entry or verified automatic reading wins for each
+  field independently. Editing account SC does not change redeemable SC.
+  Missing automatic data leaves a previous value alone; a manual edit can
+  explicitly clear a field. Manual and automatic readings determine current
+  totals and the daily snapshot, not earnings. Redeemable SC is never
+  inferred from the account balance. Existing overrides are kept as a manual
+  reading until a new reading replaces that specific field.
 - Site order, tracker entries, chart layouts, history, and timers persist in
   dashboard-state.json in the existing config mount. Back this up alongside
   TOML and protect the .env separately. Removing a tracker entry does not

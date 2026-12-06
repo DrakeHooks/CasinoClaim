@@ -183,7 +183,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/sites", {"action":"remove", "id":"zula"})[0], 200)
         self.assertEqual(self.request("POST", "/api/sites", {"action":"add", "id":"zula"})[0], 200)
 
-    def test_overrides_are_not_records_and_telemetry_is_partial(self):
+    def test_manual_alias_saves_zero_and_clears_exactly_the_requested_field(self):
         self.dashboard.record_countdown("zula", 1800000000)
         self.dashboard.record_balance("zula", balance=2.25, redeemable=2)
         self.dashboard.record_balance("zula", balance=4.5)
@@ -195,15 +195,61 @@ class DashboardTests(unittest.TestCase):
         })
         self.assertEqual(code, 200)
         first = state["sites"][0]
-        self.assertEqual(first["balance_override"], 0)
-        self.assertIsNone(first["redeemable_override"])
-        self.assertEqual(first["recorded_balance"], 4.5)
-        self.assertEqual(first["recorded_redeemable"], 2)
+        self.assertNotIn("balance_override", first)
+        self.assertNotIn("redeemable_override", first)
+        self.assertEqual(first["recorded_balance"], 0)
+        self.assertEqual(first["balance_source"], "manual")
+        self.assertIsNone(first["recorded_redeemable"])
+        self.assertIsNone(first["redeemable_source"])
+        self.assertIsNone(first["redeemable_recorded_at"])
         self.assertEqual(first["available_at"], 1800000000)
-        self.assertEqual(state["history"][-1]["total_balance"], 4.5)
-        self.assertEqual(state["history"][-1]["total_redeemable"], 3)
+        self.assertEqual(state["history"][-1]["total_balance"], 0)
+        self.assertEqual(state["history"][-1]["total_redeemable"], 1)
         self.assertEqual(self.new_dashboard().snapshot()["sites"], state["sites"])
         self.assertEqual(stat.S_IMODE(self.state_file.stat().st_mode), 0o600)
+
+    def test_legacy_overrides_become_manual_observations_without_rewriting_history(self):
+        old_history = [{"date":"2020-01-01","total_balance":17,"total_redeemable":11}]
+        self.state_file.write_text(json.dumps({
+            "sites": [{"id":"zula", "recorded_balance":3, "recorded_redeemable":4,
+                       "balance_override":0, "redeemable_override":8,
+                       "balance_source":"auto", "balance_recorded_at":1234567890,
+                       "redeemable_source":"auto", "redeemable_recorded_at":1234567890}],
+            "layout": [], "history": old_history, "countdowns_chart_seeded": True,
+        }))
+        migrated = self.new_dashboard()
+        state = migrated.snapshot()
+        self.assertEqual(state["history"], old_history)
+        row = state["sites"][0]
+        self.assertEqual((row["recorded_balance"], row["recorded_redeemable"]), (0, 8))
+        self.assertEqual((row["balance_source"], row["redeemable_source"]), ("manual", "manual"))
+        self.assertIsNone(row["balance_recorded_at"])
+        self.assertIsNone(row["redeemable_recorded_at"])
+        self.assertTrue(migrated.record_balance("zula", balance=5))
+        after = self.new_dashboard().snapshot()
+        self.assertEqual((after["sites"][0]["recorded_balance"], after["sites"][0]["recorded_redeemable"]), (5, 8))
+        self.assertEqual((after["sites"][0]["balance_source"], after["sites"][0]["redeemable_source"]), ("auto", "manual"))
+        self.assertEqual(after["history"][0:1], old_history)
+        self.assertNotIn("balance_override", json.loads(self.state_file.read_text())["sites"][0])
+        # An equally valued auto reading still becomes the latest source.
+        self.assertTrue(migrated.record_balance("zula", redeemable=8))
+        self.assertEqual(migrated.snapshot()["sites"][0]["redeemable_source"], "auto")
+        # A later explicit clear persists, with no sticky value to recover.
+        migrated._balances({"action":"record", "id":"zula", "redeemable":None})
+        cleared = self.new_dashboard().snapshot()["sites"][0]
+        self.assertIsNone(cleared["recorded_redeemable"])
+        self.assertIsNone(cleared["redeemable_source"])
+        self.assertNotIn("redeemable_override", cleared)
+        self.assertFalse(migrated.record_balance("untracked", balance=100))
+        self.assertFalse(migrated.record_balance("zula"))
+
+    def test_explicitly_clearing_last_measure_retains_history(self):
+        self.dashboard.record_balance("zula", balance=3)
+        before = self.state()["history"]
+        code, _, after = self.request("POST", "/api/balance", {"id":"zula", "action":"record", "balance":None})
+        self.assertEqual(code, 200)
+        self.assertIsNone(after["sites"][0]["recorded_balance"])
+        self.assertEqual(after["history"], before)
 
     def test_layout_status_and_config_callbacks(self):
         self.dashboard.publish(connected=True)
@@ -316,7 +362,7 @@ class DashboardTests(unittest.TestCase):
                  "include_overrides": False}
         self.assertEqual(self.request("POST", "/api/layout", {"layout": [chart]})[2]["layout"], [chart])
 
-    def test_auto_balances_update_once_without_touching_manual_override(self):
+    def test_latest_successful_writer_wins_independently_per_measure(self):
         self.dashboard.record_balance("zula", balance=5, redeemable=2)
         self.dashboard.record_balance("zula", balance=7)
         self.dashboard.record_balance("chanced", balance=3)
@@ -327,15 +373,25 @@ class DashboardTests(unittest.TestCase):
         self.assertGreater(zula["balance_recorded_at"], 0)
         self.assertEqual(len(state["history"]), 1)
         self.assertEqual(state["history"][-1]["total_balance"], 10)
-        self.request("POST", "/api/balance", {"action": "override", "id": "zula", "balance": 55})
-        self.dashboard.record_balance("zula", balance=9, redeemable=0)
+        _, _, manual = self.request("POST", "/api/balance", {
+            "action":"record", "id":"zula", "balance":55, "redeemable":1,
+        })
+        self.assertEqual((manual["sites"][0]["recorded_balance"], manual["sites"][0]["recorded_redeemable"]), (55, 1))
+        self.assertEqual((manual["sites"][0]["balance_source"], manual["sites"][0]["redeemable_source"]), ("manual", "manual"))
+        self.assertTrue(self.dashboard.record_balance("zula", balance=9))
         self.request("POST", "/api/balance", {"action": "record", "id": "chanced", "balance": 4})
         state = self.state()
         zula = next(site for site in state["sites"] if site["id"] == "zula")
         chanced = next(site for site in state["sites"] if site["id"] == "chanced")
-        self.assertEqual((zula["balance_override"], zula["recorded_balance"], zula["recorded_redeemable"]), (55, 9, 0))
+        self.assertEqual((zula["recorded_balance"], zula["recorded_redeemable"]), (9, 1))
+        self.assertEqual((zula["balance_source"], zula["redeemable_source"]), ("auto", "manual"))
         self.assertEqual(chanced["balance_source"], "manual")
         self.assertEqual(state["history"][-1]["total_balance"], 13)
+        self.assertEqual(self.request("POST", "/api/balance", {"action":"record", "id":"zula", "redeemable":-1})[0], 400)
+        self.assertEqual(self.state()["sites"][0], zula)
+        self.assertTrue(self.dashboard.record_balance("zula", redeemable=0))
+        state = self.state()
+        self.assertEqual((state["sites"][0]["recorded_balance"], state["sites"][0]["recorded_redeemable"]), (9, 0))
 
     def test_updater_is_private_and_host_commands_cannot_be_submitted(self):
         path = "/api/update"

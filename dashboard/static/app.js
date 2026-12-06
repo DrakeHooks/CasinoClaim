@@ -90,10 +90,9 @@ function updateStatus() {
       (btn.dataset.control === 'stop' && controlState === 'stopped');
   }
 }
-const effective = (site, key) => {
-  const override = key === 'balance' ? site.balance_override : site.redeemable_override;
-  const recorded = key === 'balance' ? site.recorded_balance : site.recorded_redeemable;
-  return { value: finite(override) ? override : (finite(recorded) ? recorded : null), overridden: finite(override) };
+const balanceValue = (site, key) => {
+  const value = key === 'balance' ? site.recorded_balance : site.recorded_redeemable;
+  return finite(value) ? value : null;
 };
 function sumKnown(values) {
   const known = values.filter(finite);
@@ -104,13 +103,11 @@ function metric(label, value, hint) {
 }
 function renderMetrics() {
   const sites = state.sites || [];
-  const total = sites.map(s => effective(s, 'balance').value), redeem = sites.map(s => effective(s, 'redeemable').value);
+  const total = sites.map(s => balanceValue(s, 'balance')), redeem = sites.map(s => balanceValue(s, 'redeemable'));
   const dates = (state.history || []).map(x => x.total_balance).filter(finite);
-  const balanceOverrides = sites.filter(x => finite(x.balance_override)).length;
-  const redeemableOverrides = sites.filter(x => finite(x.redeemable_override)).length;
   setNode('metrics', [
-    metric('Total account balance', sumKnown(total), total.filter(finite).length + ' of ' + sites.length + ' sites with a balance' + (balanceOverrides ? ' · ' + balanceOverrides + ' overridden' : '')),
-    metric('Redeemable balance', sumKnown(redeem), redeem.filter(finite).length + ' of ' + sites.length + ' sites with a redeemable balance' + (redeemableOverrides ? ' · ' + redeemableOverrides + ' overridden' : '')),
+    metric('Total account balance', sumKnown(total), total.filter(finite).length + ' of ' + sites.length + ' sites with a balance'),
+    metric('Redeemable balance', sumKnown(redeem), redeem.filter(finite).length + ' of ' + sites.length + ' sites with a redeemable balance'),
     metric('Daily average balance', dates.length ? sumKnown(dates) / dates.length : null, dates.length ? 'Across ' + dates.length + ' recorded balance day' + (dates.length === 1 ? '' : 's') : 'No recorded balance history yet'),
   ]);
 }
@@ -175,19 +172,20 @@ function renderBalances() {
   }
   const row = (...children) => el('li', { class: 'data-row' }, children);
   const amount = (site, key, name) => {
-    const data = effective(site, key);
+    const value = balanceValue(site, key);
     const at = site[key + '_recorded_at'];
     const source = site[key + '_source'];
-    const date = finite(at) && at > 0 ? new Date(at * 1000) : null;
-    const note = date && Number.isFinite(date.getTime()) && (source === 'auto' || source === 'manual')
-      ? (source === 'auto' ? 'Auto' : 'Manual') + ' · ' +
-        new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}).format(date)
-      : '';
-    return el('span', { class: 'balance-reading', title: name + (data.overridden ? ' · Manual override' : note ? ' · ' + note : '') },
+    const observed = finite(at) && at > 0 ? new Date(at * 1000) : null;
+    const date = observed && Number.isFinite(observed.getTime()) ? observed : null;
+    const label = source === 'auto' ? 'Auto' : source === 'manual' ? 'Manual' : '';
+    const note = label && date ? label + ' · ' +
+      new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}).format(date) : label;
+    return el('span', { class: 'balance-reading', title: name + (note ? ' · ' + note : '') },
       el('span', { class: 'small' }, name),
-      el('strong', {}, units(data.value)),
-      data.overridden ? el('i', { class: 'override' }, 'Override') :
-        note && finite(data.value) ? el('time', { class: 'balance-source', datetime: date.toISOString() }, note) : null);
+      el('strong', {}, units(value)),
+      note && finite(value) ? el(date ? 'time' : 'span', {
+        class: 'balance-source', datetime: date ? date.toISOString() : null,
+      }, note) : null);
   };
   const balances = shown.map(site => row(
     el('span', { class: 'row-title' }, site.name),
@@ -355,22 +353,24 @@ function editCredentials(site) {
     fields, 'Save credentials', data => save('/api/credentials', { id: site.id, username: data.get('username'), password: data.get('password') }, 'Credentials saved to .env.', { dialog: true }));
 }
 function editBalance(site) {
-  const modes = el('select', { name: 'action' }, option('record', 'Record balance'), option('override', 'Manual override'));
-  const tracker = el('p', { class: 'dialog-hint' }, 'A recorded balance is kept in daily history. A verified automatic reading can replace it. Leave a value blank to clear it.');
-  const opts = { type: 'number', step: '0.01', min: '0', inputmode: 'decimal' };
-  const balance = field('balance', 'Account balance (SC)', opts);
-  const redeemable = field('redeemable', 'Redeemable balance (SC)', opts);
-  const sync = () => {
-    const record = modes.value === 'record';
-    balance.lastElementChild.value = (record ? site.recorded_balance : site.balance_override) ?? '';
-    redeemable.lastElementChild.value = (record ? site.recorded_redeemable : site.redeemable_override) ?? '';
-    tracker.textContent = record ? 'A recorded balance is kept in daily history. A verified automatic reading can replace it. Leave a value blank to clear it.' :
-      'An override stays in place after automatic reads. It affects current totals without rewriting history. Leave it blank to clear it.';
-  };
-  modes.addEventListener('change', sync);
-  sync();
-  dialogForm(site.name + ' balances', '', [selectField('Update type', modes), balance, redeemable, tracker], 'Save balances',
-    data => save('/api/balance', { id: site.id, action: data.get('action'), balance: data.get('balance') === '' ? null : Number(data.get('balance')), redeemable: data.get('redeemable') === '' ? null : Number(data.get('redeemable')) }, 'Balances saved.', { dialog: true }));
+  const previous = {balance: balanceValue(site, 'balance'), redeemable: balanceValue(site, 'redeemable')};
+  const opts = { type: 'number', step: '0.01', min: '0', max: '100000000', inputmode: 'decimal' };
+  const fields = [
+    field('balance', 'Account balance (SC)', { ...opts, value: previous.balance }),
+    field('redeemable', 'Redeemable balance (SC)', { ...opts, value: previous.redeemable }),
+  ];
+  dialogForm(site.name + ' balances',
+    'The last successful entry wins for each balance. Change just the field you want, or empty a field to clear it.',
+    fields, 'Save balances', data => {
+      const changes = {};
+      for (const key of ['balance', 'redeemable']) {
+        const raw = data.get(key);
+        const value = raw === '' ? null : Number(raw);
+        if (value !== previous[key]) changes[key] = value;
+      }
+      if (!Object.keys(changes).length) { $('dialog').close(); return; }
+      return save('/api/balance', { id: site.id, action: 'record', ...changes }, 'Balances saved.', { dialog: true });
+    });
 }
 function openAll(manualOnly = false) {
   $('lobby-options').open = false;
@@ -398,7 +398,6 @@ function changeChart(id, change) {
   const chart = layout[index];
   if (change === 'remove') layout.splice(index, 1);
   else if (change === 'pin') chart.pinned = !chart.pinned;
-  else if (change === 'overrides') chart.include_overrides = !chart.include_overrides;
   else return;
   return writeLayout(layout);
 }
@@ -416,12 +415,8 @@ function svg(tag, attrs = {}) {
   for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
   return element;
 }
-function splitChart(kind, includeOverrides) {
-  const data = (state.sites || []).map(site => ({
-    name: site.name, ...(includeOverrides ? effective(site, kind) : {
-      value: kind === 'balance' ? site.recorded_balance : site.recorded_redeemable, overridden: false,
-    }),
-  }));
+function splitChart(kind) {
+  const data = (state.sites || []).map(site => ({name: site.name, value: balanceValue(site, kind)}));
   return CCVisuals.donut(data,{kind});
 }
 function trendChart() { return CCVisuals.trend(state.history || []); }
@@ -452,14 +447,14 @@ function chartCard(item, i, first) {
       splitViews.set(item.id,kind);
       for (const control of views.querySelectorAll('button'))
         control.setAttribute('aria-pressed',String(control.dataset.balanceView===kind));
-      plot.replaceChildren(splitChart(kind,item.include_overrides===true));
+      plot.replaceChildren(splitChart(kind));
     }
     for (const [value,label] of choices) views.append(button(label,()=>selectView(value),
       {'data-balance-view':value,'aria-pressed':'false'}));
     selectView(splitViews.get(item.id)||'balance');
     body=el('div',{class:'distribution'},views,plot);
   } else {
-    body=item.type==='countdowns'?unlockChart():item.type==='trend'?trendChart():splitChart('redeemable',item.include_overrides===true);
+    body=item.type==='countdowns'?unlockChart():item.type==='trend'?trendChart():splitChart('redeemable');
   }
   const pin=button(pinIcon(),()=>changeChart(item.id,'pin'),{class:'pin-button chart-button',
     'aria-label':item.pinned?'Unpin chart':'Pin chart',title:item.pinned?'Unpin chart to move or resize it':'Pin chart in this position',
@@ -470,10 +465,7 @@ function chartCard(item, i, first) {
     'data-label':chartLabels[item.type], 'data-rank':rank, 'data-width':5,
     'data-height':primaryBalance?3:4,'data-locked':String(!!item.pinned)},
     el('div',{class:'widget-heading'},title(item.type==='balance'?'Balance distribution':chartLabels[item.type],'h2'),el('div',{class:'chart-actions'},pin,remove)),
-    el('div',{class:'widget-scroll'},body,
-      ['balance','redeemable'].includes(item.type)?el('label',{class:'chart-source'},
-        el('input',{type:'checkbox', checked:item.include_overrides===true,
-          onchange:()=>changeChart(item.id,'overrides')}),'Include manual overrides'):null));
+    el('div',{class:'widget-scroll'},body));
 }
 function renderCharts() {
   const list=currentLayout().filter(item=>chartLabels[item.type]);

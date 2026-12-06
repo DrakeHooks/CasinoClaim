@@ -47,6 +47,24 @@ class DashboardLiveLogTests(unittest.TestCase):
         for bad in ("after=-1", "after=1&after=2", "stream=bad", "anything=1", "after=%0A"):
             self.assertEqual(self.request("GET", f"/api/logs?{bad}")[0], 400)
 
+    def test_wallet_gatherer_feed_reports_outcomes_without_readings_or_raw_content(self):
+        for event in ("wallet_check", "wallet_account", "wallet_redeemable", "wallet_both",
+                      "wallet_no_read", "wallet_conflicting", "wallet_not_tracked", "wallet_read_error"):
+            self.dashboard.log_event(event, "zula")
+        self.assertEqual(self.request("POST", "/api/balance", {
+            "id":"chanced", "action":"record", "balance":123.42,
+        })[0], 200)
+        data = self.request("GET", "/api/logs")[2]
+        messages = [entry["message"] for entry in data["entries"][1:]]
+        self.assertEqual([row["level"] for row in data["entries"][1:]],
+                         ["DEBUG", "INFO", "INFO", "INFO", "INFO", "INFO", "DEBUG", "WARNING", "INFO"])
+        self.assertEqual([row["source"] for row in data["entries"][1:]], ["Zula"] * 8 + ["Chanced"])
+        for text in ("Saved account SC", "Saved redeemable SC", "Saved account and redeemable SC",
+                     "no verified SC balance", "did not settle", "not tracked", "no reading was saved", "Manual balance"):
+            self.assertTrue(any(text in message for message in messages), text)
+        self.assertNotIn("123.42", json.dumps(data))
+        self.assertNotIn("server-only", json.dumps(data))
+
     def test_logs_geometry_and_pin_round_trip(self):
         row = {"id": "logs", "width": 6, "height": 3, "pinned": True}
         code, _, response = self.request("POST", "/api/workspace", {"page": "home", "widgets": [row]})

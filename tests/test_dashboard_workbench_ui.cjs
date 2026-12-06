@@ -15,7 +15,7 @@ const initial = {
   name: 'Fixture',
   bot: {state: 'running'}, discord: {connected: true},
   sites: [
-    {id: 'yaycasino', name: 'Yay Casino', recorded_balance: 2.19, recorded_redeemable: 0.19},
+    {id: 'yaycasino', name: 'Yay Casino', recorded_balance: 2.19, recorded_redeemable: 0.19, balance_source: 'auto', redeemable_source: 'auto'},
     {id: 'zula', name: 'Zula Casino', recorded_balance: 4},
   ],
   history: [],
@@ -65,6 +65,13 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       if (route === '/api/workspace') state.workspace.home = body.widgets;
       else if (route === '/api/config') state.config = body.config;
       else if (route === '/api/layout') state.layout = body.layout;
+      else if (route === '/api/balance') {
+        const site = state.sites.find(x => x.id === body.id);
+        for (const key of ['balance', 'redeemable']) if (Object.hasOwn(body,key)) {
+          site['recorded_' + key] = body[key];
+          site[key + '_source'] = 'manual';
+        }
+      }
       return json(state);
     }
     if (route === '/api/state') return json(state);
@@ -122,7 +129,18 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.equal((await page.$$('.api-rows .data-row')).length, 2);
     await page.click('[aria-label="Balances for Yay Casino"]');
     await page.waitForSelector('#dialog[open]');
-    await page.keyboard.press('Escape');
+    assert.equal(await page.$eval('#dialog input[name="redeemable"]', e => e.value), '0.19');
+    await page.$eval('#dialog input[name="balance"]', e => { e.value = '4.20'; });
+    await page.click('#dialog button[type="submit"]');
+    await page.waitForFunction(() => document.querySelector('#balance-list').textContent.includes('4.20 SC'));
+    assert.deepEqual(mutations.find(m => m.route === '/api/balance').body,
+      {id:'yaycasino', action:'record', balance:4.2});
+    assert.match(await page.$eval('#balance-list', e => e.textContent), /Manual.*0\.19 SC.*Auto/);
+    state.sites[0].recorded_balance = 3.19;
+    state.sites[0].balance_source = 'auto';
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForFunction(() => document.querySelector('#balance-list').textContent.includes('3.19 SC'));
+    assert.doesNotMatch(await page.$eval('#balance-list', e => e.textContent), /Manual/);
     await page.focus('#site-filter');
     await page.keyboard.type('zula');
     assert.equal((await page.$$('.api-rows .data-row')).length, 1);

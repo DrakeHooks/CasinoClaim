@@ -82,7 +82,7 @@ CONFIG_KEYS = {
 }
 CASINO_CONFIG_KEYS = ("key", "display_name", "enabled", "interval_minutes")
 DATA_FIELDS = (
-    "recorded_balance", "recorded_redeemable", "balance_override", "redeemable_override", "available_at",
+    "recorded_balance", "recorded_redeemable", "available_at",
     "balance_recorded_at", "redeemable_recorded_at", "balance_source", "redeemable_source",
 )
 BALANCE_FIELDS = {"recorded_balance": "balance", "recorded_redeemable": "redeemable"}
@@ -486,6 +486,16 @@ class Dashboard:
                 else:
                     _https_url(site.get("url"))
                     _normalize_name(site.get("name"))
+                # Older dashboards displayed manual overrides ahead of underlying records.
+                # Promote the visible amount into the latest-observation model without
+                # relabeling or rewriting earlier daily snapshots. Legacy overrides
+                # had no timestamp; leave that field unknown until a fresh reading.
+                for field, measure in BALANCE_FIELDS.items():
+                    legacy = site.pop(f"{measure}_override", None)
+                    if legacy is not None:
+                        site[field] = _balance(legacy)
+                        site[f"{measure}_source"] = "manual"
+                        site[f"{measure}_recorded_at"] = None
         except (KeyError, TypeError, ValueError, RequestError):
             raise ValueError("Dashboard state is invalid; restore or move the file before starting") from None
         if not data.get("countdowns_chart_seeded"):
@@ -606,31 +616,40 @@ class Dashboard:
             samples = [Decimal(str(s[field])) for s in candidate["sites"] if s.get(field) is not None]
             return float(sum(samples)) if samples else None
         row = {"date": date, "total_balance": total("recorded_balance"), "total_redeemable": total("recorded_redeemable")}
-        history = [old for old in candidate["history"] if old["date"] != date]
         if row["total_balance"] is not None or row["total_redeemable"] is not None:
+            history = [old for old in candidate["history"] if old["date"] != date]
             history.append(row)
-        candidate["history"] = sorted(history, key=lambda item: item["date"])[-MAX_HISTORY:]
+            candidate["history"] = sorted(history, key=lambda item: item["date"])[-MAX_HISTORY:]
+
+    def _record_balance_fields(self, site, values, source):
+        recorded_at = int(time.time())
+        for field, value in values.items():
+            measure = BALANCE_FIELDS[field]
+            site[field] = value
+            site[f"{measure}_recorded_at"] = recorded_at if value is not None else None
+            site[f"{measure}_source"] = source if value is not None else None
 
     def record_balance(self, id, balance=None, redeemable=None):
-        """Trusted telemetry only: None means an unobserved field, never zero."""
+        """Save verified observations; None leaves an unobserved measure untouched."""
         if not self._password or (balance is None and redeemable is None):
-            return
-        update = {"recorded_balance": _balance(balance), "recorded_redeemable": _balance(redeemable)}
+            return False
+        values = {field: _balance(value) for field, value in (
+            ("recorded_balance", balance), ("recorded_redeemable", redeemable)
+        ) if value is not None}
+        accepted = False
+
         def record(candidate):
+            nonlocal accepted
             try:
                 site = self._find_site(candidate, id)
             except RequestError:
                 return
-            recorded_at = int(time.time())
-            for key, value in update.items():
-                if value is not None:
-                    measure = BALANCE_FIELDS[key]
-                    site[key] = value
-                    site[f"{measure}_recorded_at"] = recorded_at
-                    site[f"{measure}_source"] = "auto"
+            self._record_balance_fields(site, values, "auto")
             self._save_daily(candidate)
-        if self._mutate(record):
-            self.log_event("balance_recorded", id)
+            accepted = True
+
+        self._mutate(record)
+        return accepted
 
     def _sites(self, body):
         action, key = body.get("action"), body.get("id")
@@ -692,26 +711,21 @@ class Dashboard:
             _replace_env_keys(self._env_path, dict(zip(keys, values)))
 
     def _balances(self, body):
-        action = body.get("action")
-        if action not in ("record", "override"):
+        # Accept requests from open tabs running the previous UI, but never create
+        # another sticky override. Both sources write the latest observed measure.
+        if body.get("action") not in ("record", "override"):
             raise RequestError("Select a valid balance action.")
-        keys = ("recorded_balance", "recorded_redeemable") if action == "record" else (
-            "balance_override", "redeemable_override"
-        )
-        values = {key: _balance(body[field]) for key, field in zip(keys, ("balance", "redeemable")) if field in body}
+        values = {field: _balance(body[measure]) for field, measure in BALANCE_FIELDS.items() if measure in body}
         if not values:
             raise RequestError("Enter or clear at least one balance.")
+
         def update(candidate):
             site = self._find_site(candidate, body.get("id"))
-            site.update(values)
-            if action == "record":
-                recorded_at = int(time.time())
-                for key, value in values.items():
-                    measure = BALANCE_FIELDS[key]
-                    site[f"{measure}_recorded_at"] = recorded_at if value is not None else None
-                    site[f"{measure}_source"] = "manual" if value is not None else None
-                self._save_daily(candidate)
-        self._mutate(update)
+            self._record_balance_fields(site, values, "manual")
+            self._save_daily(candidate)
+
+        if self._mutate(update):
+            self.log_event("wallet_manual", body.get("id"))
 
     def _layout(self, body):
         layout = body.get("layout")
