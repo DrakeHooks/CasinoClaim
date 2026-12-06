@@ -177,3 +177,51 @@
 .update-note a{color:var(--accent);text-underline-offset:2px}
 #update-action[data-ready="true"]{background:#305f4a;border-color:#305f4a;color:#fff}
 @media (max-width:720px){.update-note{text-align:left}}
+
+/* Live activity, constrained to the size of its workbench tile. */
+.log-connection{display:inline-flex;gap:5px;align-items:center;color:var(--muted);font:10px/1.3 var(--mono);white-space:nowrap}
+.log-connection::before{content:"";width:6px;height:6px;flex:none;border-radius:50%;background:#9da89b}
+.log-connection[data-status="live"]::before{background:#387457}
+.log-connection[data-status="offline"]::before{background:#a56529}
+.log-controls{display:flex;justify-content:space-between;align-items:center;gap:4px;margin:0 16px 1px;min-height:28px}
+.log-controls select{max-width:100%;min-height:27px;border:1px solid var(--line);border-radius:7px;background:var(--wash);padding:3px 5px;font-size:10px}
+.log-controls .text-button{min-height:26px;font-size:10px;padding:3px 1px}
+.log-scroll{position:relative;overflow-anchor:none;padding-bottom:8px}
+.log-scroll:focus-visible{outline-offset:-3px}
+.log-list{list-style:none;padding:0}
+.log-row{display:grid;grid-template-columns:8ch 7ch minmax(0,1fr);gap:7px;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--subline);font-size:11px}
+.log-row:last-child{border-bottom:0}
+.log-time,.log-level{font:10px/1.45 var(--mono);color:var(--muted);white-space:nowrap}
+.log-level{font-size:9px;padding:1px 3px;border-radius:3px;text-align:center;background:#edf2eb;color:#3a5945}
+.log-row[data-level="debug"] .log-level{background:#f0f1ef;color:#526156}
+.log-row[data-level="warning"] .log-level{background:#f9eddb;color:#764614}
+.log-row[data-level="error"] .log-level{background:#f8e9e6;color:#8e3b31}
+.log-row[data-level="critical"] .log-level{background:#883c33;color:#fff}
+.log-source,.log-message{overflow-wrap:anywhere}
+.log-source{color:var(--muted);font:9px/1.3 var(--mono);padding-right:.5em}
+.is-editing #logs-pin{visibility:hidden}
+.config-shortcut p,.settings-page .dashboard-head p{color:var(--muted);margin:1px 0 9px;font-size:12px}
+.settings-page .dashboard-head p{margin:8px 0 0}
+.settings-link{display:inline-flex;align-items:center;gap:5px;color:var(--accent);font-weight:600;font-size:11px;text-decoration:none}
+.settings-link:hover{text-decoration:underline}
+.settings-page{padding-bottom:30px}
+.settings-panel{width:min(100%,900px);margin-top:11px;border:1px solid var(--line);border-radius:16px;background:var(--paper);padding:0 16px 15px}
+.settings-panel>.widget-heading{padding-inline:0}
+.settings-form{display:grid;gap:13px;padding-top:3px}
+.settings-form fieldset{min-width:0;border:1px solid var(--line);border-radius:10px;background:#fcfdfb;padding:12px;margin:0}
+.settings-form legend{font-weight:600;color:var(--muted);padding:0 6px}
+.settings-form .config-grid,.settings-form .casino-config{gap:12px}
+.settings-form .casino-config{grid-template-columns:minmax(0,1fr) minmax(90px,150px);padding-block:5px}
+.settings-form .casino-config+.casino-config{border-top:1px solid var(--subline)}
+.settings-form .casino-config .checkbox{align-self:center;font-size:12px}
+.settings-form .dialog-actions{position:sticky;bottom:0;background:var(--paper);padding-block:8px}
+@container (max-width:330px){
+  .log-controls{margin-inline:12px}
+  .log-row{grid-template-columns:8ch 7ch minmax(0,1fr);gap:4px}
+  .log-source{display:block}
+}
+@media(max-width:400px){
+  .settings-form .config-grid{grid-template-columns:1fr}
+  .scheduler-body .runner-buttons{max-width:100%}
+  .scheduler-body .runner-buttons button{width:35px}
+}

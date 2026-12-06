@@ -1,0 +1,73 @@
+"""In-memory dashboard events, never a mirror of stdout or casino messages."""
+
+import datetime as dt
+import threading
+import uuid
+from collections import deque
+
+
+MAX_EVENTS = 160
+
+# Only reviewed fixed messages may cross the dashboard boundary. In particular,
+# do not format exceptions, URLs, Discord messages, cookies, or browser output.
+EVENTS = {
+    "dashboard_started": ("INFO", "Dashboard", "Private dashboard is accepting connections."),
+    "gateway_connected": ("INFO", "Discord", "Bot connected to the Discord gateway."),
+    "gateway_disconnected": ("WARNING", "Discord", "Bot disconnected from the Discord gateway."),
+    "scheduler_started": ("INFO", "Scheduler", "Schedule started."),
+    "scheduler_paused": ("INFO", "Scheduler", "Schedule paused."),
+    "scheduler_resumed": ("INFO", "Scheduler", "Schedule resumed."),
+    "scheduler_stopped": ("INFO", "Scheduler", "Schedule stopped."),
+    "scheduled_start": ("INFO", "Scheduler", "Scheduled check started."),
+    "scheduled_done": ("INFO", "Scheduler", "Scheduled check finished."),
+    "scheduled_timeout": ("WARNING", "Scheduler", "Scheduled check exceeded its time limit."),
+    "scheduled_error": ("ERROR", "Scheduler", "Scheduled check ended with an error. See the host log for details."),
+    "countdown_recorded": ("DEBUG", "Dashboard", "Unlock countdown updated."),
+    "balance_recorded": ("DEBUG", "Dashboard", "Wallet balance updated."),
+    "manual_start": ("INFO", "Discord", "Manual command started."),
+    "manual_done": ("INFO", "Discord", "Manual command finished."),
+    "manual_error": ("ERROR", "Discord", "Manual command ended with an error. See the host log for details."),
+    "browser_recover": ("WARNING", "Browser", "Browser session became unhealthy; reconnecting."),
+    "browser_restored": ("INFO", "Browser", "Browser session restored."),
+    "browser_recover_error": ("ERROR", "Browser", "Browser session could not be restored; the next check can retry."),
+    "restart_dashboard": ("WARNING", "Dashboard", "Bot restart requested from the dashboard."),
+    "restart_discord": ("WARNING", "Discord", "Bot restart requested from Discord."),
+    "fatal": ("CRITICAL", "Bot", "Bot process ended unexpectedly. See the host log for details."),
+}
+
+
+class LiveLog:
+    """A process-local ring buffer; monotonically increasing IDs within a stream."""
+
+    def __init__(self, catalog):
+        self._labels = dict(catalog)
+        self._stream = uuid.uuid4().hex
+        self._entries = deque(maxlen=MAX_EVENTS)
+        self._lock = threading.Lock()
+        self._cursor = 0
+
+    def record(self, event, site=None):
+        if not isinstance(event, str) or event not in EVENTS:
+            return
+        level, source, message = EVENTS[event]
+        if isinstance(site, str):
+            source = self._labels.get(site, source)
+        with self._lock:
+            self._cursor += 1
+            self._entries.append({
+                "id": self._cursor,
+                "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                "level": level,
+                "source": source,
+                "message": message,
+            })
+
+    def snapshot(self, after=0, stream=None):
+        with self._lock:
+            if (stream is not None and stream != self._stream) or after > self._cursor:
+                after = 0
+            return {
+                "entries": [entry.copy() for entry in self._entries if entry["id"] > after],
+                "cursor": self._cursor,
+                "stream": self._stream,
+            }

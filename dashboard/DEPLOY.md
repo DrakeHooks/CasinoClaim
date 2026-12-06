@@ -88,23 +88,34 @@ volume. Run the commands on the bot host, not on your laptop.
   env_file. No credentials are copied into dashboard-state.json or returned
   to the browser. Custom site credentials can be stored for reference but
   are never used by the bot to sign in or submit anything.
-- **Config** writes existing settings to /config/config.toml. The bot reloads
+- **Settings** is where you edit the scheduler configuration. It writes
+  existing settings to /config/config.toml. The bot reloads
   it from disk; it does not accept raw TOML or arbitrary environment variables
   through the browser. Enabling auto data clear can remove the bot's browser
   data; leave it off unless you mean to use that feature.
 - **Start** starts or resumes scheduled jobs. **Pause** keeps their next run
   times and lets the current browser job finish. **Stop** stops scheduling.
   A Selenium job already in its worker can finish normally. Discord stays
-  online. This does not power off or restart the container.
-- **Countdowns** reflect a real timer the bot has reported in its configured
-  Discord channel. No timer is displayed for a site until the bot records one;
-  the bot's schedule interval isn't assumed to be the site's timer.
+  online. These controls don't power off or restart the container.
+  **Restart** uses the same bot restart as Discord's `!restart`; the
+  dashboard briefly disconnects and the process supervisor brings the bot
+  back. This does not check for a new image, pull one, or reboot the host.
+- **Live logs** show recent bot events with timestamps and severity, on the
+  private dashboard only. The feed shows selected scheduler, browser, and bot
+  events, not raw console output or credentials. Edit the layout to move,
+  resize, or pin the panel. Recent events clear when the bot restarts.
+- **Countdowns** reflect confirmed timers the bot records. After a successful
+  Yay Casino claim, a visible timer can update the dashboard without a second
+  Discord message. The scheduler interval isn't used as a site's timer.
 - **Recorded balances** update during existing scheduled runs and site
   commands, including supported sites that open their own browser. The bot
   reads the site's visible wallet on a verified first-party page. On Zula it
   can also try a recognized GC/SC display switch and restore the original
-  setting. Ambiguous, missing, and hidden values are skipped. A site with
-  no bot integration still needs manual entry.
+  setting. On Yay Casino, the bot checks the visible wallet after a claim
+  and keeps account and redeemable SC separate. Ambiguous, missing, and
+  hidden values are skipped. A site with
+  no bot integration still needs manual entry. Search **Balances by site**
+  to narrow the list without changing its totals or the saved values.
 - Account SC and redeemable SC are separate. The latter must be explicitly
   identified and is never inferred from the former. The current aggregate
   sums each site's latest known reading once; it is not earnings or an
@@ -117,7 +128,7 @@ volume. Run the commands on the bot host, not on your laptop.
   dashboard-state.json in the existing config mount. Back this up alongside
   TOML and protect the .env separately. Removing a tracker entry does not
   delete its .env credentials, disable its scheduled run, or shut down an
-  account. Use the Config panel to change the bot's scheduled list.
+  account. Use Settings to change the bot's scheduled list.
 
 The **Redemptions** page is a manual USD ledger. Cleared redemptions and refunds
 minus purchases and fees give the recorded net cash flow. Pending entries and

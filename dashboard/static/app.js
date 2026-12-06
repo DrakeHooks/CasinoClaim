@@ -143,9 +143,8 @@ function renderSites() {
   $('open-all').disabled = !lobbySites(false).length;
   $('open-manual').disabled = !lobbySites(true).length;
   if (!shown.length) {
-    const empty = filter ? 'No matching sites.' : 'No sites yet. Add a site from the API panel.';
-    for (const id of ['site-list', 'balance-list'])
-      setNode(id, el('p', { class: 'empty' }, empty));
+    const empty = filter ? 'No matching sites.' : 'No sites yet. Add one with Add site.';
+    setNode('site-list', el('p', { class: 'empty' }, empty));
     return;
   }
   const mode = site => site.id.startsWith('custom-') ? 'Custom' :
@@ -170,6 +169,18 @@ function renderSites() {
     tile.dataset.siteId = site.id;
     return tile;
   });
+  setNode('site-list', el('ul', { 'aria-label': 'Casino sites', class: 'api-rows' }, directory));
+}
+
+function renderBalances() {
+  const sites = state.sites || [];
+  const filter = $('balance-filter').value.trim().toLowerCase();
+  const shown = sites.filter(site => !filter || site.name.toLowerCase().includes(filter));
+  if (!shown.length) {
+    setNode('balance-list', el('p', { class: 'empty' }, filter ? 'No matching casinos.' : 'No sites yet. Add one from Sites.'));
+    return;
+  }
+  const row = (...children) => el('li', { class: 'data-row' }, children);
   const amount = (site, key, name) => {
     const data = effective(site, key);
     const at = site[key + '_recorded_at'];
@@ -185,11 +196,10 @@ function renderSites() {
       data.overridden ? el('i', { class: 'override' }, 'Override') :
         note && finite(data.value) ? el('time', { class: 'balance-source', datetime: date.toISOString() }, note) : null);
   };
-  const balances = shown.map(({site}) => row(
+  const balances = shown.map(site => row(
     el('span', { class: 'row-title' }, site.name),
     el('div', { class: 'balance-readings' }, amount(site, 'balance', 'Account'), amount(site, 'redeemable', 'Redeemable')),
     button('Edit', () => editBalance(site), { class: 'quiet-button', 'aria-label': 'Balances for ' + site.name })));
-  setNode('site-list', el('ul', { 'aria-label': 'Casino sites', class: 'api-rows' }, directory));
   setNode('balance-list', el('ul', { 'aria-label': 'Casino balances', class: 'balance-rows' }, balances));
 }
 
@@ -480,77 +490,6 @@ function renderCharts() {
   board.append(...list.map((item,index)=>chartCard(item,index,first)));
 }
 
-const configGroups = {
-  bot: 'Bot preferences',
-  autoauth: 'Automatic authentication',
-  autodataclear: 'Browser data cleanup',
-};
-const secretConfig = key => /(?:password|secret|token|api[_-]?key|credential|private[_-]?key)/i.test(key);
-function renderConfig() {
-  const config = state.config;
-  if (!config || !Object.keys(config).length) {
-    setNode('config-form', el('p', { class: 'empty' }, 'The bot configuration isn’t available yet.'));
-    return;
-  }
-  const fieldsets = [];
-  for (const [section, label] of Object.entries(configGroups)) {
-    const collection = Object.entries(config[section] || {}).filter(([key, value]) =>
-      !secretConfig(key) && (typeof value === 'boolean' || typeof value === 'string' || finite(value) ||
-      (Array.isArray(value) && value.every(x => x == null || ['string','number','boolean'].includes(typeof x)))));
-    if (!collection.length) continue;
-    const fields = collection.map(([key, value]) => {
-      const name = section + ':' + key;
-      const label = labelize(key);
-      if (typeof value === 'boolean') return el('label', { class: 'field checkbox' }, el('input', { type: 'checkbox', name, checked: value }), label);
-      if (finite(value)) return field(name, label, { type: 'number', step: section === 'bot' ? '1' : 'any',
-        min: key === 'loop_stagger_seconds' ? 0 : 1, max: section === 'bot' ? 86400 : 525600, value, required: true });
-      if (Array.isArray(value)) return selectField(label, el('textarea', { name, rows: 3 }, JSON.stringify(value)));
-      return field(name, label, { type: 'text', value });
-    });
-    fieldsets.push(el('fieldset', {}, el('legend', {}, label), el('div', { class: 'config-grid' }, fields)));
-  }
-  if (Array.isArray(config.casinos) && config.casinos.length) {
-    const rows = config.casinos.map(item => el('div', { class: 'casino-config' },
-      el('label', { class: 'field checkbox' }, el('input', { type: 'checkbox', name: 'enabled:' + item.key, checked: !!item.enabled }), item.display_name || item.key),
-      field('interval:' + item.key, 'Check every (minutes)', { type: 'number', min: 0.000001, max: 525600, step: 'any', value: item.interval_minutes ?? 1440, required: true })));
-    fieldsets.push(el('fieldset', {}, el('legend', {}, 'Casino schedule'), rows));
-  }
-  setNode('config-form', [
-    ...fieldsets,
-    !fieldsets.length ? el('p', { class: 'empty' }, 'No editable settings were found.') : null,
-    el('div', { class: 'dialog-actions' }, el('button', { class: 'primary', type: 'submit', disabled: !fieldsets.length }, 'Save settings')),
-  ].filter(Boolean));
-}
-async function submitConfig(event) {
-  event.preventDefault();
-  const controls = event.currentTarget.elements;
-  // Store patches only for displayed keys. The backend preserves other TOML.
-  const config = {};
-  try {
-    for (const section of Object.keys(configGroups)) {
-      const group = config[section] = {};
-      for (const [key, current] of Object.entries(state.config?.[section] || {})) {
-        const input = controls.namedItem(section + ':' + key);
-        if (!input) continue;
-        if (typeof current === 'boolean') group[key] = input.checked;
-        else if (finite(current)) group[key] = input.valueAsNumber;
-        else if (Array.isArray(current)) {
-          let collection;
-          try { collection = JSON.parse(input.value); } catch (_) { throw new Error(labelize(key) + ' must be an array, e.g. ["a", "b"].'); }
-          if (!Array.isArray(collection) || collection.some(x => x == null || !['number','string','boolean'].includes(typeof x)))
-            throw new Error(labelize(key) + ' must contain only strings, numbers or yes/no values.');
-          group[key] = collection;
-        } else group[key] = input.value;
-      }
-    }
-    config.casinos = (state.config?.casinos || []).map(item => ({
-      key: item.key, display_name: item.display_name,
-      enabled: controls.namedItem('enabled:' + item.key)?.checked ?? item.enabled,
-      interval_minutes: controls.namedItem('interval:' + item.key)?.valueAsNumber ?? item.interval_minutes,
-    }));
-    await save('/api/config', { config }, 'Settings saved to TOML.');
-  } catch (error) { setNotice(error.message, true); }
-}
 function render(full = false) {
   greeting();
   updateStatus();
@@ -562,17 +501,15 @@ function render(full = false) {
     renderSites(); render.sites = nextSites + nextConfig;
   }
   if (full || render.balance !== nextSites + nextHistory) {
-    renderMetrics(); render.balance = nextSites + nextHistory;
+    renderBalances(); renderMetrics(); render.balance = nextSites + nextHistory;
   }
   if (full || render.charts !== nextSites + nextHistory + nextLayout) {
     renderCharts(); render.charts = nextSites + nextHistory + nextLayout;
   }
-  if (full || (render.config !== nextConfig && !$('config-details').open)) {
-    renderConfig(); render.config = nextConfig;
-  }
   $('add-site').disabled = false;
   $('add-chart').disabled = false;
   workbench.sync(state.workspace);
+  updateLogPin();
   tick();
 }
 $('add-site').disabled = true;
@@ -581,7 +518,13 @@ $('open-all').disabled = true;
 $('open-manual').disabled = true;
 $('controls').querySelectorAll('button').forEach(btn => {
   btn.disabled = true;
-  btn.addEventListener('click', () => { if (state) save('/api/control', { action: btn.dataset.control }, 'Bot control request sent.'); });
+  btn.addEventListener('click', () => {
+    if (!state) return;
+    if (btn.dataset.control === 'restart') {
+      dialogForm('Restart the bot?', 'The dashboard may briefly disconnect. No update will be downloaded.', [], 'Restart bot',
+        () => save('/api/control', { action: 'restart' }, 'Restart requested. The bot may take a moment to reconnect.', { dialog: true }));
+    } else save('/api/control', { action: btn.dataset.control }, 'Bot control request sent.');
+  });
 });
 $('add-site').addEventListener('click', addSite);
 $('add-chart').addEventListener('click', addChart);
@@ -595,15 +538,25 @@ $('lobby-options').addEventListener('keydown', event => {
   if (event.key === 'Escape') { $('lobby-options').open = false; $('lobby-options').querySelector('summary').focus(); }
 });
 $('site-filter').addEventListener('input', () => { if (state) { renderSites(); tick(); } });
+$('balance-filter').addEventListener('input', () => { if (state) renderBalances(); });
 
 const workbench = new CCWorkbench('home',{
   onSaved:data=>{ if(state) state.workspace=data.workspace; },
 });
-$('config-form').addEventListener('submit', submitConfig);
-$('config-details').addEventListener('toggle', () => {
-  if (!state || !$('config-details').open) return;
-  const next = JSON.stringify(state.config);
-  if (render.config !== next) { renderConfig(); render.config = next; }
+const logPin = $('logs-pin');
+logPin.append(pinIcon());
+function updateLogPin() {
+  const pinned = workbench.rows.some(row => row.id === 'logs' && row.pinned);
+  const label = pinned ? 'Unpin live logs' : 'Pin live logs in this position';
+  logPin.title = label;
+  logPin.setAttribute('aria-label', label);
+  logPin.setAttribute('aria-pressed', String(pinned));
+  logPin.disabled = false;
+}
+logPin.addEventListener('click', () => {
+  if (!state || mutating || workbench.editing || workbench.busy) return;
+  const widgets = workbench.rows.map(row => row.id === 'logs' ? { ...row, pinned: !row.pinned } : row);
+  void save('/api/workspace', { page: 'home', widgets });
 });
 $('dialog').addEventListener('close', () => { $('dialog-content').replaceChildren(); });
 

@@ -10,6 +10,7 @@ LOG = logging.getLogger(__name__)
 _MAX_SC = 100_000_000
 _sources = {}
 _sink = None
+_claim_countdown_sink = None
 
 # Different site names used in Discord are not different wallets.
 _COMMAND_KEYS = {"fortunewins": "fortunecoins", "zulacasino": "zula", "luckyparty": "luckparty"}
@@ -87,6 +88,18 @@ const bounded = el => {
     const t = text(el);
     return t.length>0 && t.length<=150 ? t : '';
 };
+// A displayed SC amount nested in a labeled sub-balance is not a total.
+// Look only at the amount's own small row, not the aggregate wallet/header.
+const componentAmount = el => {
+    const component = /^(?:redeemable|cashable|available (?:to redeem|for redemption)|unplayed|non[- ]?redeemable|not (?:yet )?redeemable|pending|playthrough required)(?:\b|$)/i;
+    for (let item=el, depth=0; item.parentElement && depth<2; item=item.parentElement,depth++) {
+        const parent=item.parentElement;
+        if (parent.matches('header,nav,[role="banner"]') || parent.children.length>6) break;
+        if ([...parent.children].some(sibling=>sibling!==item && visible(sibling) &&
+            (component.test(bounded(sibling)) || component.test(clean(sibling.getAttribute('aria-label')))))) return true;
+    }
+    return false;
+};
 const rows = {balance:[],redeemable:[]};
 const emit = (key, match, score) => {
     if (!match) return;
@@ -147,7 +160,7 @@ for (const el of entries) {
     // Never turn a plain, unlabeled number, GC, or a coin-store price into SC.
     if (!signedIn || !value || danger.test(value) || danger.test(aria) ||
         /redeemable|cashable|available (?:to redeem|for redemption)/i.test(symbols) ||
-        !explicitSC(el,symbols) || gcRe.test(symbols)) continue;
+        !explicitSC(el,symbols) || gcRe.test(symbols) || componentAmount(el)) continue;
     if ((el.closest('header,nav,[role="banner"]') || scope(el)) &&
         !el.matches('header,nav,aside,[role="banner"]') &&
         (scRe.test(value) || scRe.test(iconText(el)) || scRe.test(clean(el.getAttribute('data-currency'))))) {
@@ -216,6 +229,10 @@ def read_visible_balances(driver, lobby_url):
         amounts = driver.execute_script(_VISIBLE_BALANCES, hostname)
     except Exception:
         return {}
+    return _valid_amounts(amounts)
+
+
+def _valid_amounts(amounts):
     if not isinstance(amounts, dict):
         return {}
     return {key: value for key, value in amounts.items()
@@ -305,6 +322,215 @@ def _read_zula_sc_view(driver, lobby_url, *, pause=time.sleep):
     return values
 
 
+# Yay's wallet shows a header total and separate redeemable/unplayed rows.
+# All evidence is visible account UI on the existing authenticated origin.
+_YAY_WALLET_SCOPE = _PAGE_GUARD + r"""
+if (expected !== 'yaycasino.com' ||
+    visibleOne('iframe[title*="captcha" i],iframe[title*="security challenge" i]')) return null;
+const amount = '(?:\\d{1,3}(?:,\\d{3})+|\\d{1,9})(?:\\.\\d{1,2})?';
+const scAmount = new RegExp('^(?:SC\\s*(' + amount + ')|(' + amount + ')\\s*SC)$','i');
+const panels = nodes(document,'.FCDropDown .FCDropDownContainer').filter(el=>!el.closest('form,a'));
+const controls = new Set();
+const safeWallet = el => visible(el) && !el.closest('form,a,'+modalSelector) &&
+    !el.disabled && el.getAttribute('aria-disabled')!=='true' &&
+    (!el.hasAttribute('type') || el.getAttribute('type')==='button');
+const scopedRewards = modalSelector + ',[data-sentry-component="CoinStoreDialog"],[class*="CoinStoreModal" i],[class*="coin-store-modal" i]';
+const explicitWallet = nodes(document,authHeader)
+    .flatMap(root=>nodes(root,'button[aria-label],button[title],[role="button"][aria-label]')).filter(el=>
+        safeWallet(el) && /^(?:open |show |view )?(?:(?:my |sc |sweeps coins? )?wallet|(?:sc |sweep(?:s|stakes)? coins? )balance)(?: details)?$/i.test(name(el)));
+for (const el of new Set(explicitWallet)) {
+    const match = scAmount.exec(text(el));
+    const value = match ? Number((match[1]||match[2]).replace(/,/g,'')) : null;
+    controls.add({el,value:Number.isFinite(value) && value<=100000000 ? value : null,linked:true});
+}
+// Some layouts mount the dropdown only after selection. Require three
+// independent clues: the lobby Coin Store landmark, a compact SC amount
+// with its currency icon, and the adjacent GC-only side of the same switch.
+const yayHeaders = nodes(document,'header,nav,[role="banner"],[class*="header" i],[class*="navbar" i]')
+    .filter(visible).slice(0,30);
+const exact = (el,currency) => nodes(el,'img[alt],svg[aria-label]').some(icon=>
+    visible(icon) && clean(icon.getAttribute('alt')||icon.getAttribute('aria-label')).toUpperCase()===currency);
+const amountOnly = new RegExp('^(' + amount + ')$');
+const ordinaryControl = el => safeWallet(el) &&
+    (el.matches('button,[role="button"],[tabindex="0"]') || getComputedStyle(el).cursor==='pointer');
+for (const header of yayHeaders) {
+    if (!nodes(header,buttons).some(el=>visible(el) && /^coin store$/i.test(name(el)))) continue;
+    for (const el of nodes(header,'button,[role="button"],[tabindex="0"],div,span').slice(0,250)) {
+        const raw = text(el);
+        if (!raw || raw.length>25 || !ordinaryControl(el) || !exact(el,'SC') || exact(el,'GC')) continue;
+        const m = scAmount.exec(raw) || amountOnly.exec(raw);
+        if (!m) continue;
+        const value = Number((m[1]||m[2]).replace(/,/g,''));
+        if (!Number.isFinite(value) || value<0 || value>100000000) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width<18 || rect.width>360 || rect.height<16 || rect.height>90) continue;
+        let nearGC = false;
+        for (let parent=el.parentElement, i=0; parent && i<2 && !nearGC; parent=parent.parentElement,i++) {
+            if (parent===header || !header.contains(parent) || parent.children.length>8) break;
+            nearGC = [...parent.children].some(sibling=>{
+                if (sibling.contains(el) || !visible(sibling) || !exact(sibling,'GC') || exact(sibling,'SC') ||
+                    !/^(?:GC)?$/i.test(text(sibling))) return false;
+                const b=sibling.getBoundingClientRect();
+                const gap=Math.max(0,rect.left-b.right,b.left-rect.right);
+                return gap<=36 && b.bottom>rect.top && b.top<rect.bottom;
+            });
+        }
+        if (nearGC) controls.add({el,value,linked:false});
+    }
+}
+for (const panel of panels) {
+    const shell = panel.closest('.FCDropDown');
+    let area = shell?.parentElement;
+    for (let i=0; area && i<3 && area!==document.body; i++,area=area.parentElement) {
+        // This is a local comparison with the known dropdown, not a page-wide
+        // search for numeric buttons, currency toggles, or game controls.
+        if (area.querySelectorAll('a,button,[role="button"]').length > 40) break;
+        const candidates = nodes(area,'button,[role="button"],[aria-controls],div,span').filter(el=>
+            !shell.contains(el) && !el.contains(shell) && visible(el) &&
+            safeWallet(el));
+        for (const el of candidates) {
+            const raw = text(el);
+            const scIcon = nodes(el,'img[alt="SC" i],svg[aria-label="SC" i]').some(visible);
+            if (raw.length>35 || /\bGC\b/i.test(raw)) continue;
+            const match = scAmount.exec(raw) ||
+                (scIcon && new RegExp('^(' + amount + ')$').exec(raw));
+            const controlled = el.getAttribute('aria-controls');
+            const linked = !!controlled && (controlled===panel.id || controlled===shell.id);
+            const inHeader = !!el.closest('header,nav,[role="banner"]') ||
+                !!el.closest('[class*="header" i],[class*="navbar" i]');
+            if (!match || !(linked || inHeader || area===shell.parentElement)) continue;
+            const kind = el.matches('button,[role="button"],[aria-controls],[tabindex="0"]') ||
+                getComputedStyle(el).cursor==='pointer';
+            if (!kind) continue;
+            const value = Number((match[1] || match[2]).replace(/,/g,''));
+            if (Number.isFinite(value) && value>=0 && value<=100000000)
+                controls.add({el,value,linked});
+        }
+        if (controls.size) break;
+    }
+}
+const distinct = [...new Map([...controls].map(entry=>[entry.el,entry])).values()];
+const candidates = distinct.filter(entry=>!distinct.some(other=>other!==entry &&
+    other.el.contains(entry.el) && other.value===entry.value));
+const linked = candidates.filter(entry=>entry.linked);
+const walletControls = linked.length ? linked : candidates;
+"""
+
+_YAY_WALLET = _YAY_WALLET_SCOPE + r"""
+const open = panels.filter(visible);
+const unique = list => [...new Set(list)];
+const account = unique(walletControls.map(entry=>entry.value).filter(value=>value!==null));
+if (open.length > 1) return {recognized:true,values:{}};
+if (nodes(document,scopedRewards).some(visible) && !open.length)
+    return {recognized:true,values:{}};
+if (!open.length) return {recognized:panels.length>0 || walletControls.length>0,
+    values:account.length===1 ? {balance:account[0]} : {}};
+const panel = open[0];
+const rows = {redeemable:[], unplayed:[]};
+let seen = false;
+for (const row of nodes(panel,'.FCDropDownText').filter(visible).slice(0,12)) {
+    const label = [...row.children].find(el=>el.matches('p,dt,span,[data-label]') && visible(el));
+    const titles = [...row.children].filter(el=>el.matches('h3,dd,output,[data-value]') && visible(el));
+    const noun = 'sweep(?:s|stakes)? coins? balance';
+    const kind = ['redeemable','unplayed'].find(k=>label && new RegExp('^'+k+' '+noun+'$','i').test(text(label)));
+    if (!kind) continue;
+    seen = true;
+    if (titles.length!==1) continue;
+    const raw = text(titles[0]);
+    const scIcon = nodes(titles[0],'img[alt="SC" i],svg[aria-label="SC" i]').some(visible);
+    const match = scAmount.exec(raw) || (scIcon && new RegExp('^(' + amount + ')$').exec(raw));
+    if (!match || /\bGC\b/i.test(raw)) continue;
+    const value = Number((match[1]||match[2]).replace(/,/g,''));
+    if (Number.isFinite(value) && value>=0 && value<=100000000) rows[kind].push(value);
+}
+const r = unique(rows.redeemable), u = unique(rows.unplayed);
+if (!seen) return {recognized:true,values:{}};
+const values = {};
+if (r.length===1) values.redeemable = r[0];
+// The wallet equation is only valid for these two explicit components on
+// the same open panel. An inconsistent header may be reacting to a claim;
+// wait for a fresh stable snapshot, rather than writing a stale mixed pair.
+const cents = n => Math.round(n*100);
+const sum = r.length===1 && u.length===1 ? (cents(r[0])+cents(u[0]))/100 : null;
+if (r.length>1 || u.length>1 || account.length>1 ||
+    (sum!==null && account.length===1 && cents(account[0])!==cents(sum)))
+    return {recognized:true,values:{}};
+if (sum!==null && sum<=100000000) values.balance=sum;
+else if (account.length===1) values.balance=account[0];
+return {recognized:true,values};
+"""
+
+_YAY_OPEN_CLOSE = _YAY_WALLET_SCOPE + r"""
+const action = arguments[1];
+if (action === 'close-rewards') {
+    const daily = '.daily-bonus-box-wrap,[data-sentry-component="DailyBonusBox"],.daily-bonus-rolling-timers';
+    const dialogs = nodes(document,scopedRewards).filter(el=>visible(el) && nodes(el,daily).some(visible));
+    const options = [...new Set(dialogs.flatMap(el=>nodes(el,'button').filter(btn=>
+        visible(btn) && !btn.disabled && !btn.closest('form,a') &&
+        (!btn.hasAttribute('type') || btn.getAttribute('type')==='button') &&
+        /^(?:close(?: (?:coin store|rewards|dialog|modal))?|×|✕)$/i.test(name(btn)))))];
+    return options.length===1 ? options[0] : null;
+}
+if (nodes(document,scopedRewards).some(visible)) return null;
+const open = panels.filter(visible);
+if ((action==='open-wallet' && open.length!==0) || (action==='close-wallet' && open.length!==1)) return null;
+if (walletControls.length!==1) return null;
+const button = walletControls[0].el;
+// The click must land on the wallet target itself with no modal/overlay or
+// unrelated control under the physical click point.
+const rect = button.getBoundingClientRect();
+const hit = document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+return hit && button.contains(hit) ? button : null;
+"""
+
+
+def _yay_evidence(driver):
+    try:
+        result = driver.execute_script(_YAY_WALLET, "yaycasino.com")
+    except Exception:
+        return None
+    if isinstance(result, dict) and type(result.get("recognized")) is bool:
+        return result
+    return None
+
+
+def _yay_action(driver, action):
+    try:
+        control = driver.execute_script(_YAY_OPEN_CLOSE, "yaycasino.com", action)
+        if control is not None:
+            control.click()
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _read_yay_wallet(driver, lobby_url, *, pause=time.sleep):
+    # Refuse to click unless the known wallet has been positively identified.
+    # Reading the open Coin Store is never a substitute for the account wallet.
+    if _hostname(lobby_url) != "yaycasino.com":
+        return {}
+    reading = _yay_evidence(driver)
+    if not reading or not reading["recognized"]:
+        return read_visible_balances(driver, lobby_url) if reading else {}
+    if "redeemable" not in (reading.get("values") or {}) and _yay_action(driver, "close-rewards"):
+        pause(0.25)
+    opened = _yay_action(driver, "open-wallet")
+    try:
+        last = None
+        stable = {}
+        for _ in range(4):
+            pause(0.3)
+            current = _yay_evidence(driver)
+            values = _valid_amounts(current.get("values")) if current and current["recognized"] else {}
+            stable = values if values and values == last else {}
+            last = values
+        return stable
+    finally:
+        if opened:
+            _yay_action(driver, "close-wallet")
+
+
 # ───────────────────────────────────────────────────────────
 # Run integration / persistence
 # ───────────────────────────────────────────────────────────
@@ -314,6 +540,33 @@ def configure_balance_gatherer(catalog, sink):
     global _sources, _sink
     _sources = {row["id"]: row["url"] for row in catalog if row.get("url") and row.get("mode") in {"auto", "command"}}
     _sink = sink
+
+
+def configure_claim_countdown_sink(sink):
+    """Register the private dashboard's trusted post-claim timer sink."""
+    global _claim_countdown_sink
+    _claim_countdown_sink = sink
+
+
+def record_yay_claim_countdown(value):
+    # Accept normalized known-site timers, never a Discord message or DOM URL.
+    sink = _claim_countdown_sink
+    if not sink or not isinstance(value, str):
+        return
+    digits = value.split(":")
+    if (len(digits) != 3 or not 2 <= len(digits[0]) <= 3 or
+            any(len(part) != 2 for part in digits[1:]) or
+            not all(part.isascii() and part.isdecimal() for part in digits)):
+        return
+    hours, minutes, seconds = map(int, digits)
+    if hours > 720 or minutes > 59 or seconds > 59:
+        return
+    remaining = hours * 3600 + minutes * 60 + seconds
+    if remaining:
+        try:
+            sink("yaycasino", int(time.time()) + remaining)
+        except Exception as error:
+            LOG.warning("[Balances] Yay countdown observation skipped (%s)", type(error).__name__)
 
 
 def manual_balance_site(command):
@@ -327,7 +580,8 @@ def capture_balance(site, driver, *, allow_display_switch=False):
     if not lobby or sink is None or driver is None:
         return
     try:
-        values = read_visible_balances(driver, lobby)
+        values = (_read_yay_wallet(driver, lobby) if site == "yaycasino"
+                  else read_visible_balances(driver, lobby))
         if allow_display_switch and site == "zula" and len(values) < 2:
             switched = _read_zula_sc_view(driver, lobby)
             values.update(switched)

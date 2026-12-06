@@ -11,6 +11,7 @@
   <script defer src="/visuals.js"></script>
   <script defer src="/updater.js"></script>
   <script defer src="/app.js"></script>
+  <script defer src="/live-logs.js"></script>
 </head>
 <body class="workspace-page">
   <a class="skip" href="#main">Skip to dashboard</a>
@@ -19,7 +20,7 @@
       <a class="brand" href="/" aria-label="CasinoClaim dashboard">CasinoClaim</a>
     </div>
     <nav class="section-nav" aria-label="Pages">
-      <a href="/" aria-current="page">Dashboard</a><a class="ledger-link" href="/redemptions">Redemptions</a>
+      <a href="/" aria-current="page">Dashboard</a><a href="/redemptions">Redemptions</a><a href="/settings">Settings</a>
     </nav>
     <div class="mast-tools">
       <div class="header-status">
@@ -27,7 +28,7 @@
         <a id="discord-link" target="_blank" rel="noopener noreferrer">discord</a>
       </div>
       <div class="repo-link">
-        <span class="release" aria-label="Dashboard version 0.4.2">v0.4.2</span>
+        <span class="release" aria-label="Dashboard version 0.5.0">v0.5.0</span>
         <a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.12 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg>
         </a>
@@ -64,6 +65,7 @@
             <button data-control="start" aria-label="Start or resume" title="Start or resume"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 3.5 16 10 5.5 16.5Z"/></svg></button>
             <button data-control="pause" aria-label="Pause" title="Pause"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4h3.25v12H5zm6.75 0H15v12h-3.25z"/></svg></button>
             <button data-control="stop" aria-label="Stop" title="Stop"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5h10v10H5z"/></svg></button>
+            <button data-control="restart" aria-label="Restart bot" title="Restart bot"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.3 8.1a6.5 6.5 0 1 0 .05 3.7M16.4 3.7v4.6h-4.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           </div>
         </div>
       </section>
@@ -91,12 +93,39 @@
       </section>
       <section class="widget widget-balances" data-widget="balances" data-label="Balances by site" data-rank="8" data-width="7" data-height="4" aria-labelledby="balances-title">
         <div class="widget-heading"><h2 id="balances-title">Balances by site</h2><span>SC</span></div>
-        <div class="widget-scroll"><div id="balance-list" class="data-list">Loading balances…</div></div>
-      </section>
-      <section class="widget widget-config" data-widget="config" data-label="Bot configuration" data-rank="7" data-width="5" data-height="4" aria-labelledby="config-title">
-        <div class="widget-heading"><h2 id="config-title">Configuration</h2><span>TOML</span></div>
         <div class="widget-scroll">
-          <details id="config-details" class="config-details"><summary>Bot settings</summary><form id="config-form"></form></details>
+          <label class="site-filter"><span class="visually-hidden">Filter balances by casino</span><input type="search" id="balance-filter" placeholder="Filter by casino" autocomplete="off" spellcheck="false"></label>
+          <div id="balance-list" class="data-list">Loading balances…</div>
+        </div>
+      </section>
+      <section class="widget widget-logs" data-widget="logs" data-label="Live logs" data-rank="7" data-width="5" data-height="4" aria-labelledby="logs-title">
+        <div class="widget-heading">
+          <h2 id="logs-title">Live logs</h2>
+          <div class="chart-actions">
+            <span id="logs-connection" class="log-connection" role="status">Connecting</span>
+            <button id="logs-pin" type="button" class="chart-button pin-button" aria-label="Pin live logs" aria-pressed="false" title="Pin live logs" disabled></button>
+          </div>
+        </div>
+        <div class="log-controls">
+          <label><span class="visually-hidden">Minimum log severity</span><select id="log-severity">
+            <option value="10">All levels</option>
+            <option value="20">Info and above</option>
+            <option value="30">Warning and above</option>
+            <option value="40">Error and above</option>
+            <option value="50">Critical only</option>
+          </select></label>
+          <button id="logs-latest" class="text-button" type="button" hidden>Jump to latest ↓</button>
+        </div>
+        <div class="widget-scroll log-scroll" id="logs-scroll" tabindex="0" role="region" aria-label="Recent bot activity">
+          <p id="logs-empty" class="empty">Connecting to the bot…</p>
+          <ol id="logs-list" class="log-list"></ol>
+        </div>
+      </section>
+      <section class="widget widget-config" data-widget="config" data-label="Configuration" data-rank="9" data-width="5" data-height="2" aria-labelledby="config-title">
+        <div class="widget-heading"><h2 id="config-title">Configuration</h2><span>TOML</span></div>
+        <div class="widget-scroll config-shortcut">
+          <p>Bot preferences, browser cleanup and casino schedules.</p>
+          <a class="settings-link" href="/settings">Open settings <span aria-hidden="true">↗</span></a>
         </div>
       </section>
     </div>

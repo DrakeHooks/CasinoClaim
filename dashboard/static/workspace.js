@@ -8,10 +8,9 @@
     return node;
   };
   const limit = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
-  const iso = rows => JSON.stringify(rows);
   const tidy = (rows) => Array.isArray(rows) ? rows.filter(x => x && typeof x.id === 'string' &&
-    Number.isInteger(x.width) && Number.isInteger(x.height)).map(({id,width,height}) => ({
-      id, width:limit(width,3,12), height:limit(height,1,8),
+    Number.isInteger(x.width) && Number.isInteger(x.height)).map(({id,width,height,pinned}) => ({
+      id, width:limit(width,3,12), height:limit(height,1,8), ...(id === 'logs' && pinned === true ? {pinned:true} : {}),
     })) : [];
 
   class Workbench {
@@ -60,6 +59,12 @@
       const defaults = this.defaults();
       const current = new Map(defaults.map(item => [item.id,item]));
       const result = [];
+      // Upgrade a saved dashboard without reshuffling its sites or charts. Live
+      // logs take the old configuration tile's slot and size; its shortcut goes below.
+      if (this.page === 'home' && current.has('logs') &&
+          rows.some(item => item.id === 'config') && !rows.some(item => item.id === 'logs')) {
+        rows = rows.map(item => item.id === 'config' ? {...item, id: 'logs'} : item);
+      }
       for (const item of rows) {
         if (!current.has(item.id)) continue;
         result.push(item);
@@ -76,6 +81,7 @@
         const tile = tiles.get(item.id);
         if (tile !== next) this.board.insertBefore(tile,next);
         next = tile.nextElementSibling;
+        if (item.id === 'logs') tile.dataset.locked = String(item.pinned === true);
         this.size(tile,item);
         this.install(tile);
       }

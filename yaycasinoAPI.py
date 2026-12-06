@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
-from balance_gatherer import balance_browser
+from balance_gatherer import balance_browser, record_yay_claim_countdown
 
 load_dotenv()
 
@@ -385,6 +385,22 @@ def _read_daily_countdown(sb: SB):
 # ───────────────────────────────────────────────────────────
 # Main UC-based flow (Zula-style)
 # ───────────────────────────────────────────────────────────
+def _record_post_claim_countdown(sb: SB):
+    """Store the new locked timer privately without a follow-up Discord message."""
+    for attempt in range(3):
+        try:
+            remaining = _read_daily_countdown(sb)
+            if remaining:
+                record_yay_claim_countdown(remaining)
+                return
+            if attempt < 2:
+                sb.wait(0.35)
+        except Exception as error:
+            print("[YayCasino] Post-claim countdown observation skipped: "
+                  f"{type(error).__name__}")
+            return
+
+
 async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
     """
     YayCasino via SeleniumBase (uc=True).
@@ -392,6 +408,7 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
     - Sends exactly one screenshot on successful claim.
     - Sends countdown without a screenshot when Daily Bonus
       is locked and a valid countdown is detected.
+    - After a claim, a newly observed countdown goes to the dashboard only.
     - On unavailable/auth fail, sends one concise status line
       with a one-off screenshot.
     """
@@ -558,14 +575,18 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
             if collected:
                 sb.wait(3)
 
-                await _send_post_claim(
-                    sb,
-                    channel,
-                    "yaycasino_claimed.png",
-                    "Yay Casino Daily Bonus Claimed!"
-                )
-
-                print("[YayCasino] Claimed successfully.")
+                try:
+                    await _send_post_claim(
+                        sb,
+                        channel,
+                        "yaycasino_claimed.png",
+                        "Yay Casino Daily Bonus Claimed!"
+                    )
+                    print("[YayCasino] Claimed successfully.")
+                finally:
+                    _record_post_claim_countdown(sb)
+                    # balance_browser reads the same session on exit, after
+                    # the claim and the original Discord success screenshot.
 
             else:
                 print(

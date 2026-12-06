@@ -38,6 +38,8 @@ const values = [
     check('<span>SC Balance: 75</span>',{hostname:'www.zulacasino.com.invalid'}),
     check('<span>SC Balance: 75</span><input type="password">'),
     check('<span>SC Balance: 75</span><div role="dialog"><h2>Payment method</h2></div>'),
+    check('<div><p>Unplayed Sweeps Coins Balance</p><span>SC 7.2</span></div><div><p>Redeemable Sweeps Coins Balance</p><span>SC 3.1</span></div>'),
+    check('<button><img alt="SC" width="12" height="12">0.65</button><div><p>Pending Sweeps Coins Balance</p><span>SC 7.2</span></div>'),
 ];
 document.getElementById('result').textContent = JSON.stringify(values);
 """
@@ -58,4 +60,5 @@ document.getElementById('result').textContent = JSON.stringify(values);
         self.assertEqual(actual, [
             {"balance": 123.45, "redeemable": 4.25}, {"balance": 0.65}, {}, {"balance": 1234.56},
             {"redeemable": 1}, {}, {}, None, None, None, None,
+            {"redeemable": 3.1}, {"balance": 0.65},
         ])

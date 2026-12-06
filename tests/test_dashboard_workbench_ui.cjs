@@ -1,0 +1,168 @@
+// Optional Chromium smoke test (no Discord, Docker, or casino accounts):
+// NODE_PATH=/path/to/node_modules node --test tests/test_dashboard_workbench_ui.cjs
+// Requires puppeteer-core plus @sparticuz/chromium, or CHROMIUM with an executable.
+'use strict';
+
+const assert = require('node:assert/strict');
+const {createServer} = require('node:http');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const {test} = require('node:test');
+const puppeteer = require('puppeteer-core');
+
+const staticPath = path.resolve(__dirname, '../dashboard/static');
+const initial = {
+  name: 'Fixture',
+  bot: {state: 'running'}, discord: {connected: true},
+  sites: [
+    {id: 'yaycasino', name: 'Yay Casino', recorded_balance: 2.19, recorded_redeemable: 0.19},
+    {id: 'zula', name: 'Zula Casino', recorded_balance: 4},
+  ],
+  history: [],
+  config: {
+    bot: {loop_stagger_seconds: 30, per_casino_timeout_seconds: 500, main_tick_sleep_seconds: 5},
+    autoauth: {enabled: false, interval_minutes: 720, run_on_start: false},
+    autodataclear: {enabled: false, interval_minutes: 1440, run_on_start: false},
+    casinos: [{key: 'yaycasino', display_name: 'Yay Casino', enabled: true, interval_minutes: 1440}],
+  },
+  layout: [],
+  workspace: {home: [
+    {id: 'sites', width: 6, height: 4},
+    {id: 'config', width: 6, height: 4},
+    {id: 'balances', width: 12, height: 3},
+  ]},
+};
+const log = (id, level, message) => ({id, level, message, timestamp: '2026-01-01T12:00:00Z', source: 'Scheduler'});
+const attack = '<img src="/must-not-load" onerror="window.injected=1">';
+
+test('dashboard live activity, migrated layout, restart, search and Settings', async () => {
+  const state = structuredClone(initial);
+  const mutations = [];
+  let rows = [log(1, 'INFO', 'Bot ready'), log(2, 'WARNING', attack)];
+  let stream = 'first';
+  const seenPolls = [];
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const route = url.pathname;
+    const json = (data, code = 200) => {
+      res.writeHead(code, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'});
+      res.end(JSON.stringify(data));
+    };
+    if (route === '/api/logs') {
+      const after = Number(url.searchParams.get('after'));
+      const previousStream = url.searchParams.get('stream');
+      seenPolls.push([after, previousStream]);
+      return json({stream, cursor: rows.at(-1)?.id || 0,
+        entries: rows.filter(row => previousStream !== stream || row.id > after)});
+    }
+    if (req.method === 'POST') {
+      if (req.headers['x-dashboard-request'] !== '1' ||
+          req.headers.origin !== 'http://' + req.headers.host) return json({}, 403);
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks));
+      mutations.push({route, body});
+      if (route === '/api/workspace') state.workspace.home = body.widgets;
+      else if (route === '/api/config') state.config = body.config;
+      return json(state);
+    }
+    if (route === '/api/state') return json(state);
+    if (route === '/api/projection') return json({net_cents_by_day: []});
+    if (route === '/api/update') return json({});
+    const file = ({'/': 'index.html', '/settings': 'settings.html', '/redemptions': 'redemptions.html'})[route] || path.basename(route);
+    try {
+      const body = await fs.readFile(path.join(staticPath, file));
+      res.writeHead(200, {'Content-Type': ({
+        '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2',
+      })[path.extname(file)] || 'application/octet-stream'});
+      res.end(body);
+    } catch (_) { res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+  let browser;
+  try {
+    const chromium = process.env.CHROMIUM ? null : require('@sparticuz/chromium').default;
+    browser = await puppeteer.launch({
+      executablePath: process.env.CHROMIUM || await chromium.executablePath(),
+      headless: chromium ? 'shell' : true,
+      args: (chromium?.args || ['--no-sandbox'])
+        .filter(arg => !arg.includes('--disable-web-security')),
+    });
+    const page = await browser.newPage();
+    await page.setViewport({width: 1300, height: 930});
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    await page.goto(origin, {waitUntil: 'networkidle0'});
+    await page.waitForSelector('#logs-list .log-row[data-level="warning"]');
+    assert.equal(await page.$eval('.log-row[data-level="warning"] .log-message', node => node.textContent), attack);
+    assert.equal(await page.$('#logs-list img'), null);
+    assert.deepEqual(await page.$$eval('#workbench > .widget', all =>
+      all.slice(0, 3).map(x => [x.dataset.widget, x.dataset.span, x.dataset.rows])),
+    [['sites','6','4'], ['logs','6','4'], ['balances','12','3']]);
+    assert.equal(await page.$eval('#workbench > :last-child', e => e.dataset.widget), 'config');
+    await page.select('#log-severity', '30');
+    assert.equal((await page.$$('#logs-list .log-row')).length, 1);
+    rows.push(log(3, 'ERROR', 'Connection closed'));
+    await page.waitForSelector('#logs-list [data-log-id="3"]');
+    assert(seenPolls.some(([after, current]) => after === 2 && current === 'first'));
+    stream = 'second';
+    rows = [log(1, 'CRITICAL', 'Restart completed')];
+    await page.waitForSelector('[data-level="critical"]');
+    assert.equal((await page.$$('#logs-list .log-row')).length, 1);
+
+    await page.focus('#balance-filter');
+    await page.keyboard.type('yay');
+    assert.equal((await page.$$('.balance-rows .data-row')).length, 1);
+    assert.equal((await page.$$('.api-rows .data-row')).length, 2);
+    await page.click('[aria-label="Balances for Yay Casino"]');
+    await page.waitForSelector('#dialog[open]');
+    await page.keyboard.press('Escape');
+    await page.focus('#site-filter');
+    await page.keyboard.type('zula');
+    assert.equal((await page.$$('.api-rows .data-row')).length, 1);
+    assert.equal(await page.$eval('.balance-rows .row-title', e => e.textContent), 'Yay Casino');
+
+    await page.click('#logs-pin');
+    await page.waitForSelector('#logs-pin[aria-pressed="true"]');
+    assert.equal(state.workspace.home.find(widget => widget.id === 'logs').pinned, true);
+    await page.click('#layout-edit');
+    assert.equal(await page.$eval('[aria-label="Resize Live logs"]', e => e.disabled), true);
+    await page.click('#layout-cancel');
+    await page.click('#logs-pin');
+    await page.waitForSelector('#logs-pin[aria-pressed="false"]');
+    await page.click('#layout-edit');
+    await page.click('[aria-label="Widen Live logs"]');
+    assert.equal(await page.$eval('[data-widget="logs"]', e => e.dataset.span), '7');
+    await page.click('#layout-save');
+    await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
+    assert.equal(state.workspace.home.find(widget => widget.id === 'logs').width, 7);
+
+    await page.click('[data-control="restart"]');
+    await page.waitForSelector('#dialog[open]');
+    assert.equal(mutations.filter(row => row.route === '/api/control').length, 0);
+    await page.click('#dialog button[type="submit"]');
+    await page.waitForFunction(() => document.getElementById('notice').textContent.includes('Restart requested'));
+    assert.deepEqual(mutations.filter(row => row.route === '/api/control'), [{route:'/api/control', body:{action:'restart'}}]);
+
+    await page.click('nav a[href="/settings"]');
+    await page.waitForSelector('[name="bot:loop_stagger_seconds"]');
+    assert.equal(await page.title(), 'CasinoClaim | Settings');
+    await page.$eval('[name="bot:loop_stagger_seconds"]', input => { input.value = '47'; });
+    await page.click('#config-form [type="submit"]');
+    await page.waitForFunction(() => document.getElementById('notice').textContent === 'Settings saved to TOML.');
+    assert.equal(state.config.bot.loop_stagger_seconds, 47);
+    assert.equal(state.config.casinos[0].display_name, 'Yay Casino');
+
+    await page.setViewport({width: 300, height: 800, isMobile: true, hasTouch: true});
+    for (const url of ['/settings', '/']) {
+      await page.goto(origin + url, {waitUntil: 'networkidle0'});
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser?.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

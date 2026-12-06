@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 import datetime as dt
 from typing import Awaitable, Callable, List, Optional, Any
 from concurrent.futures import ThreadPoolExecutor
+from dashboard.restart import BotRestart
 
 from dotenv import load_dotenv
 
@@ -674,6 +675,21 @@ async def _run_manual_casino_command(ctx: commands.Context, label: str, action, 
     `await channel.send()` done by older API files is forwarded to the real
     Discord loop safely.
     """
+    global _dashboard_browser_jobs
+    if _dashboard_restart.pending:
+        await ctx.send("A bot restart is queued. Try this command again after reconnecting.")
+        return
+    _dashboard_browser_jobs += 1
+    site = manual_balance_site(getattr(ctx, "command", None))
+    _dashboard_event("manual_start", site)
+    try:
+        return await _run_manual_casino_command_impl(ctx, label, action, queued_message=queued_message)
+    finally:
+        _dashboard_browser_jobs -= 1
+
+
+async def _run_manual_casino_command_impl(ctx, label, action, *, queued_message):
+    site = manual_balance_site(getattr(ctx, "command", None))
     if _casino_worker_busy():
         worker = _casino_worker_status()
         try:
@@ -694,8 +710,11 @@ async def _run_manual_casino_command(ctx: commands.Context, label: str, action, 
     if not RUN_CASINOS_IN_WORKER_THREAD:
         try:
             _ensure_chrome_session(f"before manual {label}")
-            return await _maybe_await(action(ctx, bot.get_channel(DISCORD_CHANNEL) or ctx.channel))
+            result = await _maybe_await(action(ctx, bot.get_channel(DISCORD_CHANNEL) or ctx.channel))
+            _dashboard_event("manual_done", site)
+            return result
         except Exception as e:
+            _dashboard_event("manual_error", site)
             _recover_chrome_after_error(f"manual {label}", e)
             print(f"[Manual] Error in {label}: {type(e).__name__}: {e}")
             traceback.print_exc()
@@ -708,7 +727,7 @@ async def _run_manual_casino_command(ctx: commands.Context, label: str, action, 
     main_loop = asyncio.get_running_loop()
 
     try:
-        return await main_loop.run_in_executor(
+        result = await main_loop.run_in_executor(
             _casino_executor,
             _run_manual_action_in_worker_thread,
             label,
@@ -716,7 +735,10 @@ async def _run_manual_casino_command(ctx: commands.Context, label: str, action, 
             main_loop,
             action,
         )
+        _dashboard_event("manual_done", site)
+        return result
     except Exception as e:
+        _dashboard_event("manual_error", site)
         print(f"[Manual] Error in {label}: {type(e).__name__}: {e}")
         traceback.print_exc()
         try:
@@ -1218,6 +1240,7 @@ def _ensure_chrome_session(reason: str) -> bool:
         if _chrome_session_alive():
             return False
 
+        _dashboard_event("browser_recover")
         old = driver
         old_id = getattr(old, "session_id", None)
         logging.warning(
@@ -1233,8 +1256,13 @@ def _ensure_chrome_session(reason: str) -> bool:
 
         # Reuse the configured profile; never delete cookies or claim state.
         # Assign only after successful startup so future calls can retry.
-        replacement = _build_driver_with_retry(options)
+        try:
+            replacement = _build_driver_with_retry(options)
+        except Exception:
+            _dashboard_event("browser_recover_error")
+            raise
         driver = replacement
+        _dashboard_event("browser_restored")
         _CHROME_RECOVERY_COUNT += 1
         logging.warning(
             "[Chrome] Session recovered: %s -> %s (recovery #%d)",
@@ -2110,13 +2138,13 @@ async def maybe_run_auto_tasks(channel):
 
 
 async def run_main_loop(channel: discord.abc.Messageable):
-    global main_loop_running
+    global main_loop_running, _dashboard_browser_jobs
 
     try:
         while main_loop_running:
             reload_config_if_changed()
 
-            if _dashboard_paused:
+            if _dashboard_paused or _dashboard_restart.pending:
                 await asyncio.sleep(min(1, MAIN_TICK_SLEEP))
                 continue
 
@@ -2126,12 +2154,16 @@ async def run_main_loop(channel: discord.abc.Messageable):
                 await asyncio.sleep(MAIN_TICK_SLEEP)
                 continue
 
-            await maybe_run_auto_tasks(channel)
+            _dashboard_browser_jobs += 1
+            try:
+                await maybe_run_auto_tasks(channel)
+            finally:
+                _dashboard_browser_jobs -= 1
 
             now = dt.datetime.now(dt.timezone.utc)
 
             for entry in list(casino_loop_entries):
-                if _dashboard_paused or not main_loop_running:
+                if _dashboard_paused or _dashboard_restart.pending or not main_loop_running:
                     break
                 if not entry.enabled:
                     continue
@@ -2142,12 +2174,15 @@ async def run_main_loop(channel: discord.abc.Messageable):
                 if now >= entry.next_run:
                     timed_out = False
 
+                    _dashboard_browser_jobs += 1
+                    _dashboard_event("scheduled_start", entry.key)
                     try:
                         await asyncio.wait_for(
                             _run_entry_without_blocking_discord(entry, channel),
                             timeout=PER_CASINO_TIMEOUT_SEC,
                         )
                     except asyncio.TimeoutError:
+                        _dashboard_event("scheduled_timeout", entry.key)
                         timed_out = True
                         try:
                             await channel.send(
@@ -2158,12 +2193,16 @@ async def run_main_loop(channel: discord.abc.Messageable):
                             pass
                         print(f"[Loop] {entry.display_name} timed out.")
                     except Exception as e:
+                        _dashboard_event("scheduled_error", entry.key)
                         print(f"[Loop] Error in {entry.display_name}: {type(e).__name__}: {e}")
                         try:
                             await channel.send(f"⚠️ {entry.display_name} error: `{type(e).__name__}: {e}`")
                         except Exception:
                             pass
+                    else:
+                        _dashboard_event("scheduled_done", entry.key)
                     finally:
+                        _dashboard_browser_jobs -= 1
                         entry.schedule_next()
 
                     if timed_out:
@@ -2181,7 +2220,7 @@ async def run_main_loop(channel: discord.abc.Messageable):
 async def start_main_loop(channel: Optional[discord.abc.Messageable] = None) -> bool:
     global main_loop_task, main_loop_running, _dashboard_paused, _dashboard_stop_requested
 
-    if is_main_loop_running():
+    if is_main_loop_running() or _dashboard_restart.pending:
         return False
 
     if channel is None:
@@ -2196,6 +2235,7 @@ async def start_main_loop(channel: Optional[discord.abc.Messageable] = None) -> 
     _dashboard_paused = _dashboard_stop_requested = False
     main_loop_running = True
     main_loop_task = asyncio.create_task(run_main_loop(channel))
+    _dashboard_event("scheduler_started")
     _publish_dashboard_state()
     return True
 
@@ -2217,6 +2257,7 @@ async def stop_main_loop() -> bool:
 
     main_loop_task = None
     _dashboard_paused = False
+    _dashboard_event("scheduler_stopped")
     _publish_dashboard_state()
     return True
 
@@ -3143,9 +3184,17 @@ async def about(ctx):
 
 @bot.command(name="restart")
 async def restart(ctx):
-    await ctx.send("Restarting…")
-    await bot.close()
-    os._exit(0)
+    try:
+        complete = _dashboard_restart.reserve("discord")
+    except ValueError as error:
+        await ctx.send(str(error))
+        return
+    try:
+        await asyncio.wait_for(ctx.send("Restarting…"), timeout=4)
+    except (TimeoutError, discord.HTTPException):
+        pass
+    finally:
+        complete()
 
 
 # ───────────────────────────────────────────────────────────
@@ -3994,6 +4043,7 @@ def _run_bot_supervised():
     except SystemExit:
         raise
     except Exception as e:
+        _dashboard_event("fatal")
         print(f"[Fatal] bot.run crashed: {type(e).__name__}: {e}")
         traceback.print_exc()
 
@@ -4020,6 +4070,22 @@ _dashboard_connected = False
 _dashboard_paused = False
 _dashboard_stop_requested = False
 _dashboard_control_lock = None
+_dashboard_browser_jobs = 0
+
+
+def _dashboard_event(event, site=None):
+    if _dashboard is not None:
+        _dashboard.log_event(event, site)
+
+
+def _restart_busy():
+    with _active_exec_lock:
+        miscellaneous_job = _active_exec_jobs > 0
+    return _dashboard_browser_jobs > 0 or _casino_worker_busy() or miscellaneous_job
+
+
+_dashboard_restart = BotRestart(busy=_restart_busy, close=bot.close,
+                                exit_process=os._exit, record=_dashboard_event)
 
 
 def _dashboard_capture_balance(site):
@@ -4035,6 +4101,8 @@ def _publish_dashboard_state():
 
 def _dashboard_gateway(connected):
     global _dashboard_connected, _dashboard_loop
+    if _dashboard_connected != connected:
+        _dashboard_event("gateway_connected" if connected else "gateway_disconnected")
     _dashboard_connected = connected
     if connected:
         _dashboard_loop = asyncio.get_running_loop()
@@ -4051,11 +4119,17 @@ async def _apply_dashboard_control(action):
     async with _dashboard_control_lock:
         if not _dashboard_connected:
             raise ValueError("Discord is offline. Wait for the bot to reconnect.")
+        if action == "restart":
+            return _dashboard_restart.reserve("dashboard")
+        if _dashboard_restart.pending:
+            raise ValueError("A bot restart is already queued.")
         if action == "pause":
             if not is_main_loop_running():
                 raise ValueError("Start the scheduler before pausing it.")
             # The scheduled loop checks this before each site. Work already in
             # the Selenium thread is not interrupted or rerun.
+            if not _dashboard_paused:
+                _dashboard_event("scheduler_paused")
             _dashboard_paused = True
         elif action == "stop":
             _dashboard_stop_requested = True
@@ -4063,6 +4137,8 @@ async def _apply_dashboard_control(action):
         elif action == "start":
             if is_main_loop_running():
                 # Resume without replacing the existing schedule.
+                if _dashboard_paused:
+                    _dashboard_event("scheduler_resumed")
                 _dashboard_paused = False
             elif not await start_main_loop():
                 raise ValueError("The configured Discord channel is unavailable.")
@@ -4077,7 +4153,7 @@ def _dashboard_request_control(action):
         raise ValueError("Discord is offline. Wait for the bot to reconnect.")
     result = asyncio.run_coroutine_threadsafe(_apply_dashboard_control(action), loop)
     try:
-        result.result(timeout=8)
+        return result.result(timeout=8)
     except TimeoutError:
         result.cancel()
         raise ValueError("The scheduler did not confirm the action. Check its status.") from None
@@ -4105,6 +4181,7 @@ def _start_private_dashboard():
     if not os.getenv("DASHBOARD_PASSWORD"):
         return
     try:
+        from balance_gatherer import configure_claim_countdown_sink
         from dashboard.bot_bridge import countdown_event
         from dashboard.catalog import CATALOG
         from dashboard.server import Dashboard
@@ -4116,6 +4193,7 @@ def _start_private_dashboard():
         if instance.start():
             _dashboard = instance
             configure_balance_gatherer(CATALOG, instance.record_balance)
+            configure_claim_countdown_sink(instance.record_countdown)
     except (ImportError, OSError, ValueError):
         logging.exception("[Dashboard] Could not start the private dashboard; Discord can still run.")
 

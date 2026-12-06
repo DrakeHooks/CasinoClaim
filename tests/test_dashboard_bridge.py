@@ -109,6 +109,7 @@ class DashboardControlTests(unittest.IsolatedAsyncioTestCase):
             _dashboard_paused=False, _dashboard_stop_requested=False,
             is_main_loop_running=Mock(return_value=True), start_main_loop=AsyncMock(),
             stop_main_loop=AsyncMock(), _publish_dashboard_state=Mock(),
+            _dashboard_restart=Mock(pending=False), _dashboard_event=Mock(),
         )
         control = load_main_function("_apply_dashboard_control", ns)
         await control("pause")
@@ -119,6 +120,19 @@ class DashboardControlTests(unittest.IsolatedAsyncioTestCase):
         await control("stop")
         self.assertTrue(ns["_dashboard_stop_requested"])
         ns["stop_main_loop"].assert_awaited_once()
+
+    async def test_restart_preserves_scheduler_until_response_callback(self):
+        receipt = Mock()
+        ns = dict(
+            asyncio=asyncio, _dashboard_control_lock=None, _dashboard_connected=True,
+            _dashboard_restart=Mock(pending=False, **{"reserve.return_value": receipt}),
+            stop_main_loop=AsyncMock(),
+        )
+        control = load_main_function("_apply_dashboard_control", ns)
+        self.assertIs(await control("restart"), receipt)
+        ns["_dashboard_restart"].reserve.assert_called_once_with("dashboard")
+        ns["stop_main_loop"].assert_not_awaited()
+        receipt.assert_not_called()
 
     async def test_offline_control_fails_without_schedule_mutation(self):
         ns = dict(asyncio=asyncio, _dashboard_control_lock=None, _dashboard_connected=False,

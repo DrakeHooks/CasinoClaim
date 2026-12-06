@@ -21,11 +21,12 @@ import uuid
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv.parser import parse_stream
 
+from .live_log import LiveLog
 from .update_api import UpdateRequestError, queue_update, update_status
 
 
@@ -37,6 +38,10 @@ STATIC = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/updater.js": ("updater.js", "text/javascript; charset=utf-8"),
+    "/settings": ("settings.html", "text/html; charset=utf-8"),
+    "/settings.html": ("settings.html", "text/html; charset=utf-8"),
+    "/settings.js": ("settings.js", "text/javascript; charset=utf-8"),
+    "/live-logs.js": ("live-logs.js", "text/javascript; charset=utf-8"),
     "/redemptions": ("redemptions.html", "text/html; charset=utf-8"),
     "/redemptions.html": ("redemptions.html", "text/html; charset=utf-8"),
     "/redemptions.js": ("redemptions.js", "text/javascript; charset=utf-8"),
@@ -56,7 +61,7 @@ MAX_HISTORY = 366
 MAX_CHARTS = 24
 MAX_WORKSPACE_WIDGETS = 32
 WORKSPACE_WIDGETS = {
-    "home": frozenset(("summary", "scheduler", "sites", "balances", "config", "projection")),
+    "home": frozenset(("summary", "scheduler", "sites", "balances", "config", "projection", "logs")),
     "redemptions": frozenset(("metrics", "trend", "entries", "filters")),
 }
 MAX_LEDGER = 3000
@@ -68,7 +73,7 @@ COUNTDOWNS_CHART = {"id": "countdowns", "type": "countdowns", "zone": "bottom",
 MAX_ENV = 256 * 1024
 MAX_BALANCE = Decimal("100000000.00")
 BALANCE_PRECISION = Decimal("0.01")
-CONTROL = frozenset(("start", "pause", "stop"))
+CONTROL = frozenset(("start", "pause", "stop", "restart"))
 BOT_STATES = frozenset(("running", "paused", "stopped"))
 CONFIG_KEYS = {
     "bot": ("loop_stagger_seconds", "per_casino_timeout_seconds", "main_tick_sleep_seconds"),
@@ -99,6 +104,8 @@ _CONTROL_ERRORS = frozenset((
     "Discord is offline. Wait for the bot to reconnect.",
     "Start the scheduler before pausing it.",
     "The configured Discord channel is unavailable.",
+    "A browser job is still running. Wait for it to finish before restarting.",
+    "A bot restart is already queued.",
     "The scheduler did not confirm the action. Check its status.",
 ))
 
@@ -180,7 +187,11 @@ def _workspace_widgets(page, widgets, layout):
     clean = []
     seen = set()
     for widget in widgets:
-        if not isinstance(widget, dict) or set(widget) != {"id", "width", "height"}:
+        expected = {"id", "width", "height"}
+        if (isinstance(widget, dict) and page == "home" and widget.get("id") == "logs"
+                and "pinned" in widget and type(widget["pinned"]) is bool):
+            expected.add("pinned")
+        if not isinstance(widget, dict) or set(widget) != expected:
             raise RequestError("The workspace layout is invalid.")
         key, width, height = widget["id"], widget["width"], widget["height"]
         if (not isinstance(key, str) or key not in allowed or key in seen or
@@ -189,6 +200,8 @@ def _workspace_widgets(page, widgets, layout):
             raise RequestError("The workspace layout is invalid.")
         seen.add(key)
         clean.append({"id": key, "width": width, "height": height})
+        if widget.get("pinned") is True:
+            clean[-1]["pinned"] = True
     return clean
 
 
@@ -386,6 +399,7 @@ class Dashboard:
                 "supported": item.get("supported", mode in ("auto", "command")) is True,
                 "mode": mode, "note": item.get("note"),
             }
+        self._live_log = LiveLog({key: value["name"] for key, value in self._catalog.items()})
         self._password = os.getenv("DASHBOARD_PASSWORD", "")
         self._username = os.getenv("DASHBOARD_USERNAME", "admin")
         self._auth_digest = hashlib.sha256(f"{self._username}:{self._password}".encode()).digest()
@@ -499,6 +513,8 @@ class Dashboard:
             operation(candidate)
             if candidate != self._state:
                 self._write_state(candidate)
+                return True
+            return False
 
     @staticmethod
     def _find_site(state, key):
@@ -551,6 +567,23 @@ class Dashboard:
                     raise ValueError("Invalid dashboard bot state")
                 self._bot_state = state
 
+    def log_event(self, event, site=None):
+        """Record an explicitly allowed app event, not a raw log line."""
+        self._live_log.record(event, site)
+
+    def log_snapshot(self, query):
+        try:
+            params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+        except ValueError:
+            raise RequestError("Invalid log cursor.") from None
+        if any(key not in {"after", "stream"} or len(values) != 1 for key, values in params.items()):
+            raise RequestError("Invalid log cursor.")
+        after = params.get("after", ["0"])[0]
+        stream = params.get("stream", [None])[0]
+        if not re.fullmatch(r"[0-9]{1,16}", after) or (stream is not None and not LEDGER_ID.fullmatch(stream)):
+            raise RequestError("Invalid log cursor.")
+        return self._live_log.snapshot(int(after), stream)
+
     def record_countdown(self, id, available_at):
         if not self._password:
             return
@@ -564,7 +597,8 @@ class Dashboard:
             if isinstance(previous, (float, int)) and timestamp is not None and abs(previous - timestamp) < 3:
                 return
             site["available_at"] = timestamp
-        self._mutate(update)
+        if self._mutate(update):
+            self.log_event("countdown_recorded", id)
 
     def _save_daily(self, candidate):
         date = dt.datetime.now(self._timezone).date().isoformat()
@@ -595,7 +629,8 @@ class Dashboard:
                     site[f"{measure}_recorded_at"] = recorded_at
                     site[f"{measure}_source"] = "auto"
             self._save_daily(candidate)
-        self._mutate(record)
+        if self._mutate(record):
+            self.log_event("balance_recorded", id)
 
     def _sites(self, body):
         action, key = body.get("action"), body.get("id")
@@ -774,7 +809,7 @@ class Dashboard:
         self._mutate(update)
         return self.redemption_snapshot()
 
-    def _dispatch(self, path, body):
+    def _dispatch(self, path, body, after_reply=None):
         if path == "/api/update":
             try:
                 return queue_update(self._state_path.parent, body)
@@ -795,9 +830,20 @@ class Dashboard:
         if path == "/api/control":
             action = body.get("action")
             if not isinstance(action, str) or action not in CONTROL:
-                raise RequestError("Select Start, Pause or Stop.")
+                raise RequestError("Select Start, Pause, Stop or Restart.")
+            if action == "restart" and set(body) != {"action"}:
+                raise RequestError("Restart takes no additional options.")
             with self._action_lock:
                 try:
+                    if action == "restart":
+                        if after_reply is None:
+                            raise ValueError("The scheduler did not confirm the action. Check its status.")
+                        # Treat an authorized restart as a receipt, not an HTTP retry.
+                        # Reserve it only after constructing a valid response.
+                        snapshot = self.snapshot()
+                        complete = self._request_control(action)
+                        after_reply.append(complete)
+                        return snapshot
                     self._request_control(action)
                 except ValueError as error:
                     label = str(error)
@@ -825,6 +871,7 @@ class Dashboard:
             self._server = ThreadingHTTPServer((self._host, self._port), self._handler_class())
             self._thread = threading.Thread(target=self._server.serve_forever, name="dashboard-http", daemon=True)
             self._thread.start()
+            self.log_event("dashboard_started")
         return True
 
     def stop(self):
@@ -898,6 +945,11 @@ class Dashboard:
                         return
                     if self.path == "/api/state":
                         self._json(200, dashboard.snapshot())
+                    elif self.path == "/api/logs" or self.path.startswith("/api/logs?"):
+                        try:
+                            self._json(200, dashboard.log_snapshot(self.path.partition("?")[2]))
+                        except RequestError as error:
+                            self._json(400, {"error": str(error)})
                     elif self.path == "/api/update":
                         self._json(200, update_status(dashboard._state_path.parent))
                     elif self.path == "/api/redemptions":
@@ -949,7 +1001,14 @@ class Dashboard:
                         raise RequestError("Expected a JSON request body.") from None
                     if not isinstance(body, dict):
                         raise RequestError("Expected a JSON request body.")
-                    self._json(200, dashboard._dispatch(self.path, body))
+                    after_reply = []
+                    try:
+                        self._json(200, dashboard._dispatch(self.path, body, after_reply))
+                        self.wfile.flush()
+                    finally:
+                        # A client disconnect must not strand an accepted reservation.
+                        for complete in after_reply:
+                            complete()
                 except ControlError as error:
                     self._json(409, {"error": str(error)})
                 except RequestError as error:
