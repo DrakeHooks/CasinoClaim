@@ -61,7 +61,7 @@ MAX_HISTORY = 366
 MAX_CHARTS = 24
 MAX_WORKSPACE_WIDGETS = 32
 WORKSPACE_WIDGETS = {
-    "home": frozenset(("summary", "scheduler", "sites", "balances", "config", "projection", "logs")),
+    "home": frozenset(("summary", "scheduler", "sites", "balances", "config", "projection", "logs", "balance-movement")),
     "redemptions": frozenset(("metrics", "trend", "entries", "filters")),
 }
 MAX_LEDGER = 3000
@@ -73,6 +73,12 @@ COUNTDOWNS_CHART = {"id": "countdowns", "type": "countdowns", "zone": "bottom",
 MAX_ENV = 256 * 1024
 MAX_BALANCE = Decimal("100000000.00")
 BALANCE_PRECISION = Decimal("0.01")
+MOVEMENT_PERIODS = {"day": 1, "week": 7, "month": 30}
+MAX_MOVEMENT_GAP = 48 * 3600
+MOVEMENT_DUPLICATE_WINDOW = 60
+MAX_MOVEMENT_CENTS = 100_000_000_000_000
+MOVEMENT_ACCOUNT_BASELINE = "_movement_account_baseline"
+MOVEMENT_MEASURES = ("increase_cents", "decrease_cents", "comparisons")
 CONTROL = frozenset(("start", "pause", "stop", "restart"))
 BOT_STATES = frozenset(("running", "paused", "stopped"))
 CONFIG_KEYS = {
@@ -188,7 +194,7 @@ def _workspace_widgets(page, widgets, layout):
     seen = set()
     for widget in widgets:
         expected = {"id", "width", "height"}
-        if (isinstance(widget, dict) and page == "home" and widget.get("id") == "logs"
+        if (isinstance(widget, dict) and page == "home" and widget.get("id") in ("logs", "balance-movement")
                 and "pinned" in widget and type(widget["pinned"]) is bool):
             expected.add("pinned")
         if not isinstance(widget, dict) or set(widget) != expected:
@@ -442,6 +448,7 @@ class Dashboard:
         return {
             "sites": [dict(item) for item in self._catalog.values()],
             "history": [],
+            "balance_movement": {},
             "layout": [
                 {"id": "balances", "type": "balance", "zone": "top", "pinned": False, "include_overrides": False},
                 COUNTDOWNS_CHART.copy(),
@@ -474,6 +481,7 @@ class Dashboard:
                     page: _workspace_widgets(page, widgets, data["layout"])
                     for page, widgets in workspace.items()
                 }
+            self._validate_balance_movement(data.setdefault("balance_movement", {}))
             ids = set()
             for site in data["sites"]:
                 key = site["id"]
@@ -486,6 +494,15 @@ class Dashboard:
                 else:
                     _https_url(site.get("url"))
                     _normalize_name(site.get("name"))
+                if MOVEMENT_ACCOUNT_BASELINE in site:
+                    prior = site[MOVEMENT_ACCOUNT_BASELINE]
+                    if (not isinstance(prior, dict) or set(prior) != {"cents", "at"}
+                            or type(prior["cents"]) is not int
+                            or not 0 <= prior["cents"] <= int(MAX_BALANCE * 100)
+                            or type(prior["at"]) is not int or not 0 < prior["at"] < 4102444800):
+                        raise ValueError
+                    if site.get("balance_source") != "auto":
+                        site.pop(MOVEMENT_ACCOUNT_BASELINE)
                 # Older dashboards displayed manual overrides ahead of underlying records.
                 # Promote the visible amount into the latest-observation model without
                 # relabeling or rewriting earlier daily snapshots. Legacy overrides
@@ -496,6 +513,8 @@ class Dashboard:
                         site[field] = _balance(legacy)
                         site[f"{measure}_source"] = "manual"
                         site[f"{measure}_recorded_at"] = None
+                        if measure == "balance":
+                            site.pop(MOVEMENT_ACCOUNT_BASELINE, None)
         except (KeyError, TypeError, ValueError, RequestError):
             raise ValueError("Dashboard state is invalid; restore or move the file before starting") from None
         if not data.get("countdowns_chart_seeded"):
@@ -511,6 +530,94 @@ class Dashboard:
             data["countdowns_chart_seeded"] = True
             self._write_state(data)
         return data
+
+    @staticmethod
+    def _validate_balance_movement(rows):
+        if not isinstance(rows, dict) or len(rows) > MAX_HISTORY:
+            raise ValueError
+        for date, row in rows.items():
+            if not LEDGER_DATE.fullmatch(date):
+                raise ValueError
+            dt.date.fromisoformat(date)
+            if not isinstance(row, dict) or set(row) != set(MOVEMENT_MEASURES):
+                raise ValueError
+            if any(type(row[key]) is not int or not 0 <= row[key] <= MAX_MOVEMENT_CENTS
+                   for key in MOVEMENT_MEASURES) or not row["comparisons"]:
+                raise ValueError
+
+    def balance_movement_snapshot(self, query):
+        try:
+            params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+        except ValueError:
+            raise RequestError("Select a valid balance movement period.") from None
+        if set(params) - {"period"}:
+            raise RequestError("Select a valid balance movement period.")
+        period = params.get("period", ["day"])[0]
+        if period not in MOVEMENT_PERIODS:
+            raise RequestError("Select a valid balance movement period.")
+        today = dt.datetime.fromtimestamp(time.time(), self._timezone).date()
+        days = MOVEMENT_PERIODS[period]
+        start = today - dt.timedelta(days=days - 1)
+
+        def summary(row):
+            increases = row["increase_cents"] if row else None
+            decreases = row["decrease_cents"] if row else None
+            return {
+                "net_cents": increases - decreases if row else None,
+                "increase_cents": increases, "decrease_cents": decreases,
+                "comparisons": row["comparisons"] if row else 0,
+            }
+
+        points = []
+        totals = dict.fromkeys(MOVEMENT_MEASURES, 0)
+        with self._lock:
+            rows = self._state.get("balance_movement", {})
+            for offset in range(days):
+                date = (start + dt.timedelta(days=offset)).isoformat()
+                day = rows.get(date)
+                if day:
+                    for key in MOVEMENT_MEASURES:
+                        totals[key] += day[key]
+                points.append({"date": date, **summary(day)})
+        return {
+            "period": period, "unit": "SC", "start": start.isoformat(), "end": today.isoformat(),
+            "timezone": self._timezone.key, "points": points,
+            "totals": summary(totals if totals["comparisons"] else None),
+        }
+
+    def _track_account_movement(self, candidate, site, value, now):
+        """Compare adjacent verified account readings, never historical or manual values."""
+        cents = int(Decimal(str(value)) * 100)
+        previous = site.get(MOVEMENT_ACCOUNT_BASELINE)
+        if previous and now < previous["at"]:
+            # A host clock correction must not move this baseline backward.
+            return
+        if previous:
+            age = now - previous["at"]
+            if cents == previous["cents"] and age < MOVEMENT_DUPLICATE_WINDOW:
+                return
+        site[MOVEMENT_ACCOUNT_BASELINE] = {"at": now, "cents": cents}
+        date = dt.datetime.fromtimestamp(now, self._timezone).date()
+        first = (date - dt.timedelta(days=MAX_HISTORY - 1)).isoformat()
+        rows = candidate.setdefault("balance_movement", {})
+        for old in tuple(rows):
+            if old < first:
+                del rows[old]
+        if previous is None or age > MAX_MOVEMENT_GAP:
+            return
+        key = date.isoformat()
+        day = rows.setdefault(key, dict.fromkeys(MOVEMENT_MEASURES, 0))
+        delta = cents - previous["cents"]
+        updates = {
+            "increase_cents": day["increase_cents"] + max(0, delta),
+            "decrease_cents": day["decrease_cents"] + max(0, -delta),
+            "comparisons": day["comparisons"] + 1,
+        }
+        if all(value <= MAX_MOVEMENT_CENTS for value in updates.values()):
+            day.update(updates)
+        # Also bound retention if the clock temporarily jumped forward.
+        for old in sorted(rows)[:-MAX_HISTORY]:
+            del rows[old]
 
     def _write_state(self, candidate):
         data = json.dumps(candidate, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
@@ -621,8 +728,9 @@ class Dashboard:
             history.append(row)
             candidate["history"] = sorted(history, key=lambda item: item["date"])[-MAX_HISTORY:]
 
-    def _record_balance_fields(self, site, values, source):
-        recorded_at = int(time.time())
+    def _record_balance_fields(self, site, values, source, recorded_at=None):
+        if recorded_at is None:
+            recorded_at = int(time.time())
         for field, value in values.items():
             measure = BALANCE_FIELDS[field]
             site[field] = value
@@ -644,7 +752,10 @@ class Dashboard:
                 site = self._find_site(candidate, id)
             except RequestError:
                 return
-            self._record_balance_fields(site, values, "auto")
+            now = int(time.time())
+            if "recorded_balance" in values:
+                self._track_account_movement(candidate, site, values["recorded_balance"], now)
+            self._record_balance_fields(site, values, "auto", now)
             self._save_daily(candidate)
             accepted = True
 
@@ -721,6 +832,8 @@ class Dashboard:
 
         def update(candidate):
             site = self._find_site(candidate, body.get("id"))
+            if "recorded_balance" in values:
+                site.pop(MOVEMENT_ACCOUNT_BASELINE, None)
             self._record_balance_fields(site, values, "manual")
             self._save_daily(candidate)
 
@@ -968,6 +1081,11 @@ class Dashboard:
                         self._json(200, update_status(dashboard._state_path.parent))
                     elif self.path == "/api/redemptions":
                         self._json(200, dashboard.redemption_snapshot())
+                    elif self.path == "/api/balance-movement" or self.path.startswith("/api/balance-movement?"):
+                        try:
+                            self._json(200, dashboard.balance_movement_snapshot(self.path.partition("?")[2]))
+                        except RequestError as error:
+                            self._json(400, {"error": str(error)})
                     elif self.path.startswith("/api/projection?month="):
                         try:
                             self._json(200, dashboard.projection_snapshot(self.path.split("=", 1)[1]))

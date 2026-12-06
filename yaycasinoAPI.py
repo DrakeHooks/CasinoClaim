@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
-from balance_gatherer import balance_browser, record_yay_claim_countdown
+from balance_gatherer import balance_browser, checkpoint_wallet, record_yay_claim_countdown
 
 load_dotenv()
 
@@ -511,6 +511,8 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
 
             # 3) Close popups
             _close_popups_flexible(sb)
+            # The scanner itself must verify the signed-in wallet surface.
+            checkpoint_wallet("yaycasino", sb)
 
             # 4) Open Rewards / Get Coins
             opened_rewards = _try_click_any(

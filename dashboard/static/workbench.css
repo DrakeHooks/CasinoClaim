@@ -233,3 +233,37 @@
   .scheduler-body .runner-buttons{max-width:100%}
   .scheduler-body .runner-buttons button{width:35px}
 }
+
+/* Observed wallet movement, separate from the cleared-USD projection. */
+.is-editing #movement-pin{visibility:hidden}
+.movement-body{padding-bottom:12px}
+.movement-period{margin-bottom:7px}
+.movement-scope{margin:0 0 7px;color:var(--muted);font:10px/1.35 var(--mono)}
+.movement-summary{display:grid;grid-template-columns:minmax(0,1.2fr) repeat(2,minmax(0,1fr));gap:8px 12px}
+.movement-stat{display:grid;gap:3px;min-width:0}
+.movement-stat span{color:var(--muted);font-size:10px}
+.movement-stat strong{font:400 clamp(13px,4cqi,23px)/1.1 var(--mono);letter-spacing:-.045em;overflow-wrap:anywhere}
+.movement-stat:first-child strong{font-size:clamp(16px,5.6cqi,28px)}
+.movement-positive{color:#2e654e}
+.movement-negative{color:#923e33}
+.movement-plot{display:block;overflow:visible;width:100%;height:clamp(65px,22cqi,113px);margin:1px 0}
+.movement-guide,.movement-zero{vector-effect:non-scaling-stroke;stroke-width:1;stroke:#e6ebe3}
+.movement-zero{stroke:#cbd6cb;stroke-dasharray:3 3}
+.movement-up{fill:#529174}
+.movement-down{fill:#b86455}
+.movement-flat{fill:#466955}
+.movement-missing{fill:#a8b0a7}
+.movement-hit{fill:transparent}
+.movement-legend{display:flex;flex-wrap:wrap;gap:3px 14px;margin-bottom:5px;font:10px/1.4 var(--mono)}
+.movement-key::before{display:inline-block;content:"";width:6px;height:6px;border-radius:2px;background:currentColor;margin-right:5px}
+.movement-gap{color:#657265}
+.movement-gap::before{border-radius:50%;opacity:.65}
+.movement-note,.movement-empty,.movement-breakdown{font-size:11px;color:var(--muted);line-height:1.45;margin:5px 0}
+.movement-empty{padding:13px 0;border-block:1px solid var(--subline)}
+.movement-breakdown summary{cursor:pointer;width:max-content;max-width:100%;color:var(--accent)}
+.movement-breakdown ul{list-style:none;margin:4px 0 0;padding:0}
+.movement-breakdown li{display:flex;justify-content:space-between;gap:6px 10px;border-bottom:1px solid var(--subline)}
+@container (max-width:300px){
+  .movement-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .movement-stat:first-child{grid-column:1/-1}
+}

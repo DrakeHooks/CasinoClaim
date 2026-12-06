@@ -16,7 +16,7 @@ from uuid import uuid4
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
-from balance_gatherer import balance_browser
+from balance_gatherer import balance_browser, checkpoint_wallet
 from claim_state import reward_success_signatures
 
 load_dotenv()
@@ -1739,6 +1739,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             # Keep a masked lobby view in case rewards navigation loses the
             # tab or leaves Sportzino before the final diagnostic.
             evidence.checkpoint()
+            checkpoint_wallet("sportzino", sb)
             opened_rewards = _open_rewards(sb)
 
             if not opened_rewards:

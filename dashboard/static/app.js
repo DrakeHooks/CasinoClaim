@@ -7,6 +7,8 @@ const splitViews = new Map();
 const chartLabels = { balance: 'Account balance by site', redeemable: 'Redeemable balance by site', trend: 'Recorded balance history', countdowns: 'Unlocks in the next 24h' };
 const defaultLayout = [{ id: 'account-split', type: 'balance', zone: 'top', pinned: false }, { id: 'balance-trend', type: 'trend', zone: 'main', pinned: false }, { id: 'unlock-window', type: 'countdowns', zone: 'bottom', pinned: false }];
 const units = n => n == null ? '—' : currency.format(n) + ' SC';
+const isFortuneWins = site => site.id === 'fortunecoins';
+const siteUnits = (site, n) => !isFortuneWins(site) ? units(n) : n == null ? '—' : '$' + currency.format(n);
 const labelize = s => s.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 const finite = n => typeof n === 'number' && Number.isFinite(n);
 const clone = x => JSON.parse(JSON.stringify(x));
@@ -44,11 +46,12 @@ function safeURL(value) {
 function ext(label, url, cls) {
   return el('a', { href: safeURL(url), target: '_blank', rel: 'noopener noreferrer', class: cls }, label);
 }
-async function request(path, body) {
+async function request(path, body, signal) {
   const response = await fetch(path, {
     credentials: 'same-origin',
     referrerPolicy: 'same-origin',
     cache: 'no-store',
+    signal,
     ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Dashboard-Request': '1' }, body: JSON.stringify(body) } : {}),
   });
   const data = await response.json().catch(() => ({}));
@@ -182,13 +185,14 @@ function renderBalances() {
       new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}).format(date) : label;
     return el('span', { class: 'balance-reading', title: name + (note ? ' · ' + note : '') },
       el('span', { class: 'small' }, name),
-      el('strong', {}, units(value)),
+      el('strong', {}, siteUnits(site, value)),
       note && finite(value) ? el(date ? 'time' : 'span', {
         class: 'balance-source', datetime: date ? date.toISOString() : null,
       }, note) : null);
   };
   const balances = shown.map(site => row(
-    el('span', { class: 'row-title' }, site.name),
+    el('span', { class: 'row-title' }, site.name,
+      isFortuneWins(site) ? el('small', {class: 'balance-source'}, 'USD equivalent') : null),
     el('div', { class: 'balance-readings' }, amount(site, 'balance', 'Account'), amount(site, 'redeemable', 'Redeemable')),
     button('Edit', () => editBalance(site), { class: 'quiet-button', 'aria-label': 'Balances for ' + site.name })));
   setNode('balance-list', el('ul', { 'aria-label': 'Casino balances', class: 'balance-rows' }, balances));
@@ -355,12 +359,13 @@ function editCredentials(site) {
 function editBalance(site) {
   const previous = {balance: balanceValue(site, 'balance'), redeemable: balanceValue(site, 'redeemable')};
   const opts = { type: 'number', step: '0.01', min: '0', max: '100000000', inputmode: 'decimal' };
+  const unit = isFortuneWins(site) ? 'USD equivalent' : 'SC';
   const fields = [
-    field('balance', 'Account balance (SC)', { ...opts, value: previous.balance }),
-    field('redeemable', 'Redeemable balance (SC)', { ...opts, value: previous.redeemable }),
+    field('balance', 'Account balance (' + unit + ')', { ...opts, value: previous.balance }),
+    field('redeemable', 'Redeemable balance (' + unit + ')', { ...opts, value: previous.redeemable }),
   ];
   dialogForm(site.name + ' balances',
-    'The last successful entry wins for each balance. Change just the field you want, or empty a field to clear it.',
+    'The last successful entry wins for each balance. Change just the field you want, or empty a field to clear it.' + (isFortuneWins(site) ? ' Enter the USD equivalent: 100 FC = $1 prize value.' : ''),
     fields, 'Save balances', data => {
       const changes = {};
       for (const key of ['balance', 'redeemable']) {
@@ -495,7 +500,7 @@ function render(full = false) {
   $('add-site').disabled = false;
   $('add-chart').disabled = false;
   workbench.sync(state.workspace);
-  updateLogPin();
+  updateWidgetPins();
   tick();
 }
 $('add-site').disabled = true;
@@ -529,21 +534,28 @@ $('balance-filter').addEventListener('input', () => { if (state) renderBalances(
 const workbench = new CCWorkbench('home',{
   onSaved:data=>{ if(state) state.workspace=data.workspace; },
 });
-const logPin = $('logs-pin');
-logPin.append(pinIcon());
-function updateLogPin() {
-  const pinned = workbench.rows.some(row => row.id === 'logs' && row.pinned);
-  const label = pinned ? 'Unpin live logs' : 'Pin live logs in this position';
-  logPin.title = label;
-  logPin.setAttribute('aria-label', label);
-  logPin.setAttribute('aria-pressed', String(pinned));
-  logPin.disabled = false;
+const widgetPins = [
+  {button: $('logs-pin'), id: 'logs', label: 'live logs'},
+  {button: $('movement-pin'), id: 'balance-movement', label: 'observed balance change'},
+];
+function updateWidgetPins() {
+  for (const pin of widgetPins) {
+    const pinned = workbench.rows.some(row => row.id === pin.id && row.pinned);
+    const label = pinned ? 'Unpin ' + pin.label : 'Pin ' + pin.label + ' in this position';
+    pin.button.title = label;
+    pin.button.setAttribute('aria-label', label);
+    pin.button.setAttribute('aria-pressed', String(pinned));
+    pin.button.disabled = false;
+  }
 }
-logPin.addEventListener('click', () => {
-  if (!state || mutating || workbench.editing || workbench.busy) return;
-  const widgets = workbench.rows.map(row => row.id === 'logs' ? { ...row, pinned: !row.pinned } : row);
-  void save('/api/workspace', { page: 'home', widgets });
-});
+for (const pin of widgetPins) {
+  pin.button.append(pinIcon());
+  pin.button.addEventListener('click', () => {
+    if (!state || mutating || workbench.editing || workbench.busy) return;
+    const widgets = workbench.rows.map(row => row.id === pin.id ? {...row, pinned: !row.pinned} : row);
+    void save('/api/workspace', {page:'home', widgets});
+  });
+}
 $('dialog').addEventListener('close', () => { $('dialog-content').replaceChildren(); });
 
 let loadingProjection = false, projectionDate = '', projectionKey = '';
@@ -572,6 +584,124 @@ async function refreshProjection() {
   } finally { loadingProjection = false; }
 }
 
+const movementPeriods = {
+  day: {label: 'Today', count: 1},
+  week: {label: 'Last 7 days', count: 7},
+  month: {label: 'Last 30 days', count: 30},
+};
+const movementDate = new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', timeZone:'UTC'});
+const movementNumber = cents => currency.format(cents / 100);
+const movementSigned = cents => cents === 0 ? movementNumber(cents) :
+  (cents > 0 ? '+' : '−') + movementNumber(Math.abs(cents));
+const movementNodes = $('movement-chart');
+const shortMovementDate = date => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return '';
+  const value = new Date(date + 'T00:00:00Z');
+  return Number.isFinite(value.getTime()) ? movementDate.format(value) : '';
+};
+let movementPeriod = 'day', movementRequest = 0, movementPending = false, movementPainted = '';
+function movementGraphic(points) {
+  const w = 500, h = 144, zero = 72, edge = 11;
+  const largest = Math.max(1, ...points.flatMap(point => [point.increase_cents ?? 0, point.decrease_cents ?? 0]));
+  const step = (w - 2 * edge) / points.length;
+  const width = Math.min(40, step * .60);
+  const graphic = svg('svg', {class:'movement-plot', viewBox:'0 0 ' + w + ' ' + h, preserveAspectRatio:'none', 'aria-hidden':'true'});
+  for (const y of [17, zero, 127]) graphic.append(svg('line', {x1:edge,x2:w-edge,y1:y,y2:y,class:y === zero ? 'movement-zero' : 'movement-guide'}));
+  points.forEach((point, i) => {
+    const middle = edge + step * (i + .5);
+    const label = shortMovementDate(point.date);
+    const plot = svg('g');
+    const key = svg('title');
+    if (!point.comparisons) {
+      key.textContent = label + ': no paired scans';
+      plot.append(svg('circle',{cx:middle,cy:zero,r:2,class:'movement-missing'}));
+    } else {
+      key.textContent = label + ': ' + movementSigned(point.net_cents) + ' SC equivalent net';
+      const up = 55 * point.increase_cents / largest;
+      const down = 55 * point.decrease_cents / largest;
+      if (up) plot.append(svg('rect',{x:middle-width/2,y:zero-up,width,height:up,rx:2,class:'movement-up'}));
+      if (down) plot.append(svg('rect',{x:middle-width/2,y:zero,width,height:down,rx:2,class:'movement-down'}));
+      if (!up && !down) plot.append(svg('circle',{cx:middle,cy:zero,r:2,class:'movement-flat'}));
+    }
+    const area = svg('rect',{x:middle-step/2,y:0,width:step,height:h,class:'movement-hit'});
+    area.append(key); plot.append(area);
+    graphic.append(plot);
+  });
+  return graphic;
+}
+function movementPanel(result) {
+  const period = movementPeriods[movementPeriod];
+  const points = result.points;
+  const totals = result.totals;
+  const dateScope = movementPeriod === 'day' ? shortMovementDate(result.start) :
+    shortMovementDate(result.start) + ' – ' + shortMovementDate(result.end);
+  const scope = el('p',{class:'movement-scope'},
+    period.label + (dateScope ? ' · ' + dateScope : '') +
+    (typeof result.timezone === 'string' && result.timezone ? ' · ' + result.timezone.replaceAll('_',' ') : '') +
+    (totals.comparisons ? ' · ' + totals.comparisons + ' paired ' + (totals.comparisons === 1 ? 'scan' : 'scans') : ''));
+  const basis = el('p',{class:'movement-note'},
+    'Only changes between automatic Account SC readings. Fortune Wins is normalized at 100 FC = 1 SC equivalent. Not cash earned or profit.');
+  if (!totals.comparisons) return [scope,
+    el('p',{class:'movement-empty'},'No paired balance scans in this period. The first scan establishes a starting balance.'), basis];
+  const total = (label,value,className) => el('div',{class:'movement-stat'},
+    el('span',{},label), el('strong',{class:className},value));
+  const summary = el('div',{class:'movement-summary'},
+    total('Net · SC eq.', movementSigned(totals.net_cents), totals.net_cents < 0 ? 'movement-negative' : 'movement-positive'),
+    total('Increases', '+' + movementNumber(totals.increase_cents), 'movement-positive'),
+    total('Decreases', '−' + movementNumber(totals.decrease_cents), 'movement-negative'));
+  const legend = el('div',{class:'movement-legend','aria-hidden':'true'},
+    el('span',{class:'movement-key movement-positive'},'Increase'),
+    el('span',{class:'movement-key movement-negative'},'Decrease'),
+    el('span',{class:'movement-key movement-gap'},'No paired scans'));
+  const breakdown = el('details',{class:'movement-breakdown'},el('summary',{},'Daily breakdown'),
+    el('ul',{'aria-label':'Daily net change in SC equivalent'}, points.map(point => el('li',{},
+      el('time',{datetime:point.date},shortMovementDate(point.date)),
+      el('span',{},point.comparisons ? movementSigned(point.net_cents) + ' SC eq.' : 'No paired scans')))));
+  return [scope,summary,movementGraphic(points),legend,basis,breakdown];
+}
+async function refreshMovement({ selection = false } = {}) {
+  if (document.hidden || (movementPending && !selection)) return;
+  const requested = movementPeriod, current = ++movementRequest;
+  movementPending = true;
+  if (selection) {
+    movementPainted = '';
+    setNode('movement-chart', el('p',{class:'empty'},'Loading balance changes…'));
+  }
+  try {
+    const result = await request('/api/balance-movement?period=' + requested, undefined, AbortSignal.timeout(7500));
+    if (current !== movementRequest) return;
+    if (result.period !== requested || !Array.isArray(result.points) ||
+        result.points.length !== movementPeriods[requested].count || !result.totals ||
+        ![result.totals,...result.points].every(row => row &&
+          Number.isSafeInteger(row.comparisons) && row.comparisons >= 0 &&
+          (!row.comparisons || [row.net_cents,row.increase_cents,row.decrease_cents].every(Number.isSafeInteger))))
+      throw Error('Unrecognized balance change data');
+    const key = JSON.stringify(result);
+    if (key !== movementPainted) {
+      const wasOpen = !!movementNodes.querySelector('details[open]');
+      setNode('movement-chart', movementPanel(result));
+      if (wasOpen) {
+        const details = movementNodes.querySelector('details');
+        if (details) details.open = true;
+      }
+      movementPainted = key;
+    }
+  } catch (_) {
+    if (current === movementRequest && !movementPainted)
+      setNode('movement-chart', el('p',{class:'movement-empty'},'Balance changes couldn’t load. The panel will retry.'));
+  } finally { if (current === movementRequest) movementPending = false; }
+}
+for (const periodButton of document.querySelectorAll('[data-movement-period]')) {
+  periodButton.addEventListener('click', () => {
+    const selection = periodButton.dataset.movementPeriod;
+    if (selection === movementPeriod) return;
+    movementPeriod = selection;
+    for (const other of document.querySelectorAll('[data-movement-period]'))
+      other.setAttribute('aria-pressed',String(other === periodButton));
+    void refreshMovement({selection:true});
+  });
+}
+
 let refreshing = false;
 async function refresh() {
   if (refreshing || mutating || siteDrag || workbench.editing || activeDialog() || document.hidden) return;
@@ -591,6 +721,8 @@ async function refresh() {
 greeting();
 refresh();
 refreshProjection();
+refreshMovement();
+setInterval(refreshMovement, 30000);
 setInterval(refresh, 12000);
 setInterval(refreshProjection, 30000);
 setInterval(tick, 1000);
@@ -604,4 +736,4 @@ setInterval(() => {
   }
   tick();
 }, 30000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { greeting(); tick(); refresh(); refreshProjection(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { greeting(); tick(); refresh(); refreshProjection(); refreshMovement(); } });

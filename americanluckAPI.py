@@ -29,7 +29,7 @@ from typing import List, Optional
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
-from balance_gatherer import balance_browser
+from balance_gatherer import balance_browser, checkpoint_wallet
 from claim_state import accept_cookie_banner, reward_success_signatures, wait_for_daily_confirmation
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webelement import WebElement
@@ -1219,6 +1219,9 @@ async def americanluck_uc(
                     "[American Luck] Login failed or the lobby did not load.",
                 )
                 return
+
+            # Refreshable wallet evidence can disappear behind the store modal.
+            checkpoint_wallet("americanluck", sb)
 
             # ── Step 3: enter store intelligently ──
 

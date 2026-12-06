@@ -108,13 +108,21 @@ volume. Run the commands on the bot host, not on your laptop.
 - **Countdowns** reflect confirmed timers the bot records. After a successful
   Yay Casino claim, a visible timer can update the dashboard without a second
   Discord message. The scheduler interval isn't used as a site's timer.
-- **Balances** are read during existing scheduled runs and site commands,
-  including supported sites with their own browser. The bot reads visible
-  wallet information on a verified first-party page. It reads RealPrize's
-  top-bar SC amount without clicking the purchase control. Yay can read
-  its wallet after a claim. Ambiguous, missing, and hidden values are skipped.
-  Live logs show which kinds of readings were found or skipped without
-  exposing balance amounts or page content.
+- **Balances** are read during existing scheduled runs and site commands.
+  Yay Casino, Sportzino, American Luck, Zula, and Fortune Wins take a wallet
+  checkpoint before the rewards screen so a later modal cannot hide a
+  reading. A new verified value takes priority over the checkpoint. The bot
+  uses the current first-party session and selected visible wallet elements;
+  it does not make additional login attempts, store HTML, or take balance
+  screenshots. It skips protected pages and unverified, ambiguous, or
+  checkout values. RealPrize reads its visible top-bar amount without
+  opening the purchase screen. Live logs explain scan outcomes without
+  including account amounts or raw page content.
+- **Fortune Wins** is normalized once: 100 native FC have $1 of eligible
+  prize value (and are equivalent to 1 SC). An already-converted
+  SC or USD balance is not divided again. The dashboard shows the
+  dollar-equivalent number for Fortune Wins, not a paid-out amount. See the
+  [Fortune Wins Sweeps Rules](https://fortunewins.com/sweeps-rules).
 - The newest saved manual entry or verified automatic reading wins for each
   field independently. Editing account SC does not change redeemable SC.
   Missing automatic data leaves a previous value alone; a manual edit can
@@ -127,6 +135,14 @@ volume. Run the commands on the bot host, not on your laptop.
   TOML and protect the .env separately. Removing a tracker entry does not
   delete its .env credentials, disable its scheduled run, or shut down an
   account. Use Settings to change the bot's scheduled list.
+
+**Observed balance change** shows day, trailing week, and trailing month views
+from comparable automatic account-balance reads, grouped by the dashboard's
+time zone. The first reading is a baseline, not a gain. Manual edits reset
+that site's baseline, and days without comparable reads are not treated as
+zero. The chart shows increases, decreases, and net change. Wallet movement
+can reflect more than bonus claims; this is not cash earnings or profit, and
+it is not backfilled from the older balance snapshots.
 
 The **Redemptions** page is a manual USD ledger. Cleared redemptions and refunds
 minus purchases and fees give the recorded net cash flow. Pending entries and

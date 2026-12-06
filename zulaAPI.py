@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
-from balance_gatherer import balance_browser, capture_browser_balance
+from balance_gatherer import balance_browser, checkpoint_wallet
 
 load_dotenv()
 
@@ -1425,7 +1425,7 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
 
             # 4) Extra safety cleanup — kept from your original flow
             _extra_popup_cleanup(sb)
-            capture_browser_balance("zula", sb)
+            checkpoint_wallet("zula", sb)
 
             # 5) Open Rewards / Free Coins — same idea as original, only safer fallbacks added
             opened_rewards = _try_click_any(

@@ -19,7 +19,7 @@ from pathlib import Path
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
-from balance_gatherer import balance_browser
+from balance_gatherer import balance_browser, checkpoint_wallet
 from claim_state import accept_cookie_banner, login_form_visible
 
 
@@ -573,6 +573,7 @@ def run_claim_flow(sb) -> str:
     if login_form_visible(sb):
         return "login_failed"
     close_popups(sb)
+    checkpoint_wallet("fortunecoins", sb)
 
     if not open_coin_store(sb):
         return "store_failed"

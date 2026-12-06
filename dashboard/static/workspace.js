@@ -8,9 +8,10 @@
     return node;
   };
   const limit = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
+  const pinnable = id => id === 'logs' || id === 'balance-movement';
   const tidy = (rows) => Array.isArray(rows) ? rows.filter(x => x && typeof x.id === 'string' &&
     Number.isInteger(x.width) && Number.isInteger(x.height)).map(({id,width,height,pinned}) => ({
-      id, width:limit(width,3,12), height:limit(height,1,8), ...(id === 'logs' && pinned === true ? {pinned:true} : {}),
+      id, width:limit(width,3,12), height:limit(height,1,8), ...(pinnable(id) && pinned === true ? {pinned:true} : {}),
     })) : [];
 
   class Workbench {
@@ -81,7 +82,7 @@
         const tile = tiles.get(item.id);
         if (tile !== next) this.board.insertBefore(tile,next);
         next = tile.nextElementSibling;
-        if (item.id === 'logs') tile.dataset.locked = String(item.pinned === true);
+        if (pinnable(item.id)) tile.dataset.locked = String(item.pinned === true);
         this.size(tile,item);
         this.install(tile);
       }

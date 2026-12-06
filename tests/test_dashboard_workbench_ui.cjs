@@ -17,6 +17,7 @@ const initial = {
   sites: [
     {id: 'yaycasino', name: 'Yay Casino', recorded_balance: 2.19, recorded_redeemable: 0.19, balance_source: 'auto', redeemable_source: 'auto'},
     {id: 'zula', name: 'Zula Casino', recorded_balance: 4},
+    {id: 'fortunecoins', name: 'Fortune Wins', recorded_balance: 2, recorded_redeemable: 1.2},
   ],
   history: [],
   config: {
@@ -74,6 +75,18 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       }
       return json(state);
     }
+    if (route === '/api/balance-movement') {
+      const period = url.searchParams.get('period');
+      const count = {day: 1, week: 7, month: 30}[period];
+      const observed = period !== 'day';
+      const totals = observed ? {net_cents: 124, increase_cents: 270, decrease_cents: 146, comparisons: 2} :
+        {net_cents: null, increase_cents: null, decrease_cents: null, comparisons: 0};
+      const points = Array.from({length:count}, (_,i) => ({
+        date:'2026-04-' + String(30-count+i+1).padStart(2, '0'), ...(i === count-1 ? totals :
+          {net_cents:null, increase_cents:null, decrease_cents:null, comparisons:0}),
+      }));
+      return json({period,unit:'SC',timezone:'America/New_York',start:points[0].date,end:points.at(-1).date,points,totals});
+    }
     if (route === '/api/state') return json(state);
     if (route === '/api/projection') return json({net_cents_by_day: []});
     if (route === '/api/update') return json({});
@@ -123,10 +136,32 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.waitForSelector('[data-level="critical"]');
     assert.equal((await page.$$('#logs-list .log-row')).length, 1);
 
+    assert.match(await page.$eval('#movement-chart', e => e.textContent), /No paired balance scans/);
+    await page.click('[data-movement-period="week"]');
+    await page.waitForSelector('.movement-up');
+    assert.equal(await page.$$eval('.movement-breakdown li', rows => rows.length), 7);
+    assert.match(await page.$eval('#movement-chart', e => e.textContent), /\+1\.24/);
+    await page.click('[data-movement-period="month"]');
+    await page.waitForFunction(() => document.querySelectorAll('.movement-breakdown li').length === 30);
+    assert.equal(await page.$eval('[data-movement-period="month"]', e => e.getAttribute('aria-pressed')), 'true');
+    await page.click('#movement-pin');
+    await page.waitForSelector('#movement-pin[aria-pressed="true"]');
+    assert.equal(state.workspace.home.find(widget => widget.id === 'balance-movement').pinned, true);
+    await page.click('#layout-edit');
+    assert.equal(await page.$eval('[aria-label="Resize Observed balance change"]', e => e.disabled), true);
+    await page.click('#layout-cancel');
+    await page.click('#movement-pin');
+    await page.waitForSelector('#movement-pin[aria-pressed="false"]');
+    assert.match(await page.$eval('#balance-list', e => e.textContent), /Fortune WinsUSD equivalentAccount\$2\.00/);
+    await page.click('[aria-label="Balances for Fortune Wins"]');
+    await page.waitForSelector('#dialog[open]');
+    assert.match(await page.$eval('#dialog', e => e.textContent), /100 FC = \$1 prize value/);
+    await page.keyboard.press('Escape');
+
     await page.focus('#balance-filter');
     await page.keyboard.type('yay');
     assert.equal((await page.$$('.balance-rows .data-row')).length, 1);
-    assert.equal((await page.$$('.api-rows .data-row')).length, 2);
+    assert.equal((await page.$$('.api-rows .data-row')).length, 3);
     await page.click('[aria-label="Balances for Yay Casino"]');
     await page.waitForSelector('#dialog[open]');
     assert.equal(await page.$eval('#dialog input[name="redeemable"]', e => e.value), '0.19');

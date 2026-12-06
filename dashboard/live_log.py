@@ -29,6 +29,7 @@ EVENTS = {
     "wallet_both": ("INFO", "Balance gatherer", "Saved account and redeemable SC."),
     "wallet_no_read": ("INFO", "Balance gatherer", "Skipped wallet update: no verified SC balance was found."),
     "wallet_conflicting": ("INFO", "Balance gatherer", "Skipped wallet update: readings disagreed or did not settle."),
+    "wallet_checkpoint": ("INFO", "Balance gatherer", "Used a verified wallet reading taken earlier in this run."),
     "wallet_not_tracked": ("DEBUG", "Balance gatherer", "Skipped wallet update: site is not tracked on the dashboard."),
     "wallet_read_error": ("WARNING", "Balance gatherer", "Wallet check failed; no reading was saved."),
     "wallet_manual": ("INFO", "Dashboard", "Manual balance change saved."),
