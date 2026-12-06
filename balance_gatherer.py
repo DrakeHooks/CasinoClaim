@@ -13,6 +13,7 @@ import re
 from wallet_semantics import SEMANTIC_WALLET
 from wallet_coin_header import COIN_HEADER, COIN_HEADER_HOSTS
 from wallet_passive import PASSIVE_WALLET
+from wallet_tao_header import TAO_HEADER
 
 LOG = logging.getLogger(__name__)
 _MAX_SC = 100_000_000
@@ -699,9 +700,10 @@ def _read_coin_header(site, driver, lobby, *, allow_switch=True, pause=time.slee
 
 # Yay's wallet shows a header total and separate redeemable/unplayed rows.
 # All evidence is visible account UI on the existing authenticated origin.
-_YAY_WALLET_SCOPE = _PAGE_GUARD + r"""
+_YAY_WALLET_SCOPE = r"""
 if (expected !== 'yaycasino.com' ||
     visibleOne('iframe[title*="captcha" i],iframe[title*="security challenge" i]')) return null;
+const walletText = el=>text(el).replace(/([0-9])\s*\.\s*([0-9])/g,'$1.$2');
 const amount = '(?:\\d{1,3}(?:,\\d{3})+|\\d{1,9})(?:\\.\\d{1,2})?';
 const scAmount = new RegExp('^(?:SC\\s*(' + amount + ')|(' + amount + ')\\s*SC)$','i');
 const panels = nodes(document,'.FCDropDown .FCDropDownContainer').filter(el=>!el.closest('form,a'));
@@ -714,7 +716,7 @@ const explicitWallet = nodes(document,authHeader + ',' + headerScope).slice(0,48
     .flatMap(root=>nodes(root,'button[aria-label],button[title],[role="button"][aria-label]')).filter(el=>
         safeWallet(el) && /^(?:open |show |view )?(?:(?:my |sc |sweeps coins? )?wallet|(?:sc |sweep(?:s|stakes)? coins? )balance)(?: details)?$/i.test(name(el)));
 for (const el of new Set(explicitWallet)) {
-    const raw = text(el);
+    const raw = walletText(el);
     const hasCode = /^(?:sc|sweep(?:s|stakes)? coins?)$/i.test(clean(el.getAttribute('data-currency'))) ||
         nodes(el,'img[alt="SC" i],svg[aria-label="SC" i]').some(visible);
     const match = scAmount.exec(raw) || (hasCode && new RegExp('^(' + amount + ')$').exec(raw));
@@ -732,9 +734,10 @@ const amountOnly = new RegExp('^(' + amount + ')$');
 const ordinaryControl = el => safeWallet(el) &&
     (el.matches('button,[role="button"],[tabindex="0"]') || getComputedStyle(el).cursor==='pointer');
 for (const header of yayHeaders) {
-    if (!nodes(header,buttons).some(el=>visible(el) && /^coin store$/i.test(name(el)))) continue;
+    if (!nodes(header,buttons).some(el=>visible(el) &&
+        /^(?:coin store|free coins|get coins|daily rewards)$/i.test(name(el)))) continue;
     for (const el of nodes(header,'button,[role="button"],[tabindex="0"],div,span').slice(0,250)) {
-        const raw = text(el);
+        const raw = walletText(el);
         if (!raw || raw.length>25 || !ordinaryControl(el) || !exact(el,'SC') || exact(el,'GC')) continue;
         const m = scAmount.exec(raw) || amountOnly.exec(raw);
         if (!m) continue;
@@ -767,7 +770,7 @@ for (const panel of panels) {
             !shell.contains(el) && !el.contains(shell) && visible(el) &&
             safeWallet(el));
         for (const el of candidates) {
-            const raw = text(el);
+            const raw = walletText(el);
             const scIcon = nodes(el,'img[alt="SC" i],svg[aria-label="SC" i]').some(visible);
             if (raw.length>35 || /\bGC\b/i.test(raw)) continue;
             const match = scAmount.exec(raw) ||
@@ -794,7 +797,16 @@ const linked = candidates.filter(entry=>entry.linked);
 const walletControls = linked.length ? linked : candidates;
 """
 
-_YAY_WALLET = _YAY_WALLET_SCOPE + r"""
+_YAY_PASSIVE = _YAY_WALLET_SCOPE + r"""
+const values = [...new Set(walletControls.map(entry=>entry.value).filter(value=>value!==null))];
+// Only a compact currency-identified control with a corroborating label,
+// nearby paired GC control, or known wallet dropdown can establish a read.
+if (signedOut || !/^\/(?:lobby\/?|rewards\/?|daily-bonus\/?)?$/i.test(location.pathname)) return null;
+return values.length===1 ? {balance:values[0],session:true} :
+    values.length>1 ? {conflicting:true,session:true} : null;
+"""
+
+_YAY_WALLET = _PAGE_GUARD + _YAY_WALLET_SCOPE + r"""
 const open = panels.filter(visible);
 const unique = list => [...new Set(list)];
 const account = unique(walletControls.map(entry=>entry.value).filter(value=>value!==null));
@@ -838,7 +850,7 @@ else if (account.length===1) values.balance=account[0];
 return {recognized:true,values};
 """
 
-_YAY_OPEN_CLOSE = _YAY_WALLET_SCOPE + r"""
+_YAY_OPEN_CLOSE = _PAGE_GUARD + _YAY_WALLET_SCOPE + r"""
 const action = arguments[1];
 if (action === 'close-rewards') {
     const daily = '.daily-bonus-box-wrap,[data-sentry-component="DailyBonusBox"],.daily-bonus-rolling-timers';
@@ -989,7 +1001,7 @@ return !signedOut &&
         /\b(?:confirm (?:your )?purchase|order summary|payment (?:details|method|verification)|redeem (?:your )?(?:balance|prize)|verify (?:your )?(?:identity|account|location|age)|verification required|captcha|access denied)\b/i.test(text(el).slice(0,1200))));
 """
 _CHECKPOINT_MAX_AGE = 120.0
-_STABLE_DOM_HOSTS = frozenset({"sportzino.com", "zulacasino.com", "americanluck.com", "spree.com", "fortunewheelz.com"})
+_STABLE_DOM_HOSTS = frozenset({"sportzino.com", "zulacasino.com", "americanluck.com", "spree.com", "fortunewheelz.com", "taofortune.com"})
 
 
 def _stable_visible(driver, lobby_url, *, pause=time.sleep):
@@ -1009,6 +1021,7 @@ def _stable_visible(driver, lobby_url, *, pause=time.sleep):
 _PASSIVE_SNAPSHOT = (
     _BALANCE_CANDIDATES.replace("return null;", "return {state:'protected'};")
     + SEMANTIC_WALLET + PASSIVE_WALLET.replace("__COIN_HEADER__", COIN_HEADER)
+    .replace("__TAO_HEADER__", TAO_HEADER).replace("__YAY_HEADER__", _YAY_PASSIVE)
 )
 
 
@@ -1022,6 +1035,7 @@ def _read_passive_wallet(driver, lobby, *, checkpoint=False, pause=time.sleep):
     seen = set()
     previous_conflicts = set()
     kind = "unavailable"
+    retry_layout = host in COIN_HEADER_HOSTS or host == "taofortune.com"
     for attempt in range(3 if checkpoint else 8):
         if attempt:
             pause(0.22)
@@ -1036,7 +1050,8 @@ def _read_passive_wallet(driver, lobby, *, checkpoint=False, pause=time.sleep):
         if sample["state"] == "protected":
             return {}, set(), "protected"
         if sample["state"] == "no-session":
-            if not checkpoint and attempt < 2 and not last:
+            session_retries = 5 if retry_layout and not checkpoint else 2 if retry_layout or not checkpoint else 0
+            if attempt < session_retries and not last:
                 continue  # Account landmarks may be mounted after hydration.
             return {}, set(), "no-session"
         path = sample.get("route")
@@ -1059,10 +1074,11 @@ def _read_passive_wallet(driver, lobby, *, checkpoint=False, pause=time.sleep):
         stable = {key: reading[0] for key, reading in staged.items()
                   if streaks[key] >= (3 if reading[1] == "preloaded" else 2)}
         if "balance" in stable:
-            kind = "preloaded" if proof.get("balance") == "preloaded" else "dom"
+            kind = proof.get("balance") if proof.get("balance") in {"preloaded", "tao-header", "yay-header"} else "dom"
             if len(stable) == 2 or attempt >= 2 or checkpoint:
                 return stable, previous_conflicts | (seen - stable.keys()), kind
-        if not current and not last and attempt >= (0 if checkpoint else 4):
+        empty_sample_limit = (2 if retry_layout else 0) if checkpoint else (6 if retry_layout else 4)
+        if not current and not last and attempt >= empty_sample_limit:
             break
         last = staged
     return stable, previous_conflicts | (seen - stable.keys()), kind
@@ -1115,7 +1131,7 @@ def checkpoint_wallet(site, browser):
 # Use only known first-party paths from the catalog. Dashboard custom and
 # tracker-only sites never enter this flow. URL parameters and fragments
 # are not carried across a recovery navigation.
-_DETAILED_WALLET_SITES = frozenset({"sportzino", "spree", "yaycasino", "fortunewheelz"})
+_DETAILED_WALLET_SITES = frozenset({"sportzino", "spree", "yaycasino", "fortunewheelz", "taofortune"})
 
 
 def _wallet_lobby_path(lobby):
@@ -1369,6 +1385,17 @@ def _recover_lobby_wallet(site, driver, lobby, values, *, checkpoint=None, pause
         if page is None:
             return {}, False
         moved = True
+        # Re-run the non-click reader on the new lobby DOM before touching
+        # any display controls. A promo may cover a perfectly usable header.
+        if host in COIN_HEADER_HOSTS or site == "taofortune":
+            passive, disputed, passive_state = _read_passive_wallet(driver, lobby, pause=pause)
+            if passive_state == "protected":
+                return {}, False
+            if disputed:
+                return {key: val for key, val in passive.items() if key not in disputed}, True
+            if "balance" in passive:
+                _emit_wallet_event("wallet_lobby_header", site)
+                return passive, False
         page = dismiss_promo(page)
         if page is None:
             return {}, False
@@ -1482,7 +1509,9 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
             if sink(site, **passive) is False:
                 _emit_wallet_event("wallet_not_tracked", site)
             else:
-                _emit_wallet_event("wallet_passive_preloaded" if passive_state == "preloaded" else "wallet_passive", site)
+                event = {"preloaded": "wallet_passive_preloaded", "tao-header": "wallet_tao_header",
+                         "yay-header": "wallet_yay_header"}.get(passive_state, "wallet_passive")
+                _emit_wallet_event(event, site)
             return
         if site == "realprize":
             values, conflict = _read_realprize_wallet(driver, lobby)
@@ -1506,7 +1535,8 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                 values, conflict = _recover_lobby_wallet(site, driver, lobby, values, checkpoint=checkpoint)
                 # A rewards or promotional route may have hidden the header.
                 # Read it again after recovery on the same first-party site.
-                header_values, header_conflict = _read_coin_header(site, driver, lobby)
+                if "balance" not in values and not conflict:
+                    header_values, header_conflict = _read_coin_header(site, driver, lobby)
             except Exception as error:
                 read_error = error
         if header_conflict:

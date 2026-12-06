@@ -10,12 +10,12 @@ COIN_HEADER_HOSTS = frozenset({
 })
 
 COIN_HEADER = r"""
-const family = ['zulacasino.com','yaycasino.com','sportzino.com','americanluck.com',
-    'luckparty.com','winbonanza.com','fortunewheelz.com'];
-if (!family.includes(expected) || signedOut ||
+if (!__COIN_HEADER_HOSTS__.includes(expected) || signedOut ||
     /\/(?:games?\/[^/]+|play|bet|sportsbook|checkout|payment|cashier)(?:\/|$)/i.test(location.pathname)) return null;
 const wheelz = expected==='fortunewheelz.com';
 const passive = arguments[1]==='passive' || (typeof passiveWalletMode!=='undefined' && passiveWalletMode===true);
+// Passive callers have already checked the shared payment, access and identity
+// guard. The exact header evidence below is safe behind a normal rewards view.
 const sweepUnit = wheelz ? '(?:FC|fortune[ -]+coins?)' :
     '(?:SC|sweep(?:s|stakes)?[ -]+(?:coins?|cash|credits?))';
 const goldUnit = '(?:GC|gold(?:en)?[ -]+coins?)';
@@ -36,13 +36,8 @@ const advert='article,footer,form,[role="alertdialog"],[class*="promo-card" i],[
     '[class*="package-card" i],[class*="game-card" i],[data-testid*="checkout" i],[data-testid*="payment" i]';
 const actionable=/\b(?:buy|purchase|confirm|deposit|checkout|payment|cashier|withdraw|redeem|claim|play now|spin|promo(?:tion)?|offer|bonus|pack(?:age)?)\b/i;
 const privateArea = modalSelector + ',[data-sentry-component="CoinStoreDialog"],[class*="coinstoremodal" i]';
-if(nodes(document,privateArea).slice(0,45).some(el=>{
-    if(!visible(el) || /^(?:my |account |sc )?wallet(?: balances?| details?)?$/i.test(name(el))) return false;
-    // Only the passive read may look at an otherwise visible header
-    // behind an ordinary marketing notice. Never click across a layer.
-    return !(passive && /\b(?:promotional offer|offers? ends? in|promotion ends|limited.time offer)\b/i
-        .test(text(el).slice(0,1000)));
-})) return null;
+if(!passive && nodes(document,privateArea).slice(0,45).some(el=>visible(el) &&
+    !/^(?:my |account |sc )?wallet(?: balances?| details?)?$/i.test(name(el)))) return null;
 const hit = (el, container=el) => {
     const b=el.getBoundingClientRect();
     if(b.width<1 || b.height<1) return false;
@@ -75,6 +70,8 @@ const buttonUnit = el => {
 const roots = nodes(document,header).slice(0,45).filter(el=>visible(el) && !el.closest(advert));
 const numericPart = '[data-sentry-component="FitBalance"],[class*="balance-fit" i],' +
     '[class~="textDecimals"],[data-testid*="balance" i],output';
+const rewardsLandmark = root => nodes(root,controls+',a').slice(0,130).some(el =>
+    visible(el) && /^(?:coin store|free coins|get coins|daily rewards)$/i.test(name(el)));
 const accountLike = root=>signedIn || nodes(root,controls+',a').slice(0,130).some(el=>
     visible(el) && /^(?:inbox|my account|profile|account menu|logout|log out|sign out|open account)$/i.test(name(el)));
 const selectedFlag = el => {
@@ -150,13 +147,21 @@ for(const root of roots){
             !(modes.length===1 && (gcNumber.value!==null || scNumber.value!==null))) continue;
         const mode=modes[0] || (gcNumber.value!==null && scNumber.value===null ? 'gc' :
             scNumber.value!==null && gcNumber.value===null ? 'sc' : '');
-        if(!mode || (!accountLike(root) && !(bothKnown && modes.length===1 &&
+        const declaredHeader = !!root.closest('[data-sentry-component="HeaderAuth"]') ||
+            [gc,sc].some(btn=>!!btn.querySelector('[data-sentry-source-file="HeaderAuth.tsx"][data-sentry-component="FitBalance"]'));
+        const fit = '[data-sentry-component="FitBalance"]';
+        const exactLobbyPair = bothKnown && /^\/(?:lobby\/?)?$/i.test(location.pathname) &&
+            gc.querySelector(fit) && sc.querySelector(fit);
+        const trustedPair = !wheelz && modes.length===1 && (accountLike(root) || exactLobbyPair ||
+            ((bothKnown || pool.matches(knownGroup)) && (declaredHeader || rewardsLandmark(root))));
+        if(!mode || (!accountLike(root) && !trustedPair && !(bothKnown && modes.length===1 &&
                 (gcNumber.value!==null || scNumber.value!==null)))) continue;
         if(pairs.some(p=>p.gc===gc && p.sc===sc)) continue;
-        const preloaded = passive && !wheelz && mode==='gc' && bothKnown && modes.length===1 && accountLike(root) &&
+        const preloaded = passive && mode==='gc' && trustedPair &&
+            (bothKnown || pool.matches(knownGroup) || declaredHeader) &&
             !pool.closest('[aria-busy="true"],[inert]') ? preloadedCounter(sc) : null;
         pairs.push({gc,sc,selected:mode,balance:mode==='sc'?scNumber.value:null,
-            preloaded,conflicting:mode==='sc' && scNumber.conflict});
+            preloaded,session:trustedPair,conflicting:mode==='sc' && scNumber.conflict});
     }
 }
 if(pairs.length>1) return null;
@@ -196,4 +201,4 @@ for(const root of roots){
 if(compactAmounts.size>1) return {selected:'sc',balance:null,conflicting:true};
 if(compactAmounts.size===1) return {selected:'sc',balance:[...compactAmounts][0],conflicting:false};
 return pairs[0] || null;
-"""
+""".replace("__COIN_HEADER_HOSTS__", repr(sorted(COIN_HEADER_HOSTS)))

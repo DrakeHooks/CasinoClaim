@@ -11,13 +11,18 @@ const memberNav = nodes(document, 'header,nav,[role="banner"],[data-sentry-compo
     .slice(0,28).some(root=>visible(root) && nodes(root,'a,button,[role="button"]').slice(0,130).some(el=>
         visible(el) && /^(?:inbox|my account|my profile|sign out|log out|open account)$/i.test(name(el))));
 if (signedOut) return {state:'protected'};
-if (!(signedIn || memberNav)) return {state:'no-session'};
 const protectedWall = nodes(document, modalSelector + ',[data-testid*="checkout" i],[data-testid*="payment" i],[data-testid*="verification" i]')
     .slice(0,60).some(el=>visible(el) && (el.matches('[data-testid*="checkout" i],[data-testid*="payment" i],[data-testid*="verification" i]') ||
-        /\b(?:access denied|account restricted|checking your browser|security verification|human verification|verify (?:your|that you are)|unavailable in your (?:region|location)|payment (?:method|details)|order summary|sign in to continue|session expired|responsible (?:gaming|play)|reality check)\b/i.test(text(el).slice(0,2000))));
+        /\b(?:access denied|account restricted|checking your browser|security verification|human verification|verify (?:your|that you are)|unavailable in your (?:region|location)|payment (?:method|details)|order summary|self.exclusion|deposit limit|geolocation|sign in to continue|session expired|responsible (?:gaming|play)|reality check)\b/i.test(text(el).slice(0,2000))));
 const protectedHeading = nodes(document,'h1,h2,[role="alert"]').slice(0,45).some(el=>visible(el) &&
     /^(?:account restricted|security check|not available in your (?:region|location)|this service is unavailable in your (?:region|location)|checking your browser)\b/i.test(text(el)));
 if (protectedWall || protectedHeading) return {state:'protected'};
+const passiveWalletMode=true;
+const headerReading = (()=>{ __COIN_HEADER__ })();
+const taoReading = (()=>{ __TAO_HEADER__ })();
+const yayReading = (()=>{ __YAY_HEADER__ })();
+if (!(signedIn || memberNav || headerReading?.session || taoReading || yayReading?.session))
+    return {state:'no-session'};
 const skipNode='script,style,template,input,textarea,select,iframe,[contenteditable],nav[aria-label="breadcrumb" i],' +
     'footer,article,[role="advertisement"],[role="timer"],[role="progressbar"],' +
     '[data-testid*="offer" i],[data-testid*="promotion" i],[data-testid*="reward" i],' +
@@ -123,8 +128,6 @@ for(let i=0;i<rootsToRead.length && i<30 && inspected<8500;i++){
         }
     }
 }
-const passiveWalletMode=true;
-const headerReading = (()=>{ __COIN_HEADER__ })();
 const assessed={};
 const disputed=[];
 const provenance={};
@@ -136,14 +139,16 @@ for(const key of ['balance','redeemable']){
     const headerValue=key==='balance' && headerReading ?
         (headerReading.selected==='sc' ? headerReading.balance : headerReading.preloaded) : null;
     if(typeof headerValue==='number') exact.push(headerValue);
+    if(typeof taoReading?.[key]==='number') exact.push(taoReading[key]);
+    if(typeof yayReading?.[key]==='number') exact.push(yayReading[key]);
     const unique=[...new Set(exact)];
     if(ambiguous.includes(key) || semanticConflicts.includes(key) || unique.length>1 ||
-        key==='balance' && headerReading?.conflicting===true){
+        key==='balance' && (headerReading?.conflicting || taoReading?.conflicting || yayReading?.conflicting)){
         disputed.push(key);
     } else if(unique.length===1){
         assessed[key]=unique[0];
         provenance[key]=typeof headerReading?.preloaded==='number' && key==='balance' && broad.length===0 &&
-            !(key in results) && !(key in semanticResult) ? 'preloaded' : 'dom';
+            !(key in results) && !(key in semanticResult) ? 'preloaded' : taoReading?.[key]===unique[0] ? 'tao-header' : yayReading?.[key]===unique[0] ? 'yay-header' : 'dom';
     }
 }
 // Route identity is only used to avoid confirming readings across views.
