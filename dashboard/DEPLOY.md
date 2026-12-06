@@ -108,16 +108,15 @@ volume. Run the commands on the bot host, not on your laptop.
 - **Countdowns** reflect confirmed timers the bot records. After a successful
   Yay Casino claim, a visible timer can update the dashboard without a second
   Discord message. The scheduler interval isn't used as a site's timer.
-- **Balances** are read during existing scheduled runs and site commands.
-  Yay Casino, Sportzino, American Luck, Zula, and Fortune Wins take a wallet
-  checkpoint before the rewards screen so a later modal cannot hide a
-  reading. A new verified value takes priority over the checkpoint. The bot
-  uses the current first-party session and selected visible wallet elements;
-  it does not make additional login attempts, store HTML, or take balance
-  screenshots. It skips protected pages and unverified, ambiguous, or
-  checkout values. RealPrize reads its visible top-bar amount without
-  opening the purchase screen. Live logs explain scan outcomes without
-  including account amounts or raw page content.
+- **Balances** are checked on existing browser runs for all 38 catalog
+  casinos with a schedule or command, including command-only sites. The
+  bot can keep a private, same-run wallet checkpoint before a rewards
+  screen obscures the display. Fresh verified balances take priority.
+  It does not log in separately, save HTML or screenshots for balance
+  analysis, or try to read past security and checkout screens. If it
+  cannot verify a balance, it keeps the last known value and logs the
+  outcome. Tracker-only, legacy and custom sites without a supported
+  browser run still use manual entries.
 - **Fortune Wins** is normalized once: 100 native FC have $1 of eligible
   prize value (and are equivalent to 1 SC). An already-converted
   SC or USD balance is not divided again. The dashboard shows the

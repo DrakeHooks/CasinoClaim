@@ -6,6 +6,7 @@
 # Public callable compatibility: cashoomo_casino(ctx, driver, channel)
 #                                claim_cashoomo_bonus(ctx, driver, channel)
 
+from balance_gatherer import checkpoint_wallet
 import asyncio
 import io
 import logging
@@ -922,6 +923,7 @@ async def claim_cashoomo_bonus(ctx, driver, channel, runner: Optional[RunState] 
     if not state.get("authenticated") or state.get("loginVisible"):
         await _report(channel, "Not authenticated. Reward was not attempted.", driver)
         return "login_required"
+    checkpoint_wallet("cashoomo", driver)
     if not await _open_reward(driver, runner):
         state = _observe(driver)
         await _report(channel,

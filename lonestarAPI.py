@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 
 from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
 
@@ -510,6 +511,7 @@ async def lonestar_casino(ctx, driver, channel):
 
 
 async def claim_lonestar_bonus(ctx, driver, channel):
+    checkpoint_wallet("lonestar", driver)
     try:
         status = await _claim(driver)
     except Exception as error:

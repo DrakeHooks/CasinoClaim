@@ -10,6 +10,7 @@ import asyncio
 from urllib.parse import urlsplit
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -387,6 +388,7 @@ async def jumbo_casino(ctx, driver, channel):
 # ───────────────────────────────────────────────────────────
 
 async def claim_jumbo_bonus(ctx, driver, channel):
+    checkpoint_wallet("jumbo", driver)
 
     print("[Jumbo] Navigating to rewards...")
     try:

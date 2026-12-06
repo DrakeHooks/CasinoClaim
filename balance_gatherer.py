@@ -67,7 +67,7 @@ if (signedOut && !signedIn) return null;
 """
 
 _BALANCE_CANDIDATES = _PAGE_GUARD + r"""
-const sc = '(?:SC|sweep(?:s|stakes)?[ -]+(?:coins?|credits?|cash))';
+const sc = expected === 'stake.us' ? '(?:SC|stake[ -]+cash)' : '(?:SC|sweep(?:s|stakes)?[ -]+(?:coins?|credits?|cash))';
 const num = '((?:\\d{1,3}(?:,\\d{3})+|\\d{1,9})(?:\\.\\d{1,2})?)';
 const separator = '\\s*(?::|–|—|\\s)\\s*';
 const redeem = '(?:redeemable(?: (?:account )?balance)?(?: ' + sc + ')?|' + sc +
@@ -96,6 +96,7 @@ const promoted = el => !!el.closest('[data-testid*="product" i],[data-testid*="o
     (expected==='realprize.com' && !!el.closest('[aria-label*="buy " i],[aria-label*="purchase " i]'));
 const wallet = headerScope + ',[data-testid*="wallet" i],[data-testid*="balance" i],' +
     '[data-qa*="wallet" i],[data-qa*="balance" i],[data-cy*="wallet" i],[data-cy*="balance" i],' +
+    '[data-tid*="wallet" i],[data-tid*="balance" i],' +
     '[class*="wallet" i],[class*="balance" i],[data-currency]';
 const scope = el => el.closest(wallet);
 const bounded = el => {
@@ -135,7 +136,7 @@ for (const el of entries) {
     const ref=clean(el.getAttribute('aria-labelledby'));
     const party=ref && !ref.includes(' ') ? document.getElementById(ref) : null;
     const related=party && visible(party) && scope(el)===scope(party) ? clean(party.textContent).slice(0,100) : '';
-    const index = clean(el.getAttribute('data-testid') || el.getAttribute('data-qa') || el.getAttribute('data-cy')).toLowerCase();
+    const index = clean(el.getAttribute('data-testid') || el.getAttribute('data-qa') || el.getAttribute('data-cy') || el.getAttribute('data-tid')).toLowerCase();
     const symbols = value + ' ' + iconText(el) + ' ' + aria;
     for (const key of ['balance','redeemable']) {
         for (const content of [value,aria,title]) {
@@ -824,6 +825,9 @@ class _RunCheckpoint:
     browser: object
     values: dict = field(default_factory=dict)
     seen_at: float = 0.0
+    shared: bool = False
+    navigated: bool = False
+    remaining_checkpoints: int = 2
 
 
 _CHECKPOINT_SAFE_PAGE = _PAGE_GUARD + r"""
@@ -857,8 +861,12 @@ def checkpoint_wallet(site, browser):
     lobby = _sources.get(site)
     if run is None or not lobby or _sink is None or run.site != site or run.browser is not browser:
         return
+    if run.shared:
+        if run.remaining_checkpoints <= 0:
+            return
+        run.remaining_checkpoints -= 1
     try:
-        driver = browser.driver
+        driver = browser if run.shared else browser.driver
         if site == "fortunecoins":
             values, _ = _read_fortune_wins_wallet(driver, lobby)
         elif site == "yaycasino":
@@ -949,6 +957,35 @@ def capture_browser_balance(site, browser, *, allow_display_switch=False):
         except Exception as error:
             _emit_wallet_event("wallet_read_error", site)
             LOG.debug("[Balances] %s browser unavailable (%s)", site, type(error).__name__)
+
+
+def shared_wallet_navigation(driver, url, *, completed=False):
+    """Sample before the job's own subsequent first-party navigation, never navigate ourselves."""
+    run = _wallet_run.get()
+    if (run is None or not run.shared or run.browser is not driver
+            or not isinstance(url, str) or _hostname(url) != _hostname(_sources.get(run.site))):
+        return
+    if completed:
+        run.navigated = True
+    elif run.navigated and run.remaining_checkpoints:
+        checkpoint_wallet(run.site, driver)
+
+
+@contextmanager
+def shared_balance_run(site, driver):
+    """Wrap an existing shared-browser run; private/unsupported jobs are untouched."""
+    if _sink is None or site not in _sources or site in _PRIVATE_BROWSERS or driver is None:
+        yield
+        return
+    run = _RunCheckpoint(site, driver, shared=True)
+    token = _wallet_run.set(run)
+    try:
+        yield
+    finally:
+        try:
+            capture_balance(site, driver, checkpoint=run)
+        finally:
+            _wallet_run.reset(token)
 
 
 @contextmanager

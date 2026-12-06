@@ -6,6 +6,7 @@
 # - More screenshots around open attempts
 # - Template thresholds relaxed to 0.80 for this site’s light variations
 
+from balance_gatherer import checkpoint_wallet
 import os
 import re
 import time
@@ -478,6 +479,7 @@ async def rolling_riches_casino(ctx, driver, channel):
             await _close_popup(driver)
         await _driver_shot(driver, "📸 After 2× pre-Riches refresh")
 
+        checkpoint_wallet("rollingriches", driver)
         # Open Your Riches
         await _log("💰 Opening Your Riches panel…")
         riches_btn = WebDriverWait(driver, 12).until(EC.element_to_be_clickable((By.XPATH, HEADER_RICHES_BTN)))

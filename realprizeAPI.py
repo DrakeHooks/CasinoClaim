@@ -8,6 +8,7 @@ import os
 
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.common.exceptions import WebDriverException
 
 
@@ -555,6 +556,7 @@ async def _claim(driver):
 
 
 async def claim_realprize_bonus(ctx, driver, channel):
+    checkpoint_wallet("realprize", driver)
     try:
         status, filename = await _claim(driver)
     except WebDriverException as error:

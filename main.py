@@ -164,7 +164,8 @@ def _casino_worker_busy() -> bool:
 # Debug helpers
 # ───────────────────────────────────────────────────────────
 from helperAPI import normalize_casino_key, run_with_periodic_screenshots
-from balance_gatherer import (capture_shared_balance, configure_balance_gatherer, manual_balance_site)
+from balance_gatherer import (configure_balance_gatherer, manual_balance_site,
+                              shared_balance_run, shared_wallet_navigation)
 
 
 # ───────────────────────────────────────────────────────────
@@ -556,10 +557,8 @@ def _run_runner_in_worker_thread(
         _ensure_chrome_session(f"before {label}")
 
         async def _inner():
-            try:
+            with shared_balance_run(dashboard_site, driver):
                 return await _maybe_await(runner(proxy_channel))
-            finally:
-                _dashboard_capture_balance(dashboard_site)
 
         return asyncio.run(_inner())
     except Exception as exc:
@@ -591,12 +590,12 @@ async def _run_entry_without_blocking_discord(entry: Any, channel: discord.abc.M
     if not RUN_CASINOS_IN_WORKER_THREAD:
         _ensure_chrome_session(f"before {entry.display_name}")
         try:
-            return await entry.runner(channel)
+            with shared_balance_run(entry.key, driver):
+                return await entry.runner(channel)
         except Exception as exc:
             _recover_chrome_after_error(entry.display_name, exc)
             raise
         finally:
-            _dashboard_capture_balance(entry.key)
             _recover_if_unhealthy_after_job(entry.display_name)
 
     main_loop = asyncio.get_running_loop()
@@ -634,7 +633,7 @@ async def _run_callable_without_blocking_discord(label: str, func, channel: disc
     )
 
 
-def _run_manual_action_in_worker_thread(label: str, ctx: commands.Context, main_loop: asyncio.AbstractEventLoop, action):
+def _run_manual_action_in_worker_thread(label: str, ctx: commands.Context, main_loop: asyncio.AbstractEventLoop, action, site):
     """Run a manual command's Selenium code away from Discord's event loop."""
     proxy_ctx = MainLoopContextProxy(ctx, main_loop)
     real_channel = bot.get_channel(DISCORD_CHANNEL) or ctx.channel
@@ -647,10 +646,8 @@ def _run_manual_action_in_worker_thread(label: str, ctx: commands.Context, main_
         _ensure_chrome_session(f"before manual {label}")
 
         async def _inner():
-            try:
+            with shared_balance_run(site, driver):
                 return await _maybe_await(action(proxy_ctx, proxy_channel))
-            finally:
-                _dashboard_capture_balance(manual_balance_site(getattr(ctx, "command", None)))
 
         return asyncio.run(_inner())
     except Exception as exc:
@@ -668,7 +665,8 @@ def _run_manual_action_in_worker_thread(label: str, ctx: commands.Context, main_
         _casino_worker_finished()
 
 
-async def _run_manual_casino_command(ctx: commands.Context, label: str, action, *, queued_message: bool = True):
+async def _run_manual_casino_command(ctx: commands.Context, label: str, action, *,
+                                     queued_message: bool = True, dashboard_site=None):
     """Queue one manual Selenium command without blocking Discord heartbeats.
 
     `action` receives `(proxy_ctx, proxy_channel)`. Any `await ctx.send()` or
@@ -680,16 +678,15 @@ async def _run_manual_casino_command(ctx: commands.Context, label: str, action, 
         await ctx.send("A bot restart is queued. Try this command again after reconnecting.")
         return
     _dashboard_browser_jobs += 1
-    site = manual_balance_site(getattr(ctx, "command", None))
+    site = dashboard_site or manual_balance_site(getattr(ctx, "command", None))
     _dashboard_event("manual_start", site)
     try:
-        return await _run_manual_casino_command_impl(ctx, label, action, queued_message=queued_message)
+        return await _run_manual_casino_command_impl(ctx, label, action, queued_message=queued_message, site=site)
     finally:
         _dashboard_browser_jobs -= 1
 
 
-async def _run_manual_casino_command_impl(ctx, label, action, *, queued_message):
-    site = manual_balance_site(getattr(ctx, "command", None))
+async def _run_manual_casino_command_impl(ctx, label, action, *, queued_message, site):
     if _casino_worker_busy():
         worker = _casino_worker_status()
         try:
@@ -710,7 +707,8 @@ async def _run_manual_casino_command_impl(ctx, label, action, *, queued_message)
     if not RUN_CASINOS_IN_WORKER_THREAD:
         try:
             _ensure_chrome_session(f"before manual {label}")
-            result = await _maybe_await(action(ctx, bot.get_channel(DISCORD_CHANNEL) or ctx.channel))
+            with shared_balance_run(site, driver):
+                result = await _maybe_await(action(ctx, bot.get_channel(DISCORD_CHANNEL) or ctx.channel))
             _dashboard_event("manual_done", site)
             return result
         except Exception as e:
@@ -721,7 +719,6 @@ async def _run_manual_casino_command_impl(ctx, label, action, *, queued_message)
             await ctx.send(f"⚠️ `{label}` error: `{type(e).__name__}: {e}`")
             return None
         finally:
-            _dashboard_capture_balance(manual_balance_site(getattr(ctx, "command", None)))
             _recover_if_unhealthy_after_job(f"manual {label}")
 
     main_loop = asyncio.get_running_loop()
@@ -734,6 +731,7 @@ async def _run_manual_casino_command_impl(ctx, label, action, *, queued_message)
             ctx,
             main_loop,
             action,
+            site,
         )
         _dashboard_event("manual_done", site)
         return result
@@ -1144,8 +1142,16 @@ def _monitor_chrome_commands(chrome_driver):
     original_execute = chrome_driver.execute
 
     def monitored_execute(command, params=None):
+        # Only normal top-level trips made by an existing job can trigger a
+        # passive same-site snapshot. This never issues a navigation or click.
+        target = params.get("url") if command == "get" and isinstance(params, dict) else None
         try:
-            return original_execute(command, params)
+            if target is not None:
+                shared_wallet_navigation(chrome_driver, target)
+            result = original_execute(command, params)
+            if target is not None:
+                shared_wallet_navigation(chrome_driver, target, completed=True)
+            return result
         except (WebDriverException, OSError) as exc:
             if _is_chrome_lifecycle_error(exc):
                 if not getattr(chrome_driver, "_casinoclaim_needs_restart", False):
@@ -3760,6 +3766,7 @@ async def debug_cmd(ctx, *, casino: str):
         ctx,
         f"debug:{key}",
         lambda pctx, channel: _debug_worker_flow(pctx, channel, key),
+        dashboard_site=key,
     )
 
 
@@ -4086,11 +4093,6 @@ def _restart_busy():
 
 _dashboard_restart = BotRestart(busy=_restart_busy, close=bot.close,
                                 exit_process=os._exit, record=_dashboard_event)
-
-
-def _dashboard_capture_balance(site):
-    if _dashboard is not None and site:
-        capture_shared_balance(site, driver)
 
 
 def _publish_dashboard_state():

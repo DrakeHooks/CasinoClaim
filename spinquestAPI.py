@@ -10,6 +10,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -140,6 +141,7 @@ async def spinquest_casino(ctx, driver, channel):
 # 3) After login: click the daily card + (if absent) read countdown
 # ───────────────────────────────────────────────────────────
 async def claim_spinquest_bonus(ctx, driver, channel):
+    checkpoint_wallet("spinquest", driver)
     # 3a) Navigate to lobby
     print("[SpinQuest] Navigating to lobby...")
     driver.get(LOBBY_URL)

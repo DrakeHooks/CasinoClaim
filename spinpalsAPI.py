@@ -7,6 +7,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -135,6 +136,7 @@ async def spinpals_casino(ctx, driver, channel):
 # 3) After login: click the daily card + claim buttons
 # ───────────────────────────────────────────────────────────
 async def claim_spinpals_bonus(ctx, driver, channel):
+    checkpoint_wallet("spinpals", driver)
     driver.get(STORE_URL)
     await asyncio.sleep(5)
 

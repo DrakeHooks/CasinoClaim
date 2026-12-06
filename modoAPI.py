@@ -21,7 +21,7 @@ import asyncio
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
-from balance_gatherer import balance_browser
+from balance_gatherer import balance_browser, checkpoint_wallet
 from urllib.parse import urlparse
 
 load_dotenv()
@@ -229,6 +229,8 @@ def _sb_session_flow(perform: str) -> Tuple[bool, str, Optional[str], str]:
                 return False, sb.get_current_url() or "", None, shot
 
             _save_auth_state()
+
+        checkpoint_wallet("modo", sb)
 
         # We’re on authed lobby in THIS session — take the single post-login screenshot now
         sb.save_screenshot(shot)

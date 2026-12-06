@@ -20,10 +20,10 @@ class BalanceWalletDOMTests(unittest.TestCase):
         fixture = r"""
 const scan = new Function('location', 'return function() {' + SCAN + '};');
 const profile = '<button aria-label="Open profile">Profile</button>';
-function check(body, opts={}) {
+function check(body, opts={}, expected='zulacasino.com') {
     const loc = {protocol:'https:',port:'',hostname:'www.zulacasino.com',pathname:'/lobby',...opts};
     document.querySelector('main').innerHTML = '<header>'+profile+body+'</header>';
-    return scan(loc).call({}, 'zulacasino.com');
+    return scan(loc).call({}, expected);
 }
 // The inner function's arguments[0] is the verified casino host.
 const values = [
@@ -40,6 +40,9 @@ const values = [
     check('<span>SC Balance: 75</span><div role="dialog"><h2>Payment method</h2></div>'),
     check('<div><p>Unplayed Sweeps Coins Balance</p><span>SC 7.2</span></div><div><p>Redeemable Sweeps Coins Balance</p><span>SC 3.1</span></div>'),
     check('<button><img alt="SC" width="12" height="12">0.65</button><div><p>Pending Sweeps Coins Balance</p><span>SC 7.2</span></div>'),
+    check('<output data-tid="sc-balance">0.71</output>'),
+    check('<p>Stake Cash balance: 3.25</p><p>Gold Coin balance: 782</p>',{hostname:'stake.us'},'stake.us'),
+    check('<p>Stake Cash balance: 3.25</p>',{hostname:'www.zulacasino.com'},'zulacasino.com'),
 ];
 document.getElementById('result').textContent = JSON.stringify(values);
 """
@@ -60,5 +63,5 @@ document.getElementById('result').textContent = JSON.stringify(values);
         self.assertEqual(actual, [
             {"balance": 123.45, "redeemable": 4.25}, {"balance": 0.65}, {}, {"balance": 1234.56},
             {"redeemable": 1}, {}, {}, None, None, None, None,
-            {"redeemable": 3.1}, {"balance": 0.65},
+            {"redeemable": 3.1}, {"balance": 0.65}, {"balance": 0.71}, {"balance": 3.25}, {},
         ])

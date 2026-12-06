@@ -8,6 +8,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -111,6 +112,7 @@ async def smilescasino_casino(ctx, driver, channel):
 # 3) Click Get Coins -> Click Daily Bonus -> Claim
 # ───────────────────────────────────────────────────────────
 async def claim_smilescasino_bonus(ctx, driver, channel):
+    checkpoint_wallet("smilescasino", driver)
     try:
         # 3a) Navigate to store
         print("[Smiles Casino] Reloading lobby.")

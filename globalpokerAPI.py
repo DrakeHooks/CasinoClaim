@@ -6,6 +6,7 @@ import re
 import os
 import asyncio
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -105,6 +106,7 @@ async def login_to_global_poker(driver, channel):
 
 # Function to claim Global Poker bonus after clicking "Get Coins" button
 async def claim_global_poker_bonus(ctx, driver, channel):
+    checkpoint_wallet("globalpoker", driver)
     try:
         # NEW: dismiss alert if it appears before we try clicking claim buttons
         await gp_dismiss_webgl_alert(driver, channel)

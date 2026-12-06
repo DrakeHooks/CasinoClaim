@@ -2,6 +2,7 @@
 # Casino Claim 2
 # Funrize API (always open modal; try Collect first; then report countdown; no false “claimed”)
 
+from balance_gatherer import checkpoint_wallet
 import os
 import re
 import asyncio
@@ -206,6 +207,7 @@ async def funrize_flow(ctx, driver, channel, *, _allow_login=True):
     if await _report_access_stop(driver, channel):
         return
 
+    checkpoint_wallet("funrize", driver)
     # 1) Open the daily reward modal via the card
     opened = False
     try:

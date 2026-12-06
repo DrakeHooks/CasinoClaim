@@ -11,7 +11,7 @@ from typing import Optional, Tuple, List
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
-from balance_gatherer import balance_browser
+from balance_gatherer import balance_browser, checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 
@@ -753,6 +753,7 @@ def run_claim_flow(sb: SB) -> str:
     sleep(2)
 
     close_popups(sb)
+    checkpoint_wallet("luckparty", sb)
 
     if not open_coin_store(sb):
         return "store_failed"

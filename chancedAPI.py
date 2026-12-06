@@ -3,6 +3,7 @@
 # Chanced API
 
 
+from balance_gatherer import checkpoint_wallet
 import re
 import os
 import asyncio
@@ -111,6 +112,7 @@ async def chanced_casino(ctx, driver, channel, credentials):
 
 # Function to claim the hourly bonus
 async def claim_chanced_bonus(ctx, driver, channel):
+    checkpoint_wallet("chanced", driver)
     try:
         # Navigate to the wallet and hourly bonus
         walletBtn = WebDriverWait(driver, 3).until(
