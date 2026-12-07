@@ -8,6 +8,7 @@ import re
 import os
 import asyncio
 import discord
+from balance_gatherer import checkpoint_wallet
 from dotenv import load_dotenv
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -126,6 +127,9 @@ async def claim_cashoomo_bonus(ctx, driver, channel):
         await asyncio.sleep(10)
     except Exception as e:
         print(f"Error: {e}")
+
+    # Record session context only. The shared runner scans after reporting.
+    checkpoint_wallet("cashoomo", driver)
 
     print("[Cashoomo] Attempting to click widget...")
     try:

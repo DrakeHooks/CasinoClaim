@@ -207,13 +207,14 @@ async def funrize_flow(ctx, driver, channel, *, _allow_login=True):
     if await _report_access_stop(driver, channel):
         return
 
-    checkpoint_wallet("funrize", driver)
     # 1) Open the daily reward modal via the card
     opened = False
     try:
         card = wait_clickable(driver, By.CLASS_NAME, CLAIM_CARD_CLASS, timeout=10)
         if await _report_access_stop(driver, channel):
             return
+        # Record session context only. Scan after the final Discord result.
+        checkpoint_wallet("funrize", driver)
         safe_click(driver, card)
         opened = True
         await asyncio.sleep(1.0)
