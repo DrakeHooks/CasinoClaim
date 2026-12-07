@@ -1440,7 +1440,7 @@ async def _run_smilescasino(channel):
 
 
 async def _run_dara(channel):
-    await dara_casino(None, driver, channel)
+    await dara_uc(None, channel)
 
 
 async def _run_jumbo(channel):
@@ -3366,7 +3366,7 @@ async def dara_cmd(ctx):
     await _run_manual_casino_command(
         ctx,
         "Dara",
-        lambda pctx, channel: dara_casino(pctx, driver, channel),
+        lambda pctx, channel: dara_uc(pctx, channel),
     )
 
 
@@ -3711,7 +3711,7 @@ async def _debug_worker_flow(ctx, channel, key: str):
         "globalpoker": lambda: global_poker(ctx, driver, channel),
         "jefebet": lambda: jefebet_casino(ctx, driver, channel),
         "smilescasino": lambda: smilescasino_casino(ctx, driver, channel),
-        "dara": lambda: dara_casino(ctx, driver, channel),
+        "dara": lambda: dara_uc(ctx, channel),
         "jumbo": lambda: jumbo_casino(ctx, driver, channel),
         "spree": lambda: spree_uc(ctx, channel),
         "chipnwin": lambda: chipnwin_casino(ctx, driver, channel),
