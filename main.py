@@ -210,6 +210,7 @@ api_modules = [
     "sportzinoAPI",
     "nolimitcoinsAPI",
     "smilescasinoAPI",
+    "daraAPI",
     "jumboAPI",
     "spreeAPI",
     "chipnwinAPI",
@@ -1438,6 +1439,10 @@ async def _run_smilescasino(channel):
     await smilescasino_casino(None, driver, channel)
 
 
+async def _run_dara(channel):
+    await dara_casino(None, driver, channel)
+
+
 async def _run_jumbo(channel):
     await jumbo_casino(None, driver, channel)
 
@@ -1563,6 +1568,7 @@ async def _run_fortunecoins(channel):
 casino_loop_entries: List[CasinoLoopEntry] = [
     CasinoLoopEntry("jefebet", "JefeBet", _run_jefebet, 120),
     CasinoLoopEntry("globalpoker", "GlobalPoker", _run_globalpoker, 120),
+    CasinoLoopEntry("dara", "Dara", _run_dara, 1440),
     CasinoLoopEntry("jumbo", "Jumbo", _run_jumbo, 480),
     CasinoLoopEntry("spree", "Spree", _run_spree, 120),
     CasinoLoopEntry("fortunewheelz", "Fortune Wheelz", _run_fortunewheelz, 120),
@@ -2356,6 +2362,7 @@ MANUAL_CASINO_COMMANDS = {
     "americanluck",
     "yaycasino",
     "realprize",
+    "dara",
     "jumbo",
     "spree",
     "chipnwin",
@@ -3353,6 +3360,16 @@ async def smilescasino_cmd(ctx):
     )
 
 
+@bot.command(name="dara")
+async def dara_cmd(ctx):
+    await ctx.send("Checking Dara for bonus...")
+    await _run_manual_casino_command(
+        ctx,
+        "Dara",
+        lambda pctx, channel: dara_casino(pctx, driver, channel),
+    )
+
+
 @bot.command(name="jumbo")
 async def jumbo_cmd(ctx):
     await ctx.send("Checking Jumbo for bonus...")
@@ -3694,6 +3711,7 @@ async def _debug_worker_flow(ctx, channel, key: str):
         "globalpoker": lambda: global_poker(ctx, driver, channel),
         "jefebet": lambda: jefebet_casino(ctx, driver, channel),
         "smilescasino": lambda: smilescasino_casino(ctx, driver, channel),
+        "dara": lambda: dara_casino(ctx, driver, channel),
         "jumbo": lambda: jumbo_casino(ctx, driver, channel),
         "spree": lambda: spree_uc(ctx, channel),
         "chipnwin": lambda: chipnwin_casino(ctx, driver, channel),
@@ -3972,9 +3990,9 @@ async def help_cmd(ctx):
 !chanced, !globalpoker, !crowncoins, !chumba, !modo, !zula,  
 !rollingriches, !jefebet, !spinpals, !spinquest, !funrize, !sportzino,  
 !fortunecoins, !nolimitcoins, !fortunewheelz, !stake, !dingdingding,
-!smilescasino, !yaycasino, !realprize, !luckyland, !jumbo, !spree,
-!chipnwin, !wildworld, !lonestar, !gains, !luckparty, !winbonanza,
-!stormrush, !scarletsands, !playtana, !cashoomo, !taofortune,
+!smilescasino, !yaycasino, !realprize, !luckyland, !dara, !jumbo,
+!spree, !chipnwin, !wildworld, !lonestar, !gains, !luckparty,
+!winbonanza, !stormrush, !scarletsands, !playtana, !cashoomo, !taofortune,
 !sweepjungle, !zumo, !jollysweeps, !sweepico, !sweepshark,
 
 Aliases:
