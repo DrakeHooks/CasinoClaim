@@ -9,6 +9,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -187,6 +188,7 @@ async def jollysweeps_casino(ctx, driver, channel):
 # ───────────────────────────────────────────────────────────
 
 async def claim_jollysweeps_bonus(ctx, driver, channel):
+    checkpoint_wallet("jollysweeps", driver)
 
     print("[Jolly Sweeps] Navigating to promotions...")
     try:

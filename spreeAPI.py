@@ -10,6 +10,7 @@ import asyncio
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
+from balance_gatherer import balance_browser, checkpoint_wallet
 
 # ───────────────────────────────────────────────────────────
 # Config & Constants
@@ -63,7 +64,7 @@ async def spree_uc(ctx, channel: discord.abc.Messageable):
     username, password = SPREE_CRED.split(":", 1)
 
     try:
-        with SB(uc=True, headed=True) as sb:
+        with balance_browser(SB(uc=True, headed=True), "spree") as sb:
 
             # 1a) Navigate to site
             print("[Spree] Navigating to site...")
@@ -116,6 +117,8 @@ async def spree_uc(ctx, channel: discord.abc.Messageable):
                 sb.wait(10)
             except Exception:
                 print("[Spree] Unable to refresh site.")
+
+            checkpoint_wallet("spree", sb)
 
             # 1d) Claim daily bonus
             print("[Spree] Attempting to claim daily bonus...")

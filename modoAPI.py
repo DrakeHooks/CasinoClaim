@@ -21,6 +21,7 @@ import asyncio
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
+from balance_gatherer import balance_browser, checkpoint_wallet
 from urllib.parse import urlparse
 
 load_dotenv()
@@ -171,7 +172,7 @@ def _sb_session_flow(perform: str) -> Tuple[bool, str, Optional[str], str]:
     """
     if ":" not in (MODO_CRED or ""):
         shot = _shot_path()
-        with SB(uc=True, test=True) as sb:
+        with balance_browser(SB(uc=True, test=True), "modo") as sb:
             sb.set_window_size(1920, 1080)
             sb.save_screenshot(shot)
         return False, "", None, shot
@@ -184,7 +185,7 @@ def _sb_session_flow(perform: str) -> Tuple[bool, str, Optional[str], str]:
 
     shot = _shot_path()
 
-    with SB(**sb_kwargs) as sb:
+    with balance_browser(SB(**sb_kwargs), "modo") as sb:
         sb.set_window_size(1920, 1080)
 
         # Fast-path if cache is fresh
@@ -228,6 +229,8 @@ def _sb_session_flow(perform: str) -> Tuple[bool, str, Optional[str], str]:
                 return False, sb.get_current_url() or "", None, shot
 
             _save_auth_state()
+
+        checkpoint_wallet("modo", sb)
 
         # We’re on authed lobby in THIS session — take the single post-login screenshot now
         sb.save_screenshot(shot)

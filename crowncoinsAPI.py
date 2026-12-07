@@ -12,6 +12,7 @@ import json
 import discord
 from datetime import timedelta
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
@@ -158,6 +159,7 @@ async def get_countdown(driver, bot, ctx, channel):
 # Standalone claim function 
 # ───────────────────────────────────────────────────────────
 async def claim_crown_bonus(driver, bot, ctx, channel):
+    checkpoint_wallet("crowncoins", driver)
     try:
         day1_btn_xpath = "/html/body/div[2]/div[6]/div[2]/div/div[3]/div"
         WebDriverWait(driver, 10).until(EC.element_to_be_clickable((By.XPATH, day1_btn_xpath))).click()

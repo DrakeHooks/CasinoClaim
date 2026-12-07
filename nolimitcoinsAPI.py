@@ -2,6 +2,7 @@
 # Casino Claim 2
 # NoLimitCoins API (claim → collect; countdown fallback; robust Google chooser tab-scan)
 
+from balance_gatherer import checkpoint_wallet
 import os
 import re
 import time
@@ -167,6 +168,7 @@ async def nolimitcoins_flow(ctx, driver, channel):
     await asyncio.sleep(2)
     dismiss_overlay(driver)
 
+    checkpoint_wallet("nolimitcoins", driver)
     # Step 1: Claim/Claim Reward button on store
     if not try_click_any(driver, CLAIM_REWARD_SELECTORS, timeout_each=5):
         cd = read_countdown_from_div(driver)

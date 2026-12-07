@@ -2,18 +2,22 @@
 # Casino Claim 2
 # Funrize API (always open modal; try Collect first; then report countdown; no false “claimed”)
 
+from balance_gatherer import checkpoint_wallet
 import os
 import re
 import asyncio
 import discord
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 from typing import Optional, Iterable
+
+from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
 
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import TimeoutException, ElementClickInterceptedException
+from selenium.common.exceptions import TimeoutException, ElementClickInterceptedException, WebDriverException
 
 # ───────────────────────────────────────────────────────────
 # Config & Constants
@@ -148,32 +152,81 @@ async def send_screenshot(channel: discord.TextChannel, driver, name="funrize.pn
         pass
 
 # ───────────────────────────────────────────────────────────
+# Website Access Status
+# ───────────────────────────────────────────────────────────
+async def _report_access_stop(driver, channel, *, before_navigation=False):
+    try:
+        url = urlsplit(driver.current_url)
+        on_site = (
+            url.scheme == "https"
+            and url.hostname in {"funrize.com", "www.funrize.com"}
+            and url.port in (None, 443)
+            and url.username is None
+            and url.password is None
+        )
+    except (ValueError, WebDriverException):
+        on_site = False
+    if not on_site:
+        if before_navigation:
+            return False
+        await channel.send("Funrize Stopped: Unexpected Navigation.")
+        return True
+    state = observe_site_access(driver)
+    if state == ACCESS_DENIED:
+        await channel.send("Funrize Access Blocked by Site. No further attempts this run.")
+    elif state == HUMAN_VERIFICATION:
+        await channel.send("[Funrize] Human Verification Required. No further attempts this run.")
+    else:
+        return False
+    return True
+
+
+async def _fall_back_to_login(ctx, driver, channel, allow_login):
+    if await _report_access_stop(driver, channel):
+        return
+    if allow_login:
+        await funrize_casino(ctx, driver, channel)
+    else:
+        await channel.send("Funrize Daily Bonus Unverified.")
+
+
+# ───────────────────────────────────────────────────────────
 # Flow: ALWAYS open modal → try Collect → else report countdown
 # ───────────────────────────────────────────────────────────
-async def funrize_flow(ctx, driver, channel):
+async def funrize_flow(ctx, driver, channel, *, _allow_login=True):
     """
     Behavior tweak: Funrize shows a countdown even when claimable,
     so we *do not* early-return on countdown. We *always* open the
     daily reward modal and attempt to click a Collect button first.
     Only if no Collect is clickable do we report the countdown.
     """
+    if await _report_access_stop(driver, channel, before_navigation=True):
+        return
     driver.get(STORE_URL)
     await asyncio.sleep(2)
+    if await _report_access_stop(driver, channel):
+        return
 
     # 1) Open the daily reward modal via the card
     opened = False
     try:
         card = wait_clickable(driver, By.CLASS_NAME, CLAIM_CARD_CLASS, timeout=10)
+        if await _report_access_stop(driver, channel):
+            return
+        # Record session context only. Scan after the final Discord result.
+        checkpoint_wallet("funrize", driver)
         safe_click(driver, card)
         opened = True
         await asyncio.sleep(1.0)
     except TimeoutException:
         # If card isn't found, we might be logged out. Fall back to login flow.
-        await funrize_casino(ctx, driver, channel)
+        await _fall_back_to_login(ctx, driver, channel, _allow_login)
         return
 
     # 2) Try to click a Collect button in the modal first (primary goal)
     if opened:
+        if await _report_access_stop(driver, channel):
+            return
         clicked = try_click_any_xpath(driver, COLLECT_XPATHS, timeout_each=5)
         if clicked:
             # Confirm: modal closes or at least not showing timer anymore
@@ -181,6 +234,9 @@ async def funrize_flow(ctx, driver, channel):
             if not closed:
                 # If modal didn't close, give it a moment and proceed
                 await asyncio.sleep(0.7)
+
+            if await _report_access_stop(driver, channel):
+                return
 
             # Light sanity check: if modal countdown is *still* visible, assume not claimable
             modal_cd = read_funrize_modal_countdown(driver)
@@ -194,6 +250,8 @@ async def funrize_flow(ctx, driver, channel):
             return
 
     # 3) No Collect found/clickable → report the most specific countdown we can see
+    if await _report_access_stop(driver, channel):
+        return
     modal_cd = read_funrize_modal_countdown(driver)
     if modal_cd:
         await channel.send(f"Next Funrize Bonus Available in: {modal_cd}")
@@ -204,8 +262,8 @@ async def funrize_flow(ctx, driver, channel):
         await channel.send(f"Next Funrize Bonus Available in: {page_cd}")
         return
 
-    # 4) If we get here, things are unusual (DOM changes, logged out, etc.) → try login
-    await funrize_casino(ctx, driver, channel)
+    # 4) Try the login fallback at most once per run.
+    await _fall_back_to_login(ctx, driver, channel, _allow_login)
 
 # ───────────────────────────────────────────────────────────
 # Login then retry flow
@@ -217,19 +275,29 @@ async def funrize_casino(ctx, driver, channel):
 
     username, password = FUNRIZE_CRED.split(":", 1)
 
+    if await _report_access_stop(driver, channel, before_navigation=True):
+        return
     driver.get(SITE_URL)
     await asyncio.sleep(2)
+    if await _report_access_stop(driver, channel):
+        return
 
     try:
         # Open login modal
         login_btn = wait_clickable(driver, By.CLASS_NAME, "login-btn", timeout=10)
+        if await _report_access_stop(driver, channel):
+            return
         safe_click(driver, login_btn)
         await asyncio.sleep(0.6)
+        if await _report_access_stop(driver, channel):
+            return
 
         email = wait_present(
             driver, By.XPATH,
             "/html/body/div[1]/div/div[1]/div/div/div/div[1]/div/div[2]/form/label[1]/div[2]/input", 10
         )
+        if await _report_access_stop(driver, channel):
+            return
         email.clear()
         email.send_keys(username)
         await asyncio.sleep(0.2)
@@ -238,34 +306,49 @@ async def funrize_casino(ctx, driver, channel):
             driver, By.XPATH,
             "/html/body/div[1]/div/div[1]/div/div/div/div[1]/div/div[2]/form/label[2]/div[2]/input", 10
         )
+        if await _report_access_stop(driver, channel):
+            return
         pw.clear()
         pw.send_keys(password, Keys.ENTER)
 
         await asyncio.sleep(2.5)
         # After login, go straight back to the modal-first flow
-        await funrize_flow(ctx, driver, channel)
+        if await _report_access_stop(driver, channel):
+            return
+        await funrize_flow(ctx, driver, channel, _allow_login=False)
 
     except TimeoutException:
-        await channel.send("Funrize login timed out, will retry later.")
+        if await _report_access_stop(driver, channel):
+            return
+        await channel.send("[Funrize] login timed out, will retry later.")
         await send_screenshot(channel, driver, "funrize_login_error.png")
 
 # ───────────────────────────────────────────────────────────
 # Standalone countdown reader (kept for parity with your other modules)
 # ───────────────────────────────────────────────────────────
 async def check_funrize_countdown(ctx, driver, channel):
+    if await _report_access_stop(driver, channel, before_navigation=True):
+        return
     driver.get(STORE_URL)
     await asyncio.sleep(2)
+    if await _report_access_stop(driver, channel):
+        return
     # Prefer modal countdown (it’s where Collect lives)
     try:
         card = wait_clickable(driver, By.CLASS_NAME, CLAIM_CARD_CLASS, timeout=5)
+        if await _report_access_stop(driver, channel):
+            return
         safe_click(driver, card)
         await asyncio.sleep(0.6)
+        if await _report_access_stop(driver, channel):
+            return
         modal_cd = read_funrize_modal_countdown(driver)
         if modal_cd:
             await channel.send(f"Next Funrize Bonus Available in: {modal_cd}")
             return
     except TimeoutException:
-        pass
+        if await _report_access_stop(driver, channel):
+            return
 
     page_cd = read_funrize_page_countdown(driver)
     if page_cd:

@@ -10,6 +10,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -118,6 +119,7 @@ async def scarletsands_casino(ctx, driver, channel):
 # ───────────────────────────────────────────────────────────
 
 async def claim_scarletsands_bonus(ctx, driver, channel):
+    checkpoint_wallet("scarletsands", driver)
     print("[Scarlet Sands] Navigating to promotions...")
     try:
         driver.get(PROMOTIONS_URL)

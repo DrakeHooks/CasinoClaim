@@ -3,14 +3,22 @@
 # Sportzino API (SeleniumBase UC)
 # Simple login, intelligent Progressive Daily Bonus candidacy, and verified claiming.
 
+import io
 import os
 import re
 import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 import discord
 from dotenv import load_dotenv
 from seleniumbase import SB
+from balance_gatherer import balance_browser, checkpoint_wallet
+from claim_state import reward_success_signatures
+from sportzino_rewards import REWARDS_DOM
 
 load_dotenv()
 
@@ -177,16 +185,14 @@ def _page_snapshot(sb: SB) -> Dict[str, str]:
                 && rect.height > 0;
         };
 
-        const visibleText = Array.from(document.querySelectorAll('body *'))
-            .filter(visible)
-            .map((el) => [
-                el.innerText || el.textContent || el.value || '',
-                el.getAttribute('aria-label') || '',
-                el.getAttribute('title') || '',
-                el.getAttribute('placeholder') || '',
-                el.getAttribute('data-testid') || ''
-            ].join(' '))
-            .join(' ');
+        const body = (document.body?.innerText || '').slice(0, 14000);
+        const cues = Array.from(document.querySelectorAll(
+            'header button,nav button,form input,[role="alert"],[role="status"],[aria-label],[placeholder]'
+        )).slice(0,300).filter(visible).map(el=>[
+            el.getAttribute('aria-label'),el.getAttribute('title'),
+            el.getAttribute('placeholder'),el.getAttribute('data-testid')
+        ].filter(Boolean).join(' ')).join(' ').slice(0,6000);
+        const visibleText = body + ' ' + cues;
 
         return {
             url: window.location.href || '',
@@ -296,46 +302,144 @@ def _is_authenticated(sb: SB) -> bool:
 # Screenshot helper
 # ───────────────────────────────────────────────────────────
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_STATUS_FIELDS = """
+const sensitive = 'input, textarea, select, [contenteditable], [role="textbox"], iframe, frame, object, embed';
+const fields = root => [
+    ...root.querySelectorAll(sensitive),
+    ...[...root.querySelectorAll('*')].flatMap(node => node.shadowRoot ? fields(node.shadowRoot) : []),
+];
+"""
+_STATUS_MASK = _STATUS_FIELDS + """
+// Stylesheet injection can be blocked by CSP. Set the element's CSSOM
+// property instead, then check the computed result before capturing.
+const token = arguments[0];
+const hidden = fields(document).map(element => [
+    element, element.style.getPropertyValue('opacity'), element.style.getPropertyPriority('opacity'),
+]);
+window[token] = { root: document.documentElement, hidden };
+for (const [element] of hidden) element.style.setProperty('opacity', '0', 'important');
+return true;
+"""
+_STATUS_MASK_ACTIVE = _STATUS_FIELDS + """
+const state = window[arguments[0]];
+return !!state && state.root === document.documentElement &&
+    fields(document).every(element => getComputedStyle(element).opacity === '0');
+"""
+_STATUS_RESTORE = """
+const token = arguments[0];
+const state = window[token];
+if (state) {
+    for (const [element, value, priority] of state.hidden) {
+        if (element.style.getPropertyValue('opacity') !== '0' ||
+            element.style.getPropertyPriority('opacity') !== 'important') continue;
+        if (value) element.style.setProperty('opacity', value, priority);
+        else element.style.removeProperty('opacity');
+    }
+    delete window[token];
+}
+"""
+
+def _on_screenshot_origin(sb: SB) -> bool:
+    try:
+        url = urlsplit(sb.get_current_url())
+        return (url.scheme == "https" and url.hostname in {"sportzino.com", "www.sportzino.com"}
+                and url.port in (None, 443) and url.username is None and url.password is None)
+    except Exception:
+        return False
+
+
+def _valid_png(image):
+    return isinstance(image, bytes) and len(image) > len(_PNG_SIGNATURE) and image.startswith(_PNG_SIGNATURE)
+
+
+def _capture_status_png(sb: SB):
+    if not _on_screenshot_origin(sb):
+        print("[Sportzino] Screenshot skipped: Sportzino page not confirmed")
+        return None
+    mask = "_ccSportzinoShot" + uuid4().hex
+    try:
+        if (sb.execute_script(_STATUS_MASK, mask) is not True or not _on_screenshot_origin(sb)
+                or sb.execute_script(_STATUS_MASK_ACTIVE, mask) is not True):
+            print("[Sportzino] Screenshot skipped: redaction could not be verified")
+            return None
+        try:
+            image = sb.driver.get_screenshot_as_png()
+        except Exception as error:
+            print(f"[Sportzino] WebDriver screenshot failed: {type(error).__name__}")
+            image = None
+        if not _valid_png(image):
+            if not _on_screenshot_origin(sb) or sb.execute_script(_STATUS_MASK_ACTIVE, mask) is not True:
+                return None
+            # SeleniumBase expects the filename and directory separately.
+            with tempfile.TemporaryDirectory(prefix="sportzino-shot-") as folder:
+                sb.save_screenshot("status.png", folder=folder)
+                image = (Path(folder) / "status.png").read_bytes()
+
+        if _valid_png(image) and _on_screenshot_origin(sb) and sb.execute_script(_STATUS_MASK_ACTIVE, mask) is True:
+            return image
+        print("[Sportzino] Screenshot discarded: invalid image or page/redaction changed during capture")
+    except Exception as error:
+        print(f"[Sportzino] Screenshot capture failed: {type(error).__name__}")
+    finally:
+        try:
+            sb.execute_script(_STATUS_RESTORE, mask)
+        except Exception:
+            pass
+    return None
+
+
 async def _send_screenshot(
     sb: SB,
     channel: discord.abc.Messageable,
     caption: str,
     prefix: str,
     discord_message: Optional[str] = None,
+    *,
+    last_safe: Optional[bytes] = None,
+    capture_current: bool = True,
 ):
-    """
-    Print all status/debug information to the worker console.
-
-    When discord_message is provided, send that exact final status to Discord,
-    followed by the screenshot. Other internal details remain console-only.
-    """
+    """Send one concise status with a masked screenshot when available."""
     print(caption)
-
-    fd, path = tempfile.mkstemp(
-        prefix=f"{prefix}_",
-        suffix=".png",
-        dir="/tmp",
+    status = discord_message or (
+        "Sportzino Login Failed." if "login" in prefix or "session_lost" in prefix
+        else "Sportzino Daily Bonus Unverified."
     )
-    os.close(fd)
+    image = _capture_status_png(sb) if capture_current else None
+    earlier = image is None and last_safe is not None
+    if earlier:
+        image = last_safe
+    if image:
+        with io.BytesIO(image) as payload:
+            filename = f"{prefix}_earlier.png" if earlier else f"{prefix}.png"
+            attachment = discord.File(payload, filename=filename)
+            try:
+                message = status + "\nScreenshot: earlier Sportzino screen." if earlier else status
+                await channel.send(message, file=attachment)
+            except discord.HTTPException as error:
+                # Discord may reject attachments when the bot lacks Attach Files.
+                print(f"[Sportzino] Discord screenshot upload rejected: HTTP {error.status}")
+            else:
+                return
+            finally:
+                attachment.close()
+    if status == "Sportzino Daily Bonus Unverified.":
+        status += ("\nDiscord rejected the screenshot attachment." if image else
+                   "\nNo safe Sportzino screenshot was available.")
+    await channel.send(status)
 
-    try:
-        sb.save_screenshot(path)
 
-        if discord_message:
-            await channel.send(discord_message)
+class _StatusEvidence:
+    """Keep at most one masked checkpoint, only for this browser run."""
 
-        await channel.send(file=discord.File(path))
-    except Exception as error:
-        print(f"[Sportzino][SCREENSHOT ERROR] {error}")
-    finally:
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-        except Exception as cleanup_error:
-            print(
-                "[Sportzino][SCREENSHOT CLEANUP ERROR] "
-                f"{cleanup_error}"
-            )
+    def __init__(self, sb, channel):
+        self.sb, self.channel, self.last_safe = sb, channel, None
+
+    def checkpoint(self):
+        self.last_safe = _capture_status_png(self.sb) or self.last_safe
+
+    async def send(self, *args, **kwargs):
+        await _send_screenshot(self.sb, self.channel, *args, last_safe=self.last_safe, **kwargs)
 
 
 # ───────────────────────────────────────────────────────────
@@ -971,239 +1075,63 @@ def _login(sb: SB, username: str, password: str) -> Dict[str, str]:
 # Lobby/rewards helpers
 # ───────────────────────────────────────────────────────────
 
-def _close_popups_before_rewards(sb: SB):
-    popup_locators = (
-        "/html/body/div[3]/div/div[1]/div/div/div/div[1]/div[2]/button",
-        "/html/body/div[3]/div/div[1]/div/div/button",
-        "/html/body/div[4]/div/div[1]/div/div/button",
-        "/html/body/div[5]/div/div[1]/div/div/button",
-        "/html/body/div[6]/div/div[1]/div/div/div/div[2]/button",
-        "//button[@aria-label='Close' or @aria-label='close']",
-        "//button[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'close')]",
-        "//button[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'dismiss')]",
-        "//button[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'got it')]",
-        "//div[contains(@class,'modal')]//button[contains(@class,'close')]",
-    )
+def _rewards_stage(sb):
+    row = _safe_js(sb, REWARDS_DOM, "observe")
+    return row.get("stage", "loading") if isinstance(row, dict) else "loading"
 
-    closed = 0
-    for _ in range(3):
-        if _try_click_any(sb, popup_locators, timeout_each=1.5):
-            closed += 1
-            sb.wait(0.4)
-        else:
-            break
 
-    if closed:
-        print(f"[Sportzino] Closed {closed} lobby popup(s).")
-
-    _handle_cookie_consent(sb)
-
+def _click_rewards_control(sb, action):
+    target = _safe_js(sb, REWARDS_DOM, action)
+    if target is None or isinstance(target, dict):
+        return False
     try:
-        sb.press_keys("body", "ESCAPE")
-    except Exception:
-        pass
+        # A native click still refuses to click through an overlay. Do not
+        # force JavaScript clicks or guess by absolute button position.
+        target.click()
+        return True
+    except Exception as error:
+        print(f"[Sportzino] {action} control was not clickable: {type(error).__name__}")
+        return False
+
+
+def _close_popups_before_rewards(sb: SB):
+    for _ in range(3):
+        if _rewards_stage(sb) not in {"promo", "inbox"} or not _click_rewards_control(sb, "dismiss"):
+            return
+        sb.wait(0.25)
 
 
 def _inbox_panel_open(sb: SB) -> bool:
-    """Detect the new header inbox panel (not merely its mail icon)."""
-    return bool(_safe_js(sb, r"""
-        const visible = e => {
-            if (!e) return false;
-            const s = getComputedStyle(e), r = e.getBoundingClientRect();
-            return s.display !== 'none' && s.visibility !== 'hidden' &&
-                r.width > 0 && r.height > 0;
-        };
-        const panels = document.querySelectorAll(
-            '[class*="header-inbox" i], [class*="inbox-panel" i], ' +
-            '[class*="inbox-modal" i], [data-sentry-component*="Inbox" i]'
-        );
-        return [...panels].some(el => {
-            if (!visible(el)) return false;
-            // Header icon itself does not constitute an opened inbox.
-            if (el.matches('button, a, [role="button"]')) return false;
-            if (el.closest('header') && el.getBoundingClientRect().height < 100)
-                return false;
-            const t = (el.innerText || '').toLowerCase();
-            return t.includes('inbox') || t.includes('message') ||
-                t.includes('notification') || el.getBoundingClientRect().height > 160;
-        });
-    """, default=False))
-
-
-def _close_inbox(sb: SB) -> bool:
-    """Try closing only the inbox; never click the header inbox button."""
-    if not _inbox_panel_open(sb):
-        return True
-    print('[Sportzino] New header inbox is open; closing before Coin Store.')
-    closed = bool(_safe_js(sb, r"""
-        const visible = e => {
-            const r = e.getBoundingClientRect(), s = getComputedStyle(e);
-            return r.width > 0 && r.height > 0 && s.display !== 'none';
-        };
-        const roots = [...document.querySelectorAll(
-            '[class*="inbox-panel" i], [class*="inbox-modal" i], ' +
-            '[class*="header-auth-inbox" i], [class*="header-inbox" i]'
-        )].filter(e => visible(e) && e.getBoundingClientRect().height > 100);
-        for (const root of roots) {
-            const button = [...root.querySelectorAll('button, [role="button"]')]
-                .find(e => visible(e) && /^(close|dismiss|x|×)$/i.test(
-                    [e.getAttribute('aria-label'), e.title, e.innerText]
-                    .filter(Boolean).join(' ').trim()
-                ));
-            if (button) { button.click(); return true; }
-        }
-        return false;
-    """, default=False))
-    if closed:
-        sb.wait(0.5)
-    if _inbox_panel_open(sb):
-        try:
-            sb.press_keys('body', 'ESCAPE')
-            sb.wait(0.5)
-        except Exception:
-            pass
-    return not _inbox_panel_open(sb)
-
-
-def _coin_store_candidates(sb: SB) -> list[Dict[str, Any]]:
-    """Select the *actual* Coin Store control, never a neighboring inbox button.
-
-    The screenshot identifies a DIV with the stable class
-    header-auth-coin-store-button-hide-on-mobile. Do not use absolute header
-    XPaths; insertion of the inbox shifted their positions.
-    """
-    result = _safe_js(sb, r"""
-        const visible = el => {
-            if (!el) return false;
-            const s = getComputedStyle(el), r = el.getBoundingClientRect();
-            return s.display !== 'none' && s.visibility !== 'hidden' &&
-                r.width > 0 && r.height > 0;
-        };
-        const norm = x => (x || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        const nodes = [...document.querySelectorAll(
-            '[class*="header-auth-coin-store-button" i], ' +
-            'header button, header a, header [role="button"], ' +
-            'nav button, nav a, [data-sentry-component*="CoinStore" i]'
-        )];
-        const seen = new Set(), candidates = [];
-        for (const node of nodes) {
-            const target = node.closest('[class*="header-auth-coin-store-button" i]') || node;
-            if (seen.has(target) || !visible(target)) continue;
-            seen.add(target);
-            const cls = norm(typeof target.className === 'string' ? target.className : '');
-            const own = norm(target.innerText || target.textContent ||
-                target.getAttribute('aria-label') || target.getAttribute('title') || '');
-            const component = norm(target.getAttribute('data-sentry-component'));
-            const combined = norm([cls, own, component].join(' '));
-            if (target.closest('[class*="inbox" i]') ||
-                /inbox|message|notification|add friend|hamburger|burger|menu/.test(combined)) continue;
-            const hasHeaderClass = cls.includes('header-auth-coin-store-button');
-            const explicitlyNamed = own.includes('coin store') ||
-                own.includes('get coins') || own.includes('free coins');
-            if (!hasHeaderClass && !explicitlyNamed) continue;
-            let score = 0, reasons = [];
-            if (hasHeaderClass) { score += 900; reasons.push('specific header Coin Store class'); }
-            if (own.includes('coin store')) { score += 500; reasons.push('Coin Store own label'); }
-            if (own.includes('get coins')) { score += 180; reasons.push('Get Coins own label'); }
-            if (component.includes('coinstore')) { score += 240; reasons.push('CoinStore component'); }
-            if (target.closest('header,nav,[class*="header-auth" i]')) score += 100;
-            if (/purchase|checkout|pay now/.test(own)) score -= 2000;
-            if (target.disabled || target.getAttribute('aria-disabled') === 'true') score -= 2000;
-            const id = `sportzino-store-${candidates.length}`;
-            target.setAttribute('data-sportzino-coin-store-id', id);
-            candidates.push({id,score,own:own.slice(0,100),reasons});
-        }
-        return candidates.sort((a,b) => b.score - a.score);
-    """, default=[])
-    return result if isinstance(result, list) else []
+    return _rewards_stage(sb) == "inbox"
 
 
 def _open_rewards(sb: SB) -> bool:
-    """Open Coin Store and verify it opened, with one guarded recovery."""
-    if _rewards_dialog_open(sb):
-        return True
-
-    for attempt in range(2):
-        if _inbox_panel_open(sb) and not _close_inbox(sb):
-            print('[Sportzino] Inbox could not be dismissed. Returning to lobby.')
-            sb.open(HOME_URL)
-            sb.wait(2)
-        candidates = _coin_store_candidates(sb)
-        print('[Sportzino] Coin Store candidate ranking:', candidates[:4])
-        for candidate in candidates:
-            if int(candidate.get('score', 0)) < 500:
-                continue
-            target = f"[data-sportzino-coin-store-id='{candidate['id']}']"
-            if not _force_click(sb, target, timeout=3):
-                continue
-            sb.wait(1.2)
-            if _rewards_dialog_open(sb):
-                print('[Sportzino] Confirmed Coin Store / free rewards view.')
-                return True
-            if _inbox_panel_open(sb):
-                print('[Sportzino] Unexpected inbox after store click: closing it.')
-                _close_inbox(sb)
+    """Wait for the real store and its daily panel, not just a header button."""
+    sent = False
+    opened_for = 0
+    for _ in range(22):
+        state = _rewards_stage(sb)
+        if state == "protected":
+            return False
+        if state == "rewards":
+            return True
+        if state in {"inbox", "promo"}:
+            _click_rewards_control(sb, "dismiss")
+        if sent:
+            opened_for += 1
+            # A late-mounted panel is normal. Never reload or click over a
+            # partial/unknown dialog while it is still opening.
+            if opened_for >= 16:
                 break
-            print('[Sportzino] Click did not open a confirmed Coin Store.')
-        if attempt == 0:
-            print('[Sportzino] Recovering Coin Store navigation once from lobby.')
-            sb.open(HOME_URL)
-            sb.wait(2)
-            _handle_cookie_consent(sb)
-
+        elif state == "lobby":
+            sent = _click_rewards_control(sb, "store")
+        sb.wait(0.45)
+    print(f"[Sportzino] Coin Store did not finish opening (last stage: {state}).")
     return False
 
+
 def _rewards_dialog_open(sb: SB) -> bool:
-    """Detect the visible Sportzino Coin Store / Claim Free Rewards dialog."""
-    return bool(
-        _safe_js(
-            sb,
-            r"""
-            const visible = (el) => {
-                if (!el) return false;
-                const style = window.getComputedStyle(el);
-                const rect = el.getBoundingClientRect();
-
-                return (
-                    style.display !== 'none' &&
-                    style.visibility !== 'hidden' &&
-                    style.opacity !== '0' &&
-                    rect.width > 0 &&
-                    rect.height > 0
-                );
-            };
-
-            const normalize = (value) => (value || '')
-                .replace(/\s+/g, ' ')
-                .trim()
-                .toLowerCase();
-
-            const roots = Array.from(document.querySelectorAll(
-                '.coin-store, .dialog-modal, [role="dialog"], ' +
-                '[class*="coin-store" i]'
-            )).filter(visible);
-
-            return roots.some((root) => {
-                const text = normalize(
-                    root.innerText || root.textContent || ''
-                );
-
-                return (
-                    text.includes('claim free rewards') ||
-                    (
-                        text.includes('coin store') &&
-                        text.includes('purchase store packs')
-                    ) || (
-                        text.includes('daily bonus') &&
-                        (text.includes('collect') || text.includes('claim')) &&
-                        root.querySelector('button, [role="button"]')
-                    )
-                );
-            });
-            """,
-            default=False,
-        )
-    )
+    return _rewards_stage(sb) == "rewards"
 
 
 def _visible_checkout_detected(sb: SB) -> bool:
@@ -1316,7 +1244,8 @@ def _daily_claim_candidates(sb: SB) -> list[Dict[str, Any]]:
             if (!coinRoot) continue;
             const dailyRoot = button.closest(
                 '.coin-store-free-rewards-row-item.daily-bonus, [class~="daily-bonus"], ' +
-                '[class*="serial-daily-bonus" i], [class*="progressive-daily" i]');
+                '[class*="serial-daily-bonus" i], [class*="progressive-daily" i], .daily-bonus-box-wrap, ' +
+            '[data-testid="new-daily-bonus"], [data-sentry-component="DailyBonusBox"]');
             const rewardCard = button.closest(
                 '.coin-store-free-rewards-card, .coin-store-free-rewards-row-item, ' +
                 '[class*="free-rewards-card" i]');
@@ -1326,7 +1255,11 @@ def _daily_claim_candidates(sb: SB) -> list[Dict[str, Any]]:
             for (let node = button.parentElement, depth = 0;
                  node && depth < 10 && node !== coinRoot; node = node.parentElement, depth++) {
                 const t = norm(node.innerText || node.textContent || '');
-                if (t.length <= 800 && /(?:progressive\s+)?daily\s+bonus/.test(t)) {
+                const heading = [...node.querySelectorAll('h2,h3,h4,[role="heading"]')].some(el=>
+                    visible(el) && /^(?:progressive )?daily bonus$/.test(norm(el.innerText)));
+                const localClaims = [...node.querySelectorAll('button,[role="button"]')].filter(el=>
+                    visible(el) && /^(?:collect|claim)(?:\s|$)/.test(norm(el.innerText || el.getAttribute('aria-label'))));
+                if (t.length <= 800 && heading && localClaims.length===1 && localClaims[0]===button) {
                     contextual = node; break;
                 }
             }
@@ -1345,7 +1278,7 @@ def _daily_claim_candidates(sb: SB) -> list[Dict[str, Any]]:
                 score += 220; reasons.push('Coin Store component');
             }
             if (dailyRoot) { score += 650; reasons.push('daily bonus DOM ancestor'); }
-            if (contextual) { score += 400; reasons.push('compact daily context'); }
+            if (contextual) { score += 525; reasons.push('unique claim with a local Daily Bonus heading'); }
             if (local.includes('progressive daily bonus')) {
                 score += 320; reasons.push('Progressive Daily Bonus label');
             } else if (local.includes('daily bonus')) {
@@ -1397,14 +1330,16 @@ def _click_daily_collect(sb: SB) -> Optional[Dict[str, Any]]:
         return None
     locator = f"[data-sportzino-daily-claim-id='{candidate['id']}']"
     # Revalidate before acting: stale controls / a different modal may now exist.
-    if not _rewards_dialog_open(sb) or _inbox_panel_open(sb):
+    if not _rewards_dialog_open(sb) or _visible_checkout_detected(sb):
         print('[Sportzino] Claim canceled: Coin Store no longer exclusively open.')
         return None
-    if _force_click(sb, locator, timeout=3):
-        print('[Sportzino] Clicked the verified Progressive Daily Bonus candidate.')
-        return candidate
-    print('[Sportzino] Candidate click did not complete; not clicking a random XPath.')
-    return None
+    try:
+        sb.find_element(locator, timeout=2).click()
+    except Exception as error:
+        print(f'[Sportzino] Daily Bonus click was not confirmed: {type(error).__name__}. Not retrying.')
+        return None
+    print('[Sportzino] Clicked the verified Progressive Daily Bonus candidate.')
+    return candidate
 
 def _daily_claim_observation(sb: SB) -> Dict[str, Any]:
     """Visible daily card metrics, never inferred from unrelated body text."""
@@ -1417,7 +1352,8 @@ def _daily_claim_observation(sb: SB) -> Dict[str, Any]:
         const norm = x => (x || '').replace(/\s+/g, ' ').trim();
         const containers = [...document.querySelectorAll(
             '.coin-store-free-rewards-row-item.daily-bonus, [class~="daily-bonus"], ' +
-            '[class*="serial-daily-bonus" i], [class*="progressive-daily" i]'
+            '[class*="serial-daily-bonus" i], [class*="progressive-daily" i], .daily-bonus-box-wrap, ' +
+            '[data-testid="new-daily-bonus"], [data-sentry-component="DailyBonusBox"]'
         )].filter(visible);
         const outerRoots = containers.filter(el => !containers.some(
             parent => parent !== el && parent.contains(el)));
@@ -1436,7 +1372,8 @@ def _daily_claim_observation(sb: SB) -> Dict[str, Any]:
             el => !fallbacks.some(parent => parent !== el && parent.contains(el)));
         const txt = roots.map(el => norm(el.innerText || el.textContent || '')).join(' | ');
         const buttons = roots.flatMap(root => [...root.querySelectorAll('button, [role="button"]')])
-            .filter(visible).filter(el => /^(collect|claim)(\s|$)/i.test(norm(el.innerText || el.textContent || '')));
+            .filter(visible).filter(el => /^(collect|claim)(\s|$)/i.test(
+                norm(el.innerText || el.getAttribute('aria-label') || '')));
         const enabled = buttons.filter(b => !b.disabled &&
             b.getAttribute('aria-disabled') !== 'true');
         const notices = [...document.querySelectorAll(
@@ -1458,7 +1395,10 @@ def _current_state(sb: SB) -> Dict[str, str]:
     if _is_login_page(sb):
         return { 'status':'login', 'reason':'Login page still visible',
                  'evidence':snapshot['url'] }
-    if _inbox_panel_open(sb):
+    stage = _rewards_stage(sb)
+    if stage == "protected":
+        return {"status":"protected", "reason":"Browser is on a protected or unexpected page", "evidence":""}
+    if stage == "inbox":
         return { 'status':'inbox', 'reason':'New inbox panel is open, not Coin Store',
                  'evidence':snapshot['url'] }
     if _visible_checkout_detected(sb):
@@ -1481,7 +1421,7 @@ def _current_state(sb: SB) -> Dict[str, str]:
     if _contains_any(daily, ('UNAVAILABLE', 'COME BACK TOMORROW', 'ALREADY CLAIMED')):
         return {'status':'unavailable', 'reason':'Daily Bonus card says unavailable',
                 'evidence':_short(daily, 140)}
-    if _rewards_dialog_open(sb):
+    if stage == "rewards":
         return {'status':'rewards', 'reason':'Coin Store rewards view is open',
                 'evidence':_short(daily, 140)}
     return {'status':'unknown', 'reason':'No recognizable rewards interface open',
@@ -1499,14 +1439,22 @@ def _wait_for_claim_result(
     for _ in range(loops):
         state = _current_state(sb)
         obs = _daily_claim_observation(sb)
-        if state['status'] in ('claimed', 'success', 'login', 'checkout', 'inbox'):
+        if state['status'] not in ('login', 'checkout', 'inbox', 'protected') and (
+            reward_success_signatures(sb) - before.get('successSignatures', set())
+        ):
+            return {'status':'success', 'reason':'New visible reward receipt',
+                    'evidence':'Scoped post-click confirmation'}
+        if state['status'] == 'success' and state.get('evidence') == before.get('preSuccessEvidence'):
+            state = {'status':'rewards', 'reason':'Pre-existing notification ignored', 'evidence':''}
+        if state['status'] in ('claimed', 'success', 'login', 'checkout', 'inbox', 'protected'):
             return state
         after_enabled = int(obs.get('enabledCollectCount', 0))
         after_roots = int(obs.get('dailyRootCount', 0))
         # Require both before/after daily card presence. An inbox/closed Coin
         # Store also makes Collect disappear, but does NOT prove a claim.
         if (before_enabled > 0 and before_roots > 0 and after_roots > 0 and
-                after_enabled == 0 and state['status'] == 'rewards'):
+                after_enabled == 0 and state['status'] == 'rewards' and
+                 int(obs.get('disabledCollectCount', 0)) > 0):
             stable_disabled += 1
         else:
             stable_disabled = 0
@@ -1518,13 +1466,28 @@ def _wait_for_claim_result(
                     'reason':'Daily Bonus card remained visible with Collect disabled',
                     'evidence':f'before_enabled={before_enabled} after_enabled={after_enabled}'}
         if state['status'] == 'unavailable':
-            # Could mean a successful claim was just processed or today's
-            # reward was unavailable. Do not repeat the request.
-            return state
+            # Give a delayed receipt time to render; no second click.
+            sb.wait(step)
+            continue
         sb.wait(step)
     return {'status':'unverified',
             'reason':'Claim clicked, but no reliable confirmation was observed',
             'evidence':'No automatic second click was performed'}
+
+@asynccontextmanager
+async def _report_browser_errors(channel):
+    # Catch a crash inside the context so Chrome is still available for the
+    # diagnostic; the browser is already closed in an outer exception handler.
+    with balance_browser(SB(uc=True, headed=True), "sportzino") as sb:
+        evidence = _StatusEvidence(sb, channel)
+        try:
+            yield sb, evidence
+        except Exception as error:
+            await evidence.send(
+                f"[Sportzino] Automation failed: {type(error).__name__}",
+                "sportzino_error",
+            )
+
 
 async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
     """
@@ -1534,8 +1497,8 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
     - The surrounding command/worker may send its normal launch messages.
     - On success, send: Sportzino Daily Bonus Claimed!
     - When unavailable, send: Sportzino Daily Bonus Unavailable.
-    - Send the final screenshot after the status message.
-    - All other claim details, scoring, and errors are printed locally.
+    - Attach a masked screenshot to the final status when safe to capture.
+    - Detailed scoring and errors are printed locally.
 
     Claim safety:
     - Scores every visible Collect/Claim control.
@@ -1554,25 +1517,21 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
         return
 
     username, password = SPORTZINO_CRED.split(":", 1)
-    sb: Optional[SB] = None
-
     try:
-        with SB(uc=True, headed=True) as sb:
+        async with _report_browser_errors(channel) as (sb, evidence):
             # ── Step 1: login ──
 
             login_result = _login(sb, username, password)
             print(f"[Sportzino] Login result: {login_result}")
 
             if login_result["status"] != "authenticated":
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
+                await evidence.send(
+                                        (
                         "[Sportzino] Login did not complete — "
                         f"{login_result['reason']}. "
                         "Not attempting a claim."
                     ),
-                    "sportzino_login_failed",
+                    "sportzino_login_failed", capture_current=False,
                 )
                 return
 
@@ -1603,17 +1562,19 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             _close_popups_before_rewards(sb)
 
             if _is_login_page(sb):
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
+                await evidence.send(
+                                        (
                         "[Sportzino] Login session did not persist after "
                         "the lobby redirect."
                     ),
-                    "sportzino_session_lost",
+                    "sportzino_session_lost", capture_current=False,
                 )
                 return
 
+            # Keep a masked lobby view in case rewards navigation loses the
+            # tab or leaves Sportzino before the final diagnostic.
+            evidence.checkpoint()
+            checkpoint_wallet("sportzino", sb)
             opened_rewards = _open_rewards(sb)
 
             if not opened_rewards:
@@ -1623,23 +1584,18 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                     f"Current state: {state}"
                 )
 
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
+                await evidence.send(
+                                        (
                         "[Sportzino] Coin Store was not found after "
                         "confirmed login."
                     ),
                     "sportzino_rewards_missing",
+                    capture_current=state.get("status") not in {"protected", "checkout", "login"},
                 )
                 return
 
-            sb.wait(4)
-            _handle_cookie_consent(sb)
-
             if not _rewards_dialog_open(sb):
-                await _send_screenshot(sb, channel,
-                    '[Sportzino] Coin Store is not visible; aborting safely.',
+                await evidence.send('[Sportzino] Coin Store is not visible; aborting safely.',
                     'sportzino_store_unconfirmed')
                 return
 
@@ -1647,8 +1603,19 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
             # ── Step 3: inspect the Progressive Daily Bonus ──
 
+            # The modal can open before the rewards card hydrates. Keep
+            # polling the confirmed surface (not the wallet or the lobby).
+            for _ in range(12):
+                if not _rewards_dialog_open(sb):
+                    break
+                pending = _daily_claim_observation(sb)
+                if pending.get("enabledCollectCount") or _contains_any(pending.get("dailyText", ""), CLAIMED_MARKERS):
+                    break
+                sb.wait(0.35)
             pre_state = _current_state(sb)
             before = _daily_claim_observation(sb)
+            before['successSignatures'] = reward_success_signatures(sb)
+            before['preSuccessEvidence'] = pre_state.get('evidence') if pre_state['status'] == 'success' else None
 
             print(f"[Sportzino] Pre-claim state: {pre_state}")
             print(
@@ -1657,38 +1624,31 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             )
 
             if pre_state["status"] == "login":
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    "[Sportzino] Login expired before the claim could run.",
-                    "sportzino_login_expired",
+                await evidence.send(
+                                        "[Sportzino] Login expired before the claim could run.",
+                    "sportzino_login_expired", capture_current=False,
                 )
                 return
 
             # Checkout is now based only on an actually visible payment dialog.
-            if pre_state["status"] == "checkout":
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
-                        "[Sportzino] A visible checkout/payment dialog was "
-                        "detected. No claim button was clicked."
+            if pre_state["status"] in {"checkout", "protected"}:
+                await evidence.send(
+                                        (
+                        "[Sportzino] The browser reached a protected page. "
+                        "No claim button was clicked."
                     ),
-                    "sportzino_checkout_pre",
+                    "sportzino_checkout_pre", capture_current=False,
                 )
                 return
 
             if pre_state["status"] == "inbox":
-                await _send_screenshot(sb, channel,
-                    '[Sportzino] Inbox interrupted rewards navigation. No claim attempted.',
+                await evidence.send('[Sportzino] Inbox interrupted rewards navigation. No claim attempted.',
                     'sportzino_inbox_interrupted')
                 return
 
-            if pre_state["status"] in ("claimed", "unavailable"):
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    "Sportzino Daily Bonus Unavailable.",
+            if pre_state["status"] in ("claimed", "unavailable") and not before.get("enabledCollectCount"):
+                await evidence.send(
+                                        "Sportzino Daily Bonus Unavailable.",
                     "sportzino_already_claimed",
                     discord_message="Sportzino Daily Bonus Unavailable.",
                 )
@@ -1696,6 +1656,9 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
             # ── Step 4: candidate scoring and guarded click ──
 
+            # Keep the verified rewards view before the click can replace it
+            # or invalidate the driver. Never attach it as the current screen.
+            evidence.checkpoint()
             clicked_candidate = _click_daily_collect(sb)
 
             if clicked_candidate is None:
@@ -1716,13 +1679,11 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                     after_scan.get('collectCount', 0) > 0 and
                     after_scan.get('enabledCollectCount', 0) == 0
                 ):
-                    await _send_screenshot(sb, channel,
-                        'Sportzino Daily Bonus Unavailable.',
+                    await evidence.send('Sportzino Daily Bonus Unavailable.',
                         'sportzino_no_safe_claim',
                         discord_message='Sportzino Daily Bonus Unavailable.')
                 else:
-                    await _send_screenshot(sb, channel,
-                        '[Sportzino] No verified daily bonus button found; check screenshot.',
+                    await evidence.send('[Sportzino] No verified daily bonus button found; check screenshot.',
                         'sportzino_no_verified_claim')
                 return
 
@@ -1737,49 +1698,40 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             print(f"[Sportzino] Final claim result: {result}")
 
             if result["status"] in ("success", "claimed"):
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    "Sportzino Daily Bonus Claimed!",
+                await evidence.send(
+                                        "Sportzino Daily Bonus Claimed!",
                     "sportzino_claimed",
                     discord_message="Sportzino Daily Bonus Claimed!",
                 )
                 return
 
             if result["status"] in ('inbox', 'unavailable'):
-                await _send_screenshot(sb, channel,
-                    '[Sportzino] Claim result not confirmed; state: ' + result['status'],
+                await evidence.send('[Sportzino] Claim result not confirmed; state: ' + result['status'],
                     'sportzino_post_claim_uncertain')
                 return
 
-            if result["status"] == "checkout":
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
-                        "[Sportzino] Claim interaction opened a visible "
-                        "checkout/payment dialog. Not marking as claimed."
+            if result["status"] in {"checkout", "protected"}:
+                await evidence.send(
+                                        (
+                        "[Sportzino] The browser reached a protected page "
+                        "after the claim attempt. Not marking as claimed."
                     ),
-                    "sportzino_checkout_false_positive",
+                    "sportzino_checkout_false_positive", capture_current=False,
                 )
                 return
 
             if result["status"] == "login":
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    (
+                await evidence.send(
+                                        (
                         "[Sportzino] Login expired immediately after the "
                         "claim interaction."
                     ),
-                    "sportzino_post_click_login",
+                    "sportzino_post_click_login", capture_current=False,
                 )
                 return
 
-            await _send_screenshot(
-                sb,
-                channel,
-                (
+            await evidence.send(
+                                (
                     "[Sportzino] The Progressive Daily Bonus button was "
                     "clicked, but the claim could not be verified."
                 ),
@@ -1787,19 +1739,5 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             )
 
     except Exception as error:
-        print(f"[Sportzino][ERROR] Exception during automation: {error}")
-
-        try:
-            if sb is not None:
-                await _send_screenshot(
-                    sb,
-                    channel,
-                    f"[Sportzino][ERROR] Automation crashed: {error}",
-                    "sportzino_error",
-                )
-        except Exception as reporting_error:
-            print(
-                "[Sportzino][ERROR] Failed while reporting crash: "
-                f"{reporting_error}"
-            )
-
+        print(f"[Sportzino] Browser or status delivery failed: {type(error).__name__}")
+        await channel.send("Sportzino Daily Bonus Unverified.\nBrowser or status delivery failed.")

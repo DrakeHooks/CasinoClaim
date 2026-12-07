@@ -1,0 +1,16 @@
+# Optional overlay; requires Docker Compose 2.24.4+ for !override.
+services:
+  casino-bot:
+    # Remove the base file's public, unauthenticated VNC listener.
+    ports: !override
+      - "127.0.0.1:8787:8787"
+    env_file: !override
+      - ./dashboard-secrets/.env
+    environment:
+      DASHBOARD_HOST: "0.0.0.0"
+      DASHBOARD_PORT: "8787"
+      DASHBOARD_ENV_PATH: "/run/casinoclaim/secrets/.env"
+      DASHBOARD_STATE_PATH: "/config/dashboard-state.json"
+    volumes:
+      # Mount the directory, not the file: atomic writes replace the file.
+      - ./dashboard-secrets:/run/casinoclaim/secrets:rw

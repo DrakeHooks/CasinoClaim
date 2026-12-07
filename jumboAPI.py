@@ -7,13 +7,16 @@
 import re
 import os
 import asyncio
+from urllib.parse import urlsplit
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import TimeoutException, NoSuchElementException, ElementClickInterceptedException
+from selenium.common.exceptions import TimeoutException, NoSuchElementException, WebDriverException
+from site_access import observe_site_access
 
 
 # ───────────────────────────────────────────────────────────
@@ -28,6 +31,7 @@ LOGIN_URL = "https://www.jumbo88.com/login"
 LOBBY_URL = "https://jumbo88.com/games"
 REWARDS_URL = "https://jumbo88.com/rewards"
 ACTIVE_URL = "https://jumbo88.com/rewards/active"
+CHALLENGES_URL = "https://jumbo88.com/challenges"
 
 LOGIN_BUTTON_XPATH = "//button[contains(@class, 'inline-flex items-center justify-center') and text()='Login']"
 EMAIL_INPUT_XPATH = "//input[@type='email']"
@@ -115,6 +119,198 @@ async def _send_screenshot(channel, driver, message, filename):
 
 
 # ───────────────────────────────────────────────────────────
+# Daily Rewards streak countdown (read-only)
+# ───────────────────────────────────────────────────────────
+
+_DAILY_STREAK_DOM = r"""
+if (!['https://jumbo88.com', 'https://www.jumbo88.com'].includes(location.origin) ||
+    !/^\/challenges\/?$/.test(location.pathname)) return null;
+
+const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+const visible = node => {
+    if (!node.getClientRects().length || node.closest('[hidden],[aria-hidden="true"],[inert]')) return false;
+    if (typeof node.checkVisibility === 'function' && !node.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})) return false;
+    const style = getComputedStyle(node);
+    return style.visibility === 'visible' && style.opacity !== '0';
+};
+const label = node => clean(node.innerText || node.textContent).toLowerCase();
+const viewButtons = root => [...root.querySelectorAll('button,a,[role="button"]')].filter(
+    el => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
+        (label(el) === 'view streak' || clean(el.getAttribute('aria-label')).toLowerCase() === 'view streak')
+);
+const nextIn = /^next reward in(?=\s|$)/i;
+const unlockSeconds = node => {
+    // The title in this UI uses the browser's local clock, not UTC.
+    const title = clean(node.getAttribute('title'));
+    const match = title.match(/^unlocks\s+(\d{1,2})\/(\d{1,2})\/(\d{4}),\s*(\d{1,2}):(\d{2}):(\d{2})\s+([ap]m)$/i);
+    if (!match) return null;
+    const [,m,d,y,h,mins,secs,period] = match;
+    if (+h < 1 || +h > 12 || +mins > 59 || +secs > 59) return null;
+    const hours = (+h % 12) + (period.toLowerCase() === 'pm' ? 12 : 0);
+    const date = new Date(+y, +m-1, +d, hours, +mins, +secs);
+    if (date.getFullYear() !== +y || date.getMonth() !== +m-1 ||
+        date.getDate() !== +d || date.getHours() !== hours) return null;
+    return Math.ceil((date.getTime() - Date.now()) / 1000);
+};
+
+const headings = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"],strong,p,span,div')]
+    .filter(el => label(el) === 'daily rewards' && visible(el) &&
+        ![...el.children].some(child => visible(child) && label(child) === 'daily rewards'));
+const candidates = new Map();
+for (const heading of headings) {
+    let root = heading.parentElement;
+    for (let depth=0; root && depth<7 && !root.matches('html,body,main'); depth++, root=root.parentElement) {
+        // Never let an ancestor that contains a second Daily Rewards panel
+        // mix its timer with the active card or dialog.
+        if (headings.some(other => other !== heading && root.contains(other))) break;
+        const strips = [...root.querySelectorAll('[data-testid="challenge-step-strip"]')].filter(visible);
+        const controls = viewButtons(root);
+        const dialog = root.closest('dialog[open],[role="dialog"],[aria-modal="true"]');
+        const progress = /\bday [1-7] of 7\b/i.test(root.innerText || '');
+        if (!(strips.length || controls.length === 1 || (dialog && progress))) continue;
+        const scopes = [...strips, root];
+        const nodes = scopes.flatMap(scope =>
+            [...scope.querySelectorAll('span,[title],time,p,div')].filter(el =>
+                visible(el) && nextIn.test(clean(el.innerText || '')) && clean(el.innerText).length <= 85
+            )
+        );
+        const unique = [...new Set(nodes)];
+        const timers = unique.filter(el =>
+            !unique.some(other => other !== el && el.contains(other)) || /^unlocks\b/i.test(el.title || '')
+        ).map(el => ({text: clean(el.innerText), exact: unlockSeconds(el)}));
+        // The heading can sit one wrapper above the progress and two above
+        // the button. Prefer the nearest ancestor with real timer evidence.
+        if (timers.length || dialog || strips.length || controls.length === 1) {
+            candidates.set(root, {
+                timers, score: (dialog ? 8 : 0) + (strips.length === 1 ? 4 : 0) + (progress ? 2 : 0),
+                view: !dialog && controls.length === 1 ? controls[0] : null, dialog: !!dialog
+            });
+            if (timers.length || controls.length === 1 || dialog) break;
+        }
+    }
+}
+const rows = [...candidates.values()];
+const insideDialog = rows.some(row => row.dialog);
+const eligible = rows.filter(row => !insideDialog || row.dialog);
+const timers = eligible.filter(row => row.timers.length);
+if (timers.length) {
+    const best = Math.max(...timers.map(row => row.score));
+    return {timers: timers.filter(row => row.score === best).flatMap(row => row.timers), view: null};
+}
+const views = [...new Set(eligible.map(row => row.view).filter(Boolean))];
+return {timers: [], view: views.length === 1 ? views[0] : null};
+"""
+
+_NEXT_REWARD = re.compile(r"^next reward in\s+(.+)$", re.IGNORECASE)
+_DURATION = re.compile(
+    r"(?:(\d{1,2})\s*(?:hours?|hrs?|h)\s*)?"
+    r"(?:(\d{1,2})\s*(?:minutes?|mins?|m)\s*)?"
+    r"(?:(\d{1,2})\s*(?:seconds?|secs?|s)\s*)?",
+    re.IGNORECASE,
+)
+_MAX_STREAK_SECONDS = 26 * 3600
+
+
+def _streak_duration(text):
+    match = _NEXT_REWARD.fullmatch(" ".join(text.split())) if isinstance(text, str) else None
+    if not match:
+        return None
+    value = match[1].strip()
+    timer = re.fullmatch(r"(\d{1,2})\s*:\s*(\d{1,2})(?:\s*:\s*(\d{1,2}))?", value)
+    if timer:
+        # HH:MM:SS or MM:SS if the hours field is absent.
+        groups = timer.groups()
+        h, m, s = map(int, groups if groups[2] is not None else ("0", *groups[:2]))
+    else:
+        timer = _DURATION.fullmatch(value)
+        if not timer or not any(timer.groups()):
+            return None
+        h, m, s = (int(n or 0) for n in timer.groups())
+    if m > 59 or s > 59 or h * 3600 + m * 60 + s > _MAX_STREAK_SECONDS:
+        return None
+    return h * 3600 + m * 60 + s
+
+
+def _choose_streak_timer(raw):
+    """Prefer a plausible exact deadline consistent with the visible timer."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("timers"), list):
+        return None
+    exacts, readings = [], []
+    for row in raw["timers"]:
+        if not isinstance(row, dict):
+            continue
+        text = row.get("text")
+        if not isinstance(text, str) or not _NEXT_REWARD.fullmatch(" ".join(text.split())):
+            continue
+        visible = _streak_duration(text)
+        exact = row.get("exact")
+        if type(exact) is int:
+            if not 0 < exact <= _MAX_STREAK_SECONDS:
+                return None
+            if visible is not None and abs(exact - visible) > 119:
+                return None
+            exacts.append(exact)
+        if visible is not None:
+            readings.append(visible)
+    values = exacts + readings
+    if not values or max(values) - min(values) > 119:
+        return None
+    seconds = min(exacts or readings)
+    if seconds <= 0:
+        return None
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def _on_jumbo(driver, *, challenges=False):
+    url = urlsplit(driver.current_url)
+    return (url.scheme == "https" and url.hostname in {"jumbo88.com", "www.jumbo88.com"}
+            and url.port in (443, None) and url.username is None and url.password is None
+            and (url.path.rstrip("/") == "/challenges" if challenges else url.path.rstrip("/") != "/login"))
+
+
+async def _read_streak_countdown(driver):
+    if not _on_jumbo(driver) or observe_site_access(driver):
+        return None
+    driver.get(CHALLENGES_URL)
+    opened = False
+    for i in range(16):
+        if not _on_jumbo(driver, challenges=True) or observe_site_access(driver):
+            return None
+        raw = driver.execute_script(_DAILY_STREAK_DOM)
+        timer = _choose_streak_timer(raw)
+        if timer and _on_jumbo(driver, challenges=True):
+            return timer
+        # Give the card time to render. If needed, open only its view-only
+        # details control with a normal WebDriver click, never a JS click.
+        if (i >= 5 and not opened and isinstance(raw, dict) and raw.get("view") is not None
+                and _on_jumbo(driver, challenges=True) and not observe_site_access(driver)):
+            opened = True
+            try:
+                raw["view"].click()
+            except WebDriverException:
+                pass
+        if i < 15:
+            await asyncio.sleep(0.4)
+    return None
+
+
+async def _claim_and_report_streak(ctx, driver, channel):
+    try:
+        await claim_jumbo_bonus(ctx, driver, channel)
+    finally:
+        try:
+            timer = await _read_streak_countdown(driver)
+            if timer:
+                await channel.send(f"Next Jumbo Bonus Available in: {timer}")
+            else:
+                print("[Jumbo] No verified Daily Rewards streak countdown.")
+        except (ValueError, WebDriverException) as error:
+            print(f"[Jumbo] Countdown unavailable: {type(error).__name__}")
+
+
+# ───────────────────────────────────────────────────────────
 # 1) Login Flow
 # ───────────────────────────────────────────────────────────
 
@@ -131,7 +327,7 @@ async def jumbo_casino(ctx, driver, channel):
 
     if _is_logged_in(driver):
         print("[Jumbo] Already logged in.")
-        await claim_jumbo_bonus(ctx, driver, channel)
+        await _claim_and_report_streak(ctx, driver, channel)
         return
 
     print("[Jumbo] Attempting to login...")
@@ -174,7 +370,7 @@ async def jumbo_casino(ctx, driver, channel):
         except Exception as e:
             print(f"[Jumbo] Submit failed: {e}")
 
-        await claim_jumbo_bonus(ctx, driver, channel)
+        await _claim_and_report_streak(ctx, driver, channel)
 
     except TimeoutException as e:
         print(f"[Jumbo] Login timeout: {e}")
@@ -192,6 +388,7 @@ async def jumbo_casino(ctx, driver, channel):
 # ───────────────────────────────────────────────────────────
 
 async def claim_jumbo_bonus(ctx, driver, channel):
+    checkpoint_wallet("jumbo", driver)
 
     print("[Jumbo] Navigating to rewards...")
     try:

@@ -7,6 +7,7 @@ import asyncio
 from typing import Optional, List
 
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -205,6 +206,7 @@ async def jefebet_casino(ctx, driver, channel):
 # Claim Function
 # ────────────────────────────────────────────────────────────
 async def claim_jefebet_bonus(ctx, driver, channel):
+    checkpoint_wallet("jefebet", driver)
     try:
         print("[JefeBet] Checking popups before claim…")
         # Quick best-effort close

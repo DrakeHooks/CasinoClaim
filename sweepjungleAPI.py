@@ -9,6 +9,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -190,6 +191,7 @@ async def sweepjungle_casino(ctx, driver, channel):
 # ───────────────────────────────────────────────────────────
 
 async def claim_sweepjungle_bonus(ctx, driver, channel):
+    checkpoint_wallet("sweepjungle", driver)
 
     print("[SweepJungle] Attemping to close best deal modal...")
     try:

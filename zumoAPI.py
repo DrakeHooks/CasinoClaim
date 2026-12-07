@@ -9,6 +9,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -177,7 +178,8 @@ async def zumo_casino(ctx, driver, channel):
 # 2) Claim Bonus
 # ───────────────────────────────────────────────────────────
 
-async def claim_zumo_bonus(ctx, driver, channel):      
+async def claim_zumo_bonus(ctx, driver, channel):
+    checkpoint_wallet("zumo", driver)
 
     print("[Zumo] Attemping to close zumo shop modal...")
     try:

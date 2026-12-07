@@ -1,0 +1,262 @@
+'use strict';
+
+(() => {
+  const create = (tag, attrs = {}, text = '') => {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    node.textContent = text;
+    return node;
+  };
+  const limit = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
+  const pinnable = id => id === 'logs' || id === 'balance-movement';
+  const tidy = (rows) => Array.isArray(rows) ? rows.filter(x => x && typeof x.id === 'string' &&
+    Number.isInteger(x.width) && Number.isInteger(x.height)).map(({id,width,height,pinned}) => ({
+      id, width:limit(width,3,12), height:limit(height,1,8), ...(pinnable(id) && pinned === true ? {pinned:true} : {}),
+    })) : [];
+
+  class Workbench {
+    constructor(page, {onSaved = () => {}, onError = () => {}} = {}) {
+      this.page = page;
+      this.board = document.querySelector('#workbench');
+      this.edit = document.querySelector('#layout-edit');
+      this.actions = document.querySelector('#layout-actions');
+      this.status = document.querySelector('#layout-status');
+      this.onSaved = onSaved;
+      this.onError = onError;
+      this.saved = [];
+      this.rows = [];
+      this.editing = false;
+      this.busy = false;
+      this.edit.addEventListener('click', () => this.setEditing(true));
+      document.querySelector('#layout-cancel').addEventListener('click', () => this.setEditing(false));
+      document.querySelector('#layout-reset').addEventListener('click', () => {
+        this.rows = this.defaults();
+        this.apply();
+        this.announce('Default layout preview. Save layout to keep it.');
+      });
+      document.querySelector('#layout-save').addEventListener('click', () => this.store());
+      this.board.addEventListener('keydown', event => {
+        if (this.editing && event.key === 'Escape' && !this.gesture) {
+          this.setEditing(false);
+        }
+      });
+      this.apply();
+    }
+
+    tiles() { return [...this.board.querySelectorAll(':scope > [data-widget]')]; }
+
+    defaults() {
+      return this.tiles().sort((a,b) => Number(a.dataset.rank)-Number(b.dataset.rank))
+        .map(tile => ({id:tile.dataset.widget, width:limit(Number(tile.dataset.width)||4,3,12),
+          height:limit(Number(matchMedia('(max-width: 720px)').matches && tile.dataset.mobileHeight || tile.dataset.height)||3,1,8)}));
+    }
+
+    sync(workspace) {
+      if (!this.editing) this.saved = tidy(workspace?.[this.page]);
+      this.apply();
+    }
+
+    arrange(rows) {
+      const defaults = this.defaults();
+      const current = new Map(defaults.map(item => [item.id,item]));
+      const result = [];
+      // Upgrade a saved dashboard without reshuffling its sites or charts. Live
+      // logs take the old configuration tile's slot and size; its shortcut goes below.
+      if (this.page === 'home' && current.has('logs') &&
+          rows.some(item => item.id === 'config') && !rows.some(item => item.id === 'logs')) {
+        rows = rows.map(item => item.id === 'config' ? {...item, id: 'logs'} : item);
+      }
+      for (const item of rows) {
+        if (!current.has(item.id)) continue;
+        result.push(item);
+        current.delete(item.id);
+      }
+      return [...result,...current.values()];
+    }
+
+    apply() {
+      this.rows = this.arrange(this.editing ? this.rows : this.saved);
+      const tiles = new Map(this.tiles().map(tile => [tile.dataset.widget,tile]));
+      let next = this.board.firstElementChild;
+      for (const item of this.rows) {
+        const tile = tiles.get(item.id);
+        if (tile !== next) this.board.insertBefore(tile,next);
+        next = tile.nextElementSibling;
+        if (pinnable(item.id)) tile.dataset.locked = String(item.pinned === true);
+        this.size(tile,item);
+        this.install(tile);
+      }
+    }
+
+    size(tile,item) {
+      tile.dataset.span = item.width;
+      tile.dataset.rows = item.height;
+      const values = tile.querySelector(':scope > .tile-tools .tile-size');
+      if (values) values.textContent = item.width + ' × ' + item.height;
+    }
+
+    setEditing(on) {
+      if (this.busy) return;
+      if (this.gesture) this.finish(this.gesture.pointer, false);
+      this.editing = on;
+      this.board.classList.toggle('is-editing', on);
+      this.edit.hidden = on;
+      this.actions.hidden = !on;
+      this.rows = this.arrange(this.saved);
+      this.apply();
+      (on ? document.querySelector('#layout-save') : this.edit).focus({preventScroll:true});
+      this.announce(on ? 'Drag a panel to move it. Drag its bottom corner or use the size controls to resize.' : '');
+    }
+
+    announce(text) { this.status.textContent = text; }
+
+    install(tile) {
+      const oldTools = tile.querySelector(':scope > .tile-tools');
+      const locked = tile.dataset.locked === 'true';
+      if (oldTools) {
+        for (const button of oldTools.querySelectorAll('button')) button.disabled = locked;
+        tile.querySelector('.tile-corner').disabled = locked;
+        oldTools.setAttribute('aria-label', (locked ? 'Pinned. Unpin to edit ' : 'Layout for ') + tile.dataset.label);
+        return;
+      }
+      const make = (text,label,fn,className='') => {
+        const b = create('button',{type:'button','aria-label':label,title:label,class:className},text);
+        b.disabled = locked;
+        if (fn) b.addEventListener('click',fn);
+        return b;
+      };
+      const id = tile.dataset.widget;
+      const label = tile.dataset.label || 'panel';
+      const tools = create('div',{class:'tile-tools',role:'group','aria-label':(locked?'Pinned. Unpin to edit ':'Layout for ')+label});
+      const grip = make('⠿','Move '+label,null,'tile-grip');
+      grip.addEventListener('pointerdown', event => this.begin(event,tile,'move'));
+      grip.addEventListener('keydown', event => {
+        if (!['ArrowLeft','ArrowUp','ArrowRight','ArrowDown'].includes(event.key)) return;
+        event.preventDefault();
+        this.step(id,['ArrowLeft','ArrowUp'].includes(event.key)?-1:1);
+        grip.focus({preventScroll:true});
+      });
+      const corner = make('⌟','Resize '+label,null,'tile-corner');
+      corner.addEventListener('pointerdown', event => this.begin(event,tile,'size'));
+      corner.addEventListener('keydown', event => {
+        const delta = {ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];
+        if (!delta) return;
+        event.preventDefault(); this.resize(id,...delta);
+      });
+      for (const handle of [grip,corner]) {
+        handle.addEventListener('pointermove',event=>this.track(event));
+        handle.addEventListener('pointerup',event=>this.finish(event.pointerId,true));
+        handle.addEventListener('pointercancel',event=>this.finish(event.pointerId,false));
+        handle.addEventListener('lostpointercapture',event=>this.finish(event.pointerId,false));
+      }
+      const sizes = create('output',{class:'tile-size','aria-hidden':'true'},tile.dataset.span+' × '+tile.dataset.rows);
+      tools.append(grip,make('↑','Move '+label+' earlier',()=>this.step(id,-1)),make('↓','Move '+label+' later',()=>this.step(id,1)),
+        make('−','Narrow '+label,()=>this.resize(id,-1,0),'tile-width'), sizes,
+        make('+','Widen '+label,()=>this.resize(id,1,0),'tile-width'),
+        make('−','Shorten '+label,()=>this.resize(id,0,-1),'tile-height'),
+        make('+','Make '+label+' taller',()=>this.resize(id,0,1),'tile-height'));
+      tile.append(tools,corner);
+    }
+
+    movable(id) {
+      return this.tiles().find(tile => tile.dataset.widget === id)?.dataset.locked !== 'true';
+    }
+
+    step(id,direction) {
+      if (!this.editing || !this.movable(id)) return;
+      const available = this.rows.filter(item=>this.movable(item.id));
+      const index = available.findIndex(item=>item.id===id);
+      if (!available[index+direction]) return;
+      this.move(id,available[index+direction].id,direction>0);
+    }
+
+    move(id,target,after) {
+      if (!this.editing || !this.movable(id) || !this.movable(target) || id===target) return;
+      const list = this.rows.filter(item=>this.movable(item.id));
+      const index = list.findIndex(row=>row.id===id);
+      if (index < 0) return;
+      const [removed] = list.splice(index,1);
+      const where = list.findIndex(row=>row.id===target);
+      if (where < 0) return;
+      list.splice(where+(after?1:0),0,removed);
+      let cursor=0;
+      this.rows=this.rows.map(item=>this.movable(item.id)?list[cursor++]:item);
+      this.apply();
+      this.announce('Panel moved.');
+    }
+
+    resize(id,dx,dy,initial) {
+      if (!this.editing || !this.movable(id)) return;
+      const item = this.rows.find(row=>row.id===id);
+      const tile = this.tiles().find(candidate=>candidate.dataset.widget===id);
+      if (!item || !tile) return;
+      const {width,height}=initial||item;
+      item.width=limit(width+dx,3,12); item.height=limit(height+dy,1,8);
+      this.size(tile,item);
+      if (!initial) this.announce('Size: '+item.width+' columns × '+item.height+' rows.');
+    }
+
+    begin(event,tile,kind) {
+      if (!this.editing || this.busy || event.button!==0 || this.gesture || !this.movable(tile.dataset.widget)) return;
+      const item=this.rows.find(row=>row.id===tile.dataset.widget);
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      this.gesture={pointer:event.pointerId,kind,tile,x:event.clientX,y:event.clientY,initial:{...item},active:false};
+    }
+
+    track(event) {
+      const g=this.gesture;
+      if (!g || event.pointerId!==g.pointer) return;
+      const dx=event.clientX-g.x, dy=event.clientY-g.y;
+      if (!g.active && Math.max(Math.abs(dx),Math.abs(dy))<6) return;
+      g.active=true;
+      g.tile.classList.add('tile-moving');
+      if (g.kind==='size') {
+        const cols=matchMedia('(min-width: 721px)').matches ? Math.round(dx/(this.board.clientWidth/12)) : 0;
+        this.resize(g.initial.id,cols,Math.round(dy/91),g.initial);
+        return;
+      }
+      for (const tile of this.tiles()) tile.classList.remove('tile-drop-before','tile-drop-after');
+      const tile=document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-widget]');
+      g.target=null;
+      if (!tile || tile===g.tile || !this.board.contains(tile) || !this.movable(tile.dataset.widget)) return;
+      const rect=tile.getBoundingClientRect();
+      const sameRow=Math.abs(rect.top-g.tile.getBoundingClientRect().top)<10;
+      g.after=sameRow?event.clientX>rect.left+rect.width/2:event.clientY>rect.top+rect.height/2;
+      g.target=tile.dataset.widget;
+      tile.classList.add(g.after?'tile-drop-after':'tile-drop-before');
+    }
+
+    finish(pointer,commit) {
+      const g=this.gesture;
+      if (!g || pointer!==g.pointer) return;
+      this.gesture=null;
+      for (const tile of this.tiles()) tile.classList.remove('tile-moving','tile-drop-before','tile-drop-after');
+      if (!g.active) return;
+      if (g.kind==='move' && commit && g.target) this.move(g.initial.id,g.target,g.after);
+      if (g.kind==='size' && !commit) this.resize(g.initial.id,0,0,g.initial);
+    }
+
+    async store() {
+      if (this.busy || !this.editing) return;
+      const button=document.querySelector('#layout-save');
+      this.busy=true; button.disabled=true;
+      try {
+        const response=await fetch('/api/workspace',{method:'POST',credentials:'same-origin',
+          referrerPolicy:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-Dashboard-Request':'1'},
+          body:JSON.stringify({page:this.page,widgets:this.rows})});
+        const data=await response.json();
+        if (!response.ok) throw new Error(data.error||'Could not save the layout.');
+        this.saved=tidy(data.workspace?.[this.page]);
+        this.onSaved(data);
+        this.busy=false;
+        this.setEditing(false);
+        this.announce('Layout saved.');
+      } catch (error) {
+        this.announce(error.message);
+        this.onError(error.message);
+      } finally {this.busy=false;button.disabled=false;}
+    }
+  }
+  window.CCWorkbench=Workbench;
+})();

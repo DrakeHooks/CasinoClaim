@@ -18,6 +18,7 @@
 #     fortunewheelz_casino()
 #     fortunewheelz_flow()
 
+from balance_gatherer import checkpoint_wallet
 import re
 import os
 import asyncio
@@ -700,6 +701,7 @@ async def fortunewheelz_casino(ctx, driver, channel):
 # ───────────────────────────────────────────────────────────
 
 async def claim_fortunewheelz_bonus(ctx, driver, channel):
+    checkpoint_wallet("fortunewheelz", driver)
     print("[Fortune Wheelz] Navigating to promotions...")
 
     try:

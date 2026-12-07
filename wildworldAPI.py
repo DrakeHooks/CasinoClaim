@@ -8,6 +8,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -110,6 +111,7 @@ async def wildworld_casino(ctx, driver, channel):
 # 2) Click Claim Bonus Button -> Click OK Button
 # ───────────────────────────────────────────────────────────
 async def claim_wildworld_bonus(ctx, driver, channel):
+    checkpoint_wallet("wildworld", driver)
     # 2a) Click the “Claim Bonus” button
     print("[Wild World Casino] Attempting to click Claim Bonus button...")
     try:

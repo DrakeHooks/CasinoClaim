@@ -9,6 +9,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -117,6 +118,7 @@ async def stormrush_casino(ctx, driver, channel):
 # ───────────────────────────────────────────────────────────
 
 async def claim_stormrush_bonus(ctx, driver, channel):
+    checkpoint_wallet("stormrush", driver)
     print("[Stormrush] Navigating to promotions...")
     try:
         driver.get(PROMOTIONS_URL)

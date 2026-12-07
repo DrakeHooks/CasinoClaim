@@ -4,6 +4,7 @@
 # Version 3.2
 # Updated 2026.04.26
 
+from balance_gatherer import checkpoint_wallet
 import re
 import os
 import asyncio
@@ -108,6 +109,7 @@ async def gains_casino(ctx, driver, channel):
 # 2) Claim Bonus
 # ───────────────────────────────────────────────────────────
 async def claim_gains_bonus(ctx, driver, channel):
+    checkpoint_wallet("gains", driver)
     # 2a) Navigate to promotions
     print("[Gains] Navigating to promotions...")
     try:

@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+**/.env
+**/.env.*
+dashboard-secrets/
+config/
+.runtime/
+chrome-profile/
+venv/
+.venv/
+**/__pycache__/
+*.db
+dashboard-state.json

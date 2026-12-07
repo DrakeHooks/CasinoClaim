@@ -1,0 +1,183 @@
+# Private CasinoClaim dashboard
+
+The dashboard runs in the bot process and uses the same scheduler and TOML
+file as the Discord commands. It is **off by default** and does not expose any
+public endpoint by itself. Settings shows the real Discord connection state
+and the update controls.
+
+## Run on the bot host
+
+These commands assume the host already runs CasinoClaim using its existing
+repository checkout, .env, and docker-compose.yml. Keep the existing directory
+and Compose project so the deployment uses the same configuration and Chrome
+volume. Run the commands on the bot host, not on your laptop.
+
+1. Update that checkout to testing. Confirm you have Docker Compose 2.24.4+.
+2. Create a private directory and copy your current environment file into it:
+
+   ~~~sh
+   umask 077
+   install -d -m 700 dashboard-secrets
+   test -f dashboard-secrets/.env || install -m 600 .env dashboard-secrets/.env
+   ~~~
+
+3. Edit dashboard-secrets/.env **on the host**, adding these settings without
+   deleting the existing bot settings:
+
+   ~~~dotenv
+   DASHBOARD_USERNAME=drake
+   DASHBOARD_PASSWORD=<a unique randomly generated password>
+   DASHBOARD_NAME=Drake
+   DASHBOARD_TIMEZONE=America/New_York
+   DASHBOARD_ORIGIN=http://127.0.0.1:8787
+   DASHBOARD_DISCORD_INVITE=<your bot invite or Discord server link>
+   ~~~
+
+   Choose a password of at least 20 characters (the server requires at least 16). For example, generate one locally
+   with openssl rand -hex 24 and save it in your password manager. Do not send
+   it in chat or commit .env. The Discord link is optional; once the bot connects, the dashboard can build
+   a default invite link without requesting elevated permissions. Set your own
+   Discord invite or server link here to override it. The dashboard does not ask
+   for a bot token or administer Discord servers.
+
+4. Recreate the existing service with the testing image and optional dashboard
+   overlay:
+
+   ~~~sh
+   docker compose -f docker-compose.yml -f docker-compose.dashboard.yml pull casino-bot
+   docker compose -f docker-compose.yml -f docker-compose.dashboard.yml up -d --force-recreate casino-bot
+   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/
+   ~~~
+
+   The last command should return 401 without credentials. For a private
+   preview from your laptop, SSH-port-forward 8787 from the bot host and use
+   http://127.0.0.1:8787. The dashboard override stops publishing the base
+   Compose file's VNC port. Do not expose unauthenticated VNC to the internet.
+
+## Put it at casinoclaim.drakehooks.net
+
+1. Confirm you control drakehooks.net and that Cloudflare serves its DNS. If
+   you only have drakehooks.com on Cloudflare, you cannot publish a .net
+   hostname there without adding the .net zone or using a subdomain you
+   already control.
+2. **Before publishing the route**, create a Cloudflare Zero Trust **Access →
+   Applications → Add an application → Self-hosted** app for
+   casinoclaim.drakehooks.net. Add an **Allow** policy for your sign-in email
+   only, with no bypass rule. Use your preferred identity provider or One-Time PIN.
+3. In your tunnel's **Published application routes**, add
+   casinoclaim.drakehooks.net to service **HTTP → 127.0.0.1:8787**.
+   Enable **Protect with Access** for that route; select the Access application
+   above. The tunnel daemon needs to run on the bot host for this loopback
+   destination. If it runs in a separate container or LXC, localhost points to
+   that container instead: use a private Docker network with the recognized
+   service name, or run the daemon on the bot host. Do not expose 8787 publicly.
+4. Change the authoritative dashboard-secrets/.env entry to
+   DASHBOARD_ORIGIN=https://casinoclaim.drakehooks.net and run the same Compose
+   up --force-recreate command. The exact origin is required for browser writes.
+5. Check in a private browser window that Cloudflare blocks anonymous access,
+   then check that your allowed sign-in reaches the dashboard's own password
+   prompt. Keep both authentication layers on.
+
+[Cloudflare's self-hosted application and token validation guide](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)
+
+## Data and controls
+
+- **Credentials** are write-only in the dashboard. Managed site logins write
+  only their catalogued keys to dashboard-secrets/.env, the overlay's
+  authoritative .env. For changes to take effect, recreate **casino-bot** with
+  both Compose files; restarting an existing container does not reload
+  env_file. No credentials are copied into dashboard-state.json or returned
+  to the browser. Custom site credentials can be stored for reference but
+  are never used by the bot to sign in or submit anything.
+- **Settings** is where you edit the scheduler configuration. It writes
+  existing settings to /config/config.toml. The bot reloads
+  it from disk; it does not accept raw TOML or arbitrary environment variables
+  through the browser. Enabling auto data clear can remove the bot's browser
+  data; leave it off unless you mean to use that feature.
+- **Start** starts or resumes scheduled jobs. **Pause** keeps their next run
+  times and lets the current browser job finish. **Stop** stops scheduling.
+  A Selenium job already in its worker can finish normally. Discord stays
+  online. These controls don't power off or restart the container.
+  **Restart** uses the same bot restart as Discord's `!restart`; the
+  dashboard briefly disconnects and the process supervisor brings the bot
+  back. This does not check for a new image, pull one, or reboot the host.
+- **Live logs** show recent bot events with timestamps and severity, on the
+  private dashboard only. The feed shows selected scheduler, browser, and bot
+  events, not raw console output or credentials. Edit the layout to move,
+  resize, or pin the panel. Recent events clear when the bot restarts.
+- **Countdowns** reflect confirmed timers the bot records. After a successful
+  Yay Casino claim, a visible timer can update the dashboard without a second
+  Discord message. The scheduler interval isn't used as a site's timer.
+- **Balances** are checked on existing browser runs for all 38 catalog
+  casinos with a schedule or command, including command-only sites. The
+  bot keeps only a sign-in marker during the claim. After claim logic
+  and status reporting finish, it returns from a recognized rewards
+  view to the same-site lobby if needed. It stops on sign-in, security,
+  or transaction screens rather than reusing a pre-claim balance.
+  The first wallet pass is passive: it searches the signed-in document for labelled
+  wallet rows and already loaded account readouts without clicking or
+  navigating. When that confirms an account balance, it stops there; a
+  separate redeemable amount is not inferred. On supported coin switches it
+  can use a positively identified, populated account counter already in the
+  page; hidden zeros are not assumed to be real. Only balance readings and
+  scan status leave the browser, never raw page contents, scripts or storage.
+  Any supported integration can retry in its known first-party lobby after
+  reward processing. If the site provides one, the bot can also read a
+  dedicated same-origin balance page or an explicitly identified wallet
+  panel or currency display. It confirms repeated readings and uses visible
+  currency labels, accessible names and local wallet rows rather than relying
+  on generated CSS. Only recognized ordinary promotions can be closed;
+  authentication, verification and payment prompts are left alone.
+  Zula, Yay Casino, Sportzino, American Luck, Luck Party and Win Bonanza also
+  recognize the paired GC/SC lobby switch and its selected-state indicator.
+  The scanner waits for the selected SC amount to settle, then restores GC
+  if it changed the selection.
+  It does not log in separately, save HTML or screenshots for balance
+  analysis, or try to read past security and checkout screens. If it
+  cannot verify a balance, it keeps the last known value and logs the
+  outcome. Tracker-only, legacy and custom sites without a supported
+  browser run still use manual entries.
+- **Fortune Wins** is normalized once: 100 native FC have $1 of eligible
+  prize value (and are equivalent to 1 SC). An already-converted
+  SC or USD balance is not divided again. The dashboard shows the
+  dollar-equivalent number for Fortune Wins, not a paid-out amount. See the
+  [Fortune Wins Sweeps Rules](https://fortunewins.com/sweeps-rules).
+- **Fortune Wheelz** uses a separate accounting rule: 1 site FC contributes
+  1 SC to the dashboard totals and charts. This is not a redemption valuation.
+  Older values with an unknown source unit stay unchanged until replaced;
+  they do not contribute to the totals. Movement starts from the first fresh
+  account observation, without backfilling earlier history.
+- The newest saved manual entry or verified automatic reading wins for each
+  field independently. Editing account SC does not change redeemable SC.
+  Missing automatic data leaves a previous value alone; a manual edit can
+  explicitly clear a field. Manual and automatic readings determine current
+  totals and the daily snapshot, not earnings. Redeemable SC is never
+  inferred from the account balance. Existing overrides are kept as a manual
+  reading until a new reading replaces that specific field.
+- Site order, tracker entries, chart layouts, history, and timers persist in
+  dashboard-state.json in the existing config mount. Back this up alongside
+  TOML and protect the .env separately. Removing a tracker entry does not
+  delete its .env credentials, disable its scheduled run, or shut down an
+  account. Use Settings to change the bot's scheduled list.
+
+**Observed balance change** shows day, trailing week, and trailing month views
+from comparable automatic account-balance reads, grouped by the dashboard's
+time zone. The first reading is a baseline, not a gain. Manual edits reset
+that site's baseline, and days without comparable reads are not treated as
+zero. The chart shows increases, decreases, and net change. Wallet movement
+can reflect more than bonus claims; this is not cash earnings or profit, and
+it is not backfilled from the older balance snapshots.
+
+The **Redemptions** page is a manual USD ledger. Cleared redemptions and refunds
+minus purchases and fees give the recorded net cash flow. Pending entries and
+casino account balances are excluded. The dashboard never submits a purchase or
+redemption. Keep the ledger in the same private backup as dashboard-state.json.
+
+Use **Edit layout** on Dashboard or Redemptions to arrange its panels. On
+Dashboard, the edit controls also include **Add chart**. Save the layout to
+keep the chart's placement. Drag a panel by its handle or move it with the
+up/down controls; resize from the lower corner or with the keyboard controls. **Save layout** keeps each page's
+arrangement independently. Pinned charts stay put until unpinned. **Reset**
+previews the defaults without changing site data or ledger entries.
+
+For optional in-dashboard updates on an Alpine host, see the [host updater setup](../docs/dashboard-updater.md).
