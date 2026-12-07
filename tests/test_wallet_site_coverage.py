@@ -31,7 +31,7 @@ class WalletSiteCoverageTests(unittest.TestCase):
         wallet.configure_balance_gatherer(CATALOG, self.sink)
         self.addCleanup(wallet.configure_balance_gatherer, [], None)
 
-    def test_each_active_catalog_site_has_a_run_and_a_wallet_checkpoint(self):
+    def test_each_active_catalog_site_has_a_run_and_wallet_coverage(self):
         configured_loop = next(node.value for node in MAIN.body if isinstance(node, ast.AnnAssign)
                                and isinstance(node.target, ast.Name) and node.target.id == "casino_loop_entries")
         self.assertEqual({ast.literal_eval(item.args[0]) for item in configured_loop.elts},
@@ -52,7 +52,10 @@ class WalletSiteCoverageTests(unittest.TestCase):
                 checkpoint = [c for c in ast.walk(module) if isinstance(c, ast.Call)
                               and isinstance(c.func, ast.Name) and c.func.id == "checkpoint_wallet"
                               and isinstance(c.args[0], ast.Constant) and c.args[0].value == key]
-                self.assertTrue(checkpoint)
+                # Private drivers need an explicit session checkpoint. Shared
+                # drivers also have the central navigation and post-run hooks.
+                if key in wallet._PRIVATE_BROWSERS:
+                    self.assertTrue(checkpoint)
                 wrapper = [c for c in ast.walk(module) if isinstance(c, ast.Call)
                            and isinstance(c.func, ast.Name) and c.func.id == "balance_browser"
                            and isinstance(c.args[1], ast.Constant) and c.args[1].value == key]
