@@ -107,6 +107,40 @@ class RewardsFlowTests(unittest.TestCase):
 
 @unittest.skipUnless(CHROMIUM, "Chromium is required for rendered Sportzino fixtures")
 class RewardsDOMTests(unittest.TestCase):
+    def test_store_top_reaches_lazy_rewards_without_clicking_paid_controls(self):
+        js = r"""
+const root=document.querySelector('main');
+root.innerHTML='<header><button>Coin Store</button></header><section class="coin-store" role="dialog">'+
+    '<div role="tablist"><button role="tab" id="packs" aria-selected="true">Store Packages</button>'+
+    '<button role="tab" id="free">Free Rewards</button></div>'+
+    '<div id="pane" style="height:280px;width:540px;overflow-y:auto">'+
+    '<h2>Special Offers</h2><h2>Store Packages</h2><button id="buy">BUY $14.99</button>'+
+    '<div style="height:340px"></div></div></section>';
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const stage=scan('observe').stage;
+const tab=scan('daily-tab')?.id;
+const area=document.querySelector('#pane');
+const moved=scan('daily-scroll');
+const scrolled=area.scrollTop>0;
+if(scrolled){
+    area.insertAdjacentHTML('beforeend','<section class="daily-bonus"><h3>Progressive Daily Bonus</h3><button>Collect</button></section>');
+}
+const mounted=scan('daily').enabledCollectCount;
+root.innerHTML='<dialog open>Payment method <div role="tablist"><button role="tab">Free Rewards</button></div></dialog>';
+const protectedState=scan('daily-scroll').stage;
+document.querySelector('pre').textContent=JSON.stringify([stage,tab,moved,scrolled,mounted,protectedState]);
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp, "sportzino-store-fold.html")
+            fixture.write_text("<!doctype html><meta charset=utf-8><main></main><pre></pre><script>"
+                               + "const FORM=" + json.dumps(REWARDS_DOM) + ";\n" + js + "</script>", encoding="utf-8")
+            proc = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", fixture.as_uri()],
+                                  check=True, capture_output=True, text=True, timeout=30)
+        results = re.search(r"<pre>(.*?)</pre>", proc.stdout, re.S)
+        self.assertTrue(results and results[1], proc.stderr)
+        self.assertEqual(json.loads(results[1]), ["rewards", "free", True, True, 1, "protected"])
+
     def test_screenshot_layout_store_is_not_mail_and_reward_view_is_not_checkout(self):
         js = r"""
 let root=document.querySelector('main');

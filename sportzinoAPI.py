@@ -16,7 +16,7 @@ import discord
 from dotenv import load_dotenv
 from casino_credentials import read_login
 from seleniumbase import SB
-from balance_gatherer import balance_browser, checkpoint_wallet, emit_casino_event
+from balance_gatherer import balance_browser, capture_sportzino_header, checkpoint_wallet, emit_casino_event
 from sportzino_rewards import REWARDS_DOM
 
 load_dotenv()
@@ -1173,7 +1173,10 @@ def _wait_for_daily_surface(sb: SB):
     """Wait for hydration; recover one lobby reset without reloading."""
     previous = None
     revisited = False
-    for _ in range(24):
+    store_idle = 0
+    used_daily_tab = False
+    scroll_budget = 6
+    for _ in range(28):
         state = _rewards_stage(sb)
         previous = _log_rewards_stage(sb, state, previous)
         if state == "protected":
@@ -1186,6 +1189,18 @@ def _wait_for_daily_surface(sb: SB):
             if _daily_unavailable(pending) or (pending.get("dailyRootCount") == 1 and
                     not pending.get("busy") and pending.get("enabledCollectCount")):
                 return
+            if not pending.get("dailyRootCount") and not pending.get("busy"):
+                store_idle += 1
+                if store_idle >= 3:
+                    if not used_daily_tab and _click_rewards_control(sb, "daily-tab"):
+                        used_daily_tab = True
+                        print("[Sportzino] Opened the Coin Store's dedicated Free Rewards tab.")
+                    elif scroll_budget:
+                        scroll_budget -= 1
+                        if _safe_js(sb, REWARDS_DOM, "daily-scroll", default=False) is True:
+                            print("[Sportzino] Advanced the Coin Store to look for the Daily Bonus section.")
+            else:
+                store_idle = 0
         elif state == "lobby" and not revisited:
             revisited = True
             if not _open_rewards(sb):
@@ -1586,6 +1601,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             # tab or leaves Sportzino before the final diagnostic.
             evidence.checkpoint()
             checkpoint_wallet("sportzino", sb)
+            capture_sportzino_header(sb)
             opened_rewards = _open_rewards(sb)
 
             if not opened_rewards:

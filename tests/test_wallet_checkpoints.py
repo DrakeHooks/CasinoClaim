@@ -65,6 +65,7 @@ class SportzinoCheckpointTests(unittest.IsolatedAsyncioTestCase):
                     _close_popups_before_rewards=mock.Mock(),
                     _is_login_page=mock.Mock(return_value=lost),
                     checkpoint_wallet=mock.Mock(side_effect=lambda *_: stages.append("checkpoint")),
+                    capture_sportzino_header=mock.Mock(side_effect=lambda _: stages.append("balance")),
                     _open_rewards=mock.Mock(side_effect=lambda _: stages.append("store") or False),
                     _current_state=mock.Mock(return_value={"status": "ready"}),
                 ):
@@ -72,8 +73,10 @@ class SportzinoCheckpointTests(unittest.IsolatedAsyncioTestCase):
                     evidence.send.assert_awaited_once()
                     if lost:
                         sportzino.checkpoint_wallet.assert_not_called()
+                        sportzino.capture_sportzino_header.assert_not_called()
                         sportzino._open_rewards.assert_not_called()
                         self.assertEqual(stages, [])
                     else:
                         sportzino.checkpoint_wallet.assert_called_once_with("sportzino", browser)
-                        self.assertEqual(stages, ["checkpoint", "store"])
+                        sportzino.capture_sportzino_header.assert_called_once_with(browser)
+                        self.assertEqual(stages, ["checkpoint", "balance", "store"])

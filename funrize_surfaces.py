@@ -29,7 +29,28 @@ const popupSel='dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="t
     '[class*="promo-modal" i],[class*="offer-popup" i],[class*="notification-popup" i]';
 const promo=/\b(?:promotion|special offer|limited.time offer|exclusive (?:offer|deal)|welcome (?:offer|bonus)|great deal|announcement|what.s new|notifications?|try (?:our|the) new|new (?:offer|promotion))\b/i;
 const promoCopy=e=>[name(e),text(e),...all(e,'img[alt]').slice(0,12).map(img=>img.alt)].join(' ').slice(0,2400);
+const title=/^(?:daily (?:login |sign.in )?(?:rewards?|prizes?|bonuses)|login rewards?(?: available daily)?|daily login)(?:\s*[!:.])?$/i;
+const todayLabel=/^today(?:[.!:]|\s+day\s+\d{1,2})?$/i;
+const freeDaily=/\blog\s*in daily\b.{0,65}\b(?:guaranteed free rewards?|free daily rewards?)\b/i;
+const collectLabel=/^(?:collect|collect now|collect reward|collect daily reward|claim daily reward)[!.]?$/i;
+const dailyHeadings=root=>query(root,'h1,h2,h3,h4,[role="heading"],p,span,div')
+    .filter(e=>title.test(clean(e.textContent))).filter(visible).slice(0,35);
 const custom=[];
+for(const h of dailyHeadings(document)){
+    for(let e=h.parentElement,i=0;e && e!==document.body && i<9;e=e.parentElement,i++){
+        if(e.matches('header,main,nav,footer') || e.querySelector('header,main,nav,footer')) break;
+        const copy=text(e).slice(0,2200);
+        if(!freeDaily.test(copy) || !/\btoday\b/i.test(copy)) continue;
+        if(!all(e,'button').some(b=>collectLabel.test(name(b))) && !/\bclaimed\b/i.test(copy)) continue;
+        // The screenshot's roleless modal inherits its fixed overlay from the wrapper.
+        let fixed=false;
+        for(let a=e,k=0;a && a!==document.body && k<5;a=a.parentElement,k++){
+            if(a.matches('header,main,nav,footer')) break;
+            if(getComputedStyle(a).position==='fixed'){fixed=true;break;}
+        }
+        if(fixed){custom.push(e);break;}
+    }
+}
 for(const button of all(document,clicks).filter(e=>/^(?:buy now|buy\s*\$[\d,.]+|get (?:this |the )?offer)$/i.test(name(e))).slice(0,15)){
     for(let e=button.parentElement,i=0;e && e!==document.body && i<6;e=e.parentElement,i++){
         if(e.matches('header,main,nav,footer') || e.querySelector('header,main,nav,footer')) break;
@@ -67,12 +88,14 @@ const enabled=e=>!e.closest(':disabled,[aria-disabled="true"],[aria-busy="true"]
 const dailySelector='.daily-login-prize,.card-dailyLogin,[data-tid="daily-login-reward"],'+
     '[data-testid="daily-login-reward"],[data-testid="daily-login-card"],[data-testid="daily-login-modal"],'+
     '[data-testid="daily-reward"],[class*="daily-login-modal" i]';
-const title=/^(?:daily (?:login |sign.in )?(?:reward|prize|bonus)|login reward(?: available daily)?|daily login)(?:\s*[!:.])?$/i;
 const dailyImage=e=>all(e,'img').slice(0,16).some(img=>/daily[-_]?login/i.test((img.alt||'')+' '+(img.getAttribute('src')||'')));
 const heading=e=>all(e,'h1,h2,h3,h4,[role="heading"],.title').slice(0,20).some(h=>title.test(text(h)));
-const isDaily=e=>e.matches(dailySelector) || (title.test(clean(e.getAttribute('aria-label'))) || heading(e) || dailyImage(e)) &&
+const isDaily=e=>e.matches(dailySelector) || (title.test(clean(e.getAttribute('aria-label'))) || heading(e) ||
+    dailyImage(e) || dailyHeadings(e).length && freeDaily.test(text(e))) &&
     !/\b(?:scratch mania|adventure map|invite friends|spin & win)\b/i.test(text(e).slice(0,900));
+const receipt=/^(?:(?:you (?:have |successfully )?claimed|successfully claimed) (?:your |the )?(?:daily (?:login )?(?:bonus|reward|prize))|(?:your )?daily (?:login )?(?:bonus|reward|prize)(?: was| has been)? (?:successfully )?claimed(?: successfully)?)[!.]?$/i;
 const knownPublicPanel=e=>isDaily(e) || promo.test(promoCopy(e)) ||
+    all(e,'h1,h2,h3,[role="heading"],[role="status"]').some(h=>receipt.test(text(h))) ||
     /\b(?:cookie (?:consent|preferences|settings)|we use cookies)\b/i.test(promoCopy(e));
 const layers=safetyPanels.filter(e=>samples(e).length);
 const harmlessOverlay=layers.length>0 && layers.every(knownPublicPanel);
@@ -168,6 +191,37 @@ if(req==='open'){
     const explicit=rows.filter(e=>e.matches('.daily-login-prize'));
     const unique=explicit.length ? explicit : rows.filter(e=>!rows.some(n=>n!==e && n.contains(e)));
     return {state:'ready',element:unique.length===1?unique[0]:null};
+}
+if(req==='claim'){
+    if(path!=='/promotions' || unrecognized) return {state:'overlay'};
+    // Verifiable feedback is an explicit daily receipt, not “Claimed” on an older tile.
+    const receipts=[...new Set(all(document,'[role="status"],[role="alert"],[data-testid*="toast" i],[class*="toast" i],h1,h2,h3,[role="heading"]')
+        .map(text).filter(t=>receipt.test(t)))].slice(0,12);
+    if(!popup || !isDaily(popup)) return {state:popup?'overlay':'idle',receipts};
+    const terminal=/^(?:claimed|collected|received|already (?:claimed|collected|received))[.!]?$/i;
+    let todayClaimed=false;
+    for(const label of all(popup,'span,p,div,[aria-label]').filter(e=>
+            todayLabel.test(text(e)) || todayLabel.test(clean(e.getAttribute('aria-label')))).slice(0,20)){
+        for(let tile=label,i=0;tile && tile!==popup && i<4;tile=tile.parentElement,i++){
+            const block=text(tile);
+            // Stops before the reward track where earlier Day N tiles show "Claimed".
+            if(block.length>140 || /\bday\s+\d{1,2}\b/i.test(block.replace(/today\s+day\s+\d{1,2}/ig,'')) || tile.querySelector('button')) break;
+            const status=all(tile,'span,p,div,small,[role="status"],[aria-label]').some(e=>
+                terminal.test(text(e)) || terminal.test(clean(e.getAttribute('aria-label'))));
+            if(status || /^(?:today[ :—-]*)?(?:already )?(?:claimed|collected|received)[.!]?$/i.test(block)){
+                todayClaimed=true;
+                break;
+            }
+        }
+    }
+    const buttons=all(popup,'button').filter(b=>collectLabel.test(name(b)) &&
+        !b.closest('form,a') && !['reset','submit'].includes(b.getAttribute('type')));
+    const options=buttons.filter(b=>enabled(b) && hit(b) && getComputedStyle(b).pointerEvents!=='none')
+        .map(element=>({element,rank:/^(?:collect daily reward|claim daily reward)[!.]?$/i.test(name(element))?2:1}));
+    const best=Math.max(...options.map(r=>r.rank));
+    const winners=options.filter(r=>r.rank===best);
+    const state=todayClaimed?'claimed':winners.length===1?'collect':winners.length?'ambiguous':'pending';
+    return {state,receipts,candidates:buttons.length,element:state==='collect'?winners[0].element:null};
 }
 if(req==='popup'){
     if(unrecognized) return {state:'overlay'};

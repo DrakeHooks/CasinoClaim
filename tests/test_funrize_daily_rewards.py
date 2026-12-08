@@ -1,0 +1,142 @@
+"""Screenshot-shaped Funrize daily-reward acceptance tests; no live account."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+
+import balance_gatherer as wallets
+import funrizeAPI as api
+from funrize_surfaces import FUNRIZE_SURFACE
+
+CHROMIUM = os.environ.get("BALANCE_CHROMIUM") or shutil.which("chromium")
+
+
+@unittest.skipUnless(CHROMIUM, "Rendered fixtures require Chromium")
+class FunrizeDailyRewardsDOM(unittest.TestCase):
+    def test_screenshot_overlay_claim_candidate_today_proof_and_wallet(self):
+        template = r"""
+const target=document.querySelector('#fixture');
+const overlay='<div class="fixed-dim"><div class="changed-class"><button aria-label="Close">×</button>'+
+  '<div>DAILY REWARDS</div><p>Log in daily — get guaranteed free rewards</p>'+
+  '<div class="tile-grid"><div><span>Day 1</span><small>Claimed</small></div>'+
+  '<div><span>Today</span><span>3 FP</span></div><div><span>Day 3</span><span>4 FP</span></div></div>'+
+  '<button id="collect" type="button">COLLECT</button></div></div>';
+const content='<header inert><div class="balance-tabs"><div class="sweeps-stakes">'+
+  '<img alt="entries"><span data-tid="entries-coins"><span>0.52</span></span>'+
+  '</div></div></header><main><button id="fake">Collect</button><p>Scratch Mania</p></main>';
+const scan=(html,action='claim')=>{
+  target.innerHTML=html;
+  const result=new Function('location','return function(){'+SCRIPT+'};')(
+    {protocol:'https:',port:'',hostname:'funrize.com',pathname:'/promotions'})(action);
+  if(result.element)result.element=result.element.id;
+  return result;
+};
+document.querySelector('#result').textContent=JSON.stringify([
+  scan(content+overlay), scan(content+overlay,'popup'), scan(content+overlay,'wallet'),
+  scan(content+overlay.replace('id="collect"','id="collect" disabled')),
+  scan(content+overlay.replace('<span>3 FP</span>','<span>3 FP</span><small>Claimed</small>')),
+  scan(content+overlay.replace('COLLECT</button>','COLLECT</button><button>Collect</button>')),
+  scan(content), scan(content+'<div role=status>Daily reward claimed successfully!</div>'),
+  scan(content+overlay+'<div role="dialog"><h2>Verify your identity</h2></div>'),
+  scan(content+overlay.replace('DAILY REWARDS','Buy coins').replace('guaranteed free rewards','exclusive package')),
+]);
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            page = Path(folder) / "funrize.html"
+            page.write_text(
+                '<!doctype html><meta charset=utf-8><style>.fixed-dim{position:fixed;inset:0;z-index:5}'
+                '.changed-class{position:absolute;left:30%;top:20%;width:300px;padding:32px;background:white}'
+                '.tile-grid{display:flex;gap:10px}.tile-grid span,.tile-grid small{display:block}'
+                'img{width:20px;height:20px}</style><div id=fixture></div><pre id=result></pre>'
+                '<script>const SCRIPT=' + json.dumps(FUNRIZE_SURFACE) + ';' + template + '</script>',
+                encoding="utf-8")
+            result = subprocess.run([CHROMIUM,"--headless","--no-sandbox","--dump-dom",page.as_uri()],
+                                    capture_output=True, text=True, check=True, timeout=30)
+        match = re.search(r'<pre id="result">(.*?)</pre>',result.stdout,re.S)
+        self.assertTrue(match and match[1], result.stderr)
+        rows = json.loads(match[1])
+        self.assertEqual([row["state"] for row in rows],
+                         ["collect","daily","ready","pending","claimed","ambiguous","idle","idle","protected","idle"])
+        self.assertEqual(rows[0]["element"], "collect")
+        self.assertEqual(rows[0]["receipts"], [])
+        self.assertEqual(rows[2]["value"], .52)
+        self.assertEqual(rows[7]["receipts"], ["Daily reward claimed successfully!"])
+
+
+class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
+    async def run_scenario(self, verified):
+        trace = []
+        driver = Mock()
+        channel = Mock(send=AsyncMock())
+        button = Mock()
+        countdown_reads = 0
+        pressed = False
+
+        def click():
+            nonlocal pressed
+            self.assertFalse(pressed)
+            trace.append("click")
+            pressed = True
+
+        def execute(script, *args):
+            nonlocal countdown_reads
+            if script == wallets._POST_CLAIM_VIEW:
+                return {"account":True}
+            if script != FUNRIZE_SURFACE:
+                return {"title":"Funrize","body":""}
+            if args == ("funrize.com","wallet"):
+                self.assertIn("timer",trace)
+                return {"state":"ready","value":.52}
+            action = args[0]
+            if action == "claim":
+                if pressed:
+                    return {"state":"claimed" if verified else "idle","receipts":[]}
+                return {"state":"collect","element":button,"receipts":[],"candidates":1}
+            if action == "popup":
+                return {"state":"daily" if not pressed or verified else "clear"}
+            if action == "page" and pressed:
+                countdown_reads += 1
+                return {"state":"ready","timers":[{"rank":5,"text":"03:50:29"}]}
+            return {"state":"ready","timers":[]}
+
+        async def send(message, **kwargs):
+            trace.append(message)
+
+        async def unverified(*_):
+            trace.append("unverified")
+
+        def timer(*_):
+            trace.append("timer")
+
+        def balance(site, **values):
+            self.assertEqual((site,values),("funrize",{"balance":.52}))
+            trace.append("wallet")
+
+        button.click.side_effect = click
+        driver.current_url = api.STORE_URL
+        driver.execute_script.side_effect = execute
+        channel.send.side_effect = send
+        wallets.configure_balance_gatherer(
+            [{"id":"funrize","url":"https://funrize.com/","mode":"auto"}],balance)
+        self.addCleanup(wallets.configure_balance_gatherer,[],None)
+        with (patch.object(api.asyncio,"sleep",new_callable=AsyncMock),
+              patch.object(api,"send_screenshot",new_callable=AsyncMock),
+              patch.object(api,"_send_unverified",side_effect=unverified),
+              patch.object(api,"record_claim_countdown",side_effect=timer)):
+            with wallets.shared_balance_run("funrize",driver):
+                await api.funrize_flow(None,driver,channel)
+        driver.get.assert_not_called()
+        self.assertEqual(countdown_reads,1)
+        self.assertEqual(trace,["click","Funrize Daily Bonus Claimed!" if verified else "unverified",
+                                "timer","Next Funrize Bonus Available in: 03:50:29","wallet"])
+
+    async def test_existing_modal_claim_reports_before_timer_and_wallet(self):
+        await self.run_scenario(True)
+
+    async def test_disappearing_modal_is_not_claim_proof(self):
+        await self.run_scenario(False)

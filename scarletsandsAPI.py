@@ -11,7 +11,9 @@ import asyncio
 import discord
 from dotenv import load_dotenv
 from casino_credentials import read_login
-from balance_gatherer import checkpoint_wallet
+from balance_gatherer import checkpoint_wallet, record_claim_countdown
+from scarlet_countdown import countdown_observation
+from site_access import observe_site_access
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -119,6 +121,25 @@ async def scarletsands_casino(ctx, driver, channel):
 # 2) Claim Bonus
 # ───────────────────────────────────────────────────────────
 
+async def _report_daily_blaze_countdown(driver, channel, *, attempts=1, unavailable=False):
+    """Report only an observed timer; never infer one or touch its button."""
+    for attempt in range(attempts):
+        if attempt:
+            await asyncio.sleep(0.3)
+        if observe_site_access(driver) is not None:
+            return True  # An access or verification screen is never a reward surface.
+        state, countdown = countdown_observation(driver)
+        if state in {"protected", "other"}:
+            return True
+        if countdown:
+            record_claim_countdown("scarletsands", countdown)
+            if unavailable:
+                await channel.send("Scarlet Sands Daily Bonus Unavailable.")
+            await channel.send(f"Next Scarlet Sands Bonus Available in: {countdown}")
+            return True
+    return False
+
+
 async def claim_scarletsands_bonus(ctx, driver, channel):
     checkpoint_wallet("scarletsands", driver)
     print("[Scarlet Sands] Navigating to promotions...")
@@ -128,21 +149,15 @@ async def claim_scarletsands_bonus(ctx, driver, channel):
     except Exception as e:
         print(f"Error: {e}")
 
-    print("[Scarlet Sands] Refreashing promotions once...")
-    driver.refresh()
-    await asyncio.sleep(10)
-
-    print("[Scarlet Sands] Refreashing promotions twice...")
-    driver.refresh()
-    await asyncio.sleep(10)
-
-    print("[Scarlet Sands] Refreashing promotions thrice...")
-    driver.refresh()
-    await asyncio.sleep(10)
-
-    print("[Scarlet Sands] Refreashing promotions quarce...")
-    driver.refresh()
-    await asyncio.sleep(10)
+    # A verified cooldown ends the check before a refresh or click.
+    # Keep the existing refresh path for a missing/unhydrated reward card.
+    for attempt in range(5):
+        if await _report_daily_blaze_countdown(driver, channel, attempts=3, unavailable=True):
+            return
+        if attempt < 4:
+            print("[Scarlet Sands] Refreshing promotions.")
+            driver.refresh()
+            await asyncio.sleep(10)
 
     print("[Scarlet Sands] Attempting to click claim reward button...")
     try:
@@ -151,6 +166,9 @@ async def claim_scarletsands_bonus(ctx, driver, channel):
         await asyncio.sleep(10)
     except Exception:
         print("[Scarlet Sands] Reward failed.")
+
+    if await _report_daily_blaze_countdown(driver, channel, unavailable=True):
+        return
 
     print("[Scarlet Sands] Attempting to claim bonus...")
     try:
@@ -171,6 +189,7 @@ async def claim_scarletsands_bonus(ctx, driver, channel):
         await channel.send("Scarlet Sands Daily Bonus Claimed!",file=discord.File(screenshot))
 
         os.remove(screenshot)
+        await _report_daily_blaze_countdown(driver, channel, attempts=10)
 
     except Exception as e:
         print("[Scarlet Sands] Claim failed:", e)
@@ -181,4 +200,4 @@ async def claim_scarletsands_bonus(ctx, driver, channel):
 
         await channel.send("Scarlet Sands Daily Bonus Unavailable.",file=discord.File(screenshot))
 
-        os.remove(screenshot)           
+        os.remove(screenshot)

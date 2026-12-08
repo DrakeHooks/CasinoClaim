@@ -42,6 +42,7 @@ if(query(document,stops).some(visible) || layers.some(el=>stopCopy.test(words(el
     query(document,'h1,h2,[role="alert"]').some(el=>visible(el) && (stopCopy.test(words(el)) ||
         /^(?:sorry, you (?:have been|are) blocked|you are unable to access|please verify)/i.test(words(el)))))
     return {stage:'protected'};
+if(act==='wallet-guard') return {stage:'wallet-safe'};
 const inboxes=query(document,inbox).filter(el=>visible(el) && !el.matches('button,a,[role="button"]') &&
     el.getBoundingClientRect().height>100 &&
     (/\b(?:inbox|messages?|notifications?)\b/i.test(words(el).slice(0,500)) || el.matches('[class*="inbox-panel" i],[class*="inbox-modal" i]')));
@@ -51,9 +52,16 @@ if(storePath) panels.push(...query(document,'main,[role="main"]').filter(visible
 const stores=panels.filter(el=>{
     const copy=words(el).slice(0,2500);
     const knownShell=el.matches(storeShell);
-    const named=query(el,'h1,h2,h3,[role="heading"]').some(h=>visible(h) && /^(?:coin store|free rewards)$/i.test(words(h)));
+    const headings=query(el,'h1,h2,h3,h4,[role="heading"],[class*="section-title" i]')
+        .slice(0,80).filter(visible).map(words);
+    const named=headings.some(line=>/^(?:coin store|free rewards)$/i.test(line));
+    // The Coin Store can open at its paid-pack landing section before the
+    // Daily Bonus card mounts. These two exact headings identify that layout
+    // only inside the established store shell, not a random marketing modal.
+    const packages=headings.some(line=>/^special offers$/i.test(line)) &&
+        headings.some(line=>/^store packages$/i.test(line));
     const daily=query(el,dailyCard).some(visible) || /\b(?:progressive )?daily bonus\b/i.test(copy);
-    return knownShell && (daily || named || /\bclaim free rewards\b/i.test(copy)) ||
+    return knownShell && (daily || named || packages || /\bclaim free rewards\b/i.test(copy)) ||
         named && (daily || /\bclaim free rewards\b/i.test(copy)) ||
         storePath && daily;
 });
@@ -176,6 +184,29 @@ if(stores.length){
     const root=stores.find(store=>stores.every(other=>other.contains(store)));
     if(!root) return {stage:'ambiguous',path};
     if(act==='root') return root;
+    if(act==='daily-tab'){
+        const candidates=query(root,'[role="tab"],[role="tablist"] button').filter(btn=>buttonOK(btn) && atPoint(btn) &&
+            !btn.matches('[aria-selected="true"],[data-state="active"],.active') &&
+            labels(btn).some(t=>/^(?:free rewards|claim free rewards|daily bonus|daily rewards)$/i.test(t)) &&
+            !labels(btn).some(t=>/\b(?:purchase|checkout|payment|buy|spin|play|spin now)\b/i.test(t)));
+        return candidates.length===1 ? candidates[0] : null;
+    }
+    if(act==='daily-scroll'){
+        // A React store may lazily mount sections near its fold. Only scroll
+        // the confirmed store (never the page or an identified paid card).
+        const wrappers=[root,...query(root,'[class*="scroll" i],[class*="content" i],[role="tabpanel"],section,div').slice(0,180)];
+        const areas=wrappers.filter(el=>{
+            if(!visible(el) || !atPoint(el) || el.closest('[class*="package-card" i],[class*="offer-card" i]')) return false;
+            const rect=el.getBoundingClientRect(), overflow=getComputedStyle(el).overflowY;
+            return /^(?:auto|scroll)$/.test(overflow) && rect.width>=220 && rect.height>=140 &&
+                el.scrollHeight-el.clientHeight-el.scrollTop>3;
+        });
+        const scroll=areas.find(el=>areas.every(other=>el.contains(other)));
+        if(!scroll) return false;
+        const old=scroll.scrollTop;
+        scroll.scrollTop=Math.min(scroll.scrollHeight-scroll.clientHeight,old+Math.max(120,scroll.clientHeight*0.7));
+        return scroll.scrollTop>old;
+    }
     if(act==='daily'){
         const isSafe=el=>visible(el) && !unrelatedReward.test(words(el)+' '+assetCopy(el));
         let cards=query(root,dailyCard).filter(isSafe);

@@ -56,13 +56,28 @@ class LegacyRewardWalletTests(unittest.IsolatedAsyncioTestCase):
             self.sink.assert_called_once_with("cashoomo", balance=4.25)
 
     async def test_funrize_keeps_modal_before_countdown_and_then_scans(self):
+        card = Mock()
+        card.click.side_effect = lambda: self.actions.append("modal")
+        claim_seen = False
+        observe = self.driver.execute_script.side_effect
+
+        def observe_claim(script, *args):
+            nonlocal claim_seen
+            if script == fun.FUNRIZE_SURFACE and args == ("claim",):
+                if not self.actions:
+                    return {"state":"idle"}
+                if not claim_seen:
+                    self.actions.append("claim")
+                    claim_seen = True
+                return {"state":"pending"}
+            return observe(script, *args)
+
+        self.driver.execute_script.side_effect = observe_claim
         with (patch.object(fun, "_report_access_stop", new_callable=AsyncMock, return_value=False),
               patch.object(fun.asyncio, "sleep", new_callable=AsyncMock),
-              patch.object(fun, "wait_clickable"),
-              patch.object(fun, "safe_click", side_effect=lambda *_: self.actions.append("modal")),
-              patch.object(fun, "try_click_any_xpath", side_effect=lambda *_a, **_k: self.actions.append("claim") or False),
+              patch.object(fun, "wait_clickable", return_value=card),
               patch.object(fun, "read_funrize_modal_countdown", return_value="03:12:10")):
             with wallets.shared_balance_run("funrize", self.driver):
                 await fun.funrize_flow(None, self.driver, self.channel)
-                self.assertEqual(self.actions, ["marker", "modal", "claim", "report"])
+                self.assertEqual(self.actions, ["modal", "marker", "claim", "report"])
             self.sink.assert_called_once_with("funrize", balance=4.25)

@@ -114,7 +114,7 @@ These are listed separately for a known access issue, a sourced advisory, missin
 | Fortune Wheelz | `!fortunewheelz`<br>`!fortune-wheelz`, `!fzw` | Auto · 2h | ✓ | Daily bonus; check the account for the amount | — | — | — |
 | NoLimitCoins | `!nolimitcoins`<br>`!nlc` | Auto · 2h | ✓ | [Daily virtual coins](https://nolimitcoins.com/); no cash value assumed for this claim | — | — | — |
 | Playtana | `!playtana` | Auto · 24h | — | [Daily rewards](https://playtana.com/); no fixed SC amount verified | — | — | — |
-| Scarlet Sands | `!scarletsands` | Auto · 24h | — | [Daily Blaze seven-day track](https://scarletsands.com/page/daily-blaze/); GC varies, no fixed SC amount verified | — | — | — |
+| Scarlet Sands | `!scarletsands` | Auto · 24h | ✓ | [Daily Blaze seven-day track](https://scarletsands.com/page/daily-blaze/); GC varies, no fixed SC amount verified | — | — | — |
 | Stormrush | `!stormrush` | Auto · 24h | — | Daily bonus; check the account for the amount | — | — | — |
 | Sweepico | `!sweepico` | Auto · 24h | — | [Daily rewards](https://sweepico.com/); check the account for the amount | — | — | — |
 | Sweepshark | `!sweepshark` | Auto · 24h | — | [Daily SC when eligible](https://sweepshark.com/page/play-through-policy); 24h from last claim | [25 SC prize floor](https://sweepshark.com/page/play-through-policy); no method-specific floor verified | — | — |
