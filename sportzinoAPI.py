@@ -343,8 +343,10 @@ if (state) {
 def _on_screenshot_origin(sb: SB) -> bool:
     try:
         url = urlsplit(sb.get_current_url())
+        protected = re.search(r"/(?:checkout|payments?|deposit|cashier|redeem|verify|verification|auth/callback|connect/authorize)(?:/|$)", url.path, re.I)
         return (url.scheme == "https" and url.hostname in {"sportzino.com", "www.sportzino.com"}
-                and url.port in (None, 443) and url.username is None and url.password is None)
+                and url.port in (None, 443) and url.username is None and url.password is None
+                and not protected)
     except Exception:
         return False
 
@@ -423,7 +425,7 @@ async def _send_screenshot(
                 return
             finally:
                 attachment.close()
-    if status == "Sportzino Daily Bonus Unverified.":
+    if status in {"Sportzino Daily Bonus Unverified.", "Sportzino Login Failed."}:
         status += ("\nDiscord rejected the screenshot attachment." if image else
                    "\nNo safe Sportzino screenshot was available.")
     await channel.send(status)
@@ -434,6 +436,7 @@ class _StatusEvidence:
 
     def __init__(self, sb, channel):
         self.sb, self.channel, self.last_safe = sb, channel, None
+        self.login_in_progress = False
 
     def checkpoint(self):
         self.last_safe = _capture_status_png(self.sb) or self.last_safe
@@ -845,7 +848,7 @@ def _simple_login_error(sb: SB) -> str:
     return _first_marker(snapshot["text"], LOGIN_ERROR_MARKERS)
 
 
-def _login(sb: SB, username: str, password: str) -> Dict[str, str]:
+def _login(sb: SB, username: str, password: str, *, checkpoint=None) -> Dict[str, str]:
     """
     Simple Sportzino login modeled after the working American Luck login:
 
@@ -866,6 +869,10 @@ def _login(sb: SB, username: str, password: str) -> Dict[str, str]:
 
     sb.wait(2)
     print("[Sportzino] Login page loaded.")
+    # Keep a masked first-party frame before form entry in case the login
+    # redirects or loses the browser. This does not affect the login decisions.
+    if checkpoint is not None:
+        checkpoint()
 
     # Handle only a real on-screen cookie overlay. This cannot click the
     # footer's Manage Cookies link.
@@ -1511,7 +1518,7 @@ async def _report_browser_errors(channel):
         except Exception as error:
             await evidence.send(
                 f"[Sportzino] Automation failed: {type(error).__name__}",
-                "sportzino_error",
+                "sportzino_login_failed" if evidence.login_in_progress else "sportzino_error",
             )
 
 
@@ -1535,19 +1542,22 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
     """
     del ctx, driver
 
-    if ":" not in SPORTZINO_CRED:
+    username, separator, password = (SPORTZINO_CRED or "").partition(":")
+    if not (separator and username.strip() and password):
         print(
             "[Sportzino][ERROR] SPORTZINO is missing from .env. "
             "Expected email:password."
         )
+        await channel.send("Sportzino Login Failed. Missing Sportzino credentials; no browser was opened.")
         return
 
-    username, password = SPORTZINO_CRED.split(":", 1)
     try:
         async with _report_browser_errors(channel) as (sb, evidence):
             # ── Step 1: login ──
 
-            login_result = _login(sb, username, password)
+            evidence.login_in_progress = True
+            login_result = _login(sb, username, password, checkpoint=evidence.checkpoint)
+            evidence.login_in_progress = False
             print(f"[Sportzino] Login result: {login_result}")
 
             if login_result["status"] != "authenticated":
@@ -1557,7 +1567,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                         f"{login_result['reason']}. "
                         "Not attempting a claim."
                     ),
-                    "sportzino_login_failed", capture_current=False,
+                    "sportzino_login_failed",
                 )
                 return
 
@@ -1593,7 +1603,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                         "[Sportzino] Login session did not persist after "
                         "the lobby redirect."
                     ),
-                    "sportzino_session_lost", capture_current=False,
+                    "sportzino_session_lost",
                 )
                 return
 
@@ -1641,7 +1651,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             if pre_state["status"] == "login":
                 await evidence.send(
                                         "[Sportzino] Login expired before the claim could run.",
-                    "sportzino_login_expired", capture_current=False,
+                    "sportzino_login_expired",
                 )
                 return
 
@@ -1741,7 +1751,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                         "[Sportzino] Login expired immediately after the "
                         "claim interaction."
                     ),
-                    "sportzino_post_click_login", capture_current=False,
+                    "sportzino_post_click_login",
                 )
                 return
 

@@ -85,8 +85,75 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
             await api.Sportzino(None, None, self.channel)
         self.sb.__exit__.assert_called_once()
         self.assertEqual(self.messages, [
-            ("Sportzino Daily Bonus Unverified.", ("sportzino_error.png", PNG)),
+            ("Sportzino Login Failed.", ("sportzino_login_failed.png", PNG)),
         ])
+
+    async def test_login_failures_attach_the_current_redacted_screen(self):
+        self.sb.get_current_url.return_value = "https://sportzino.com/login"
+        for outcome in ("login_fields_missing", "login_typing_failed", "submit_failed", "login_error", "login_pending"):
+            with self.subTest(outcome=outcome):
+                self.messages.clear()
+                with patch.multiple(
+                    api, SB=MagicMock(return_value=self.sb), SPORTZINO_CRED="person@example.test:fixture",
+                    _login=MagicMock(return_value={"status": outcome, "reason": "fixture"}),
+                ):
+                    await api.Sportzino(None, None, self.channel)
+                self.assertEqual(self.messages, [
+                    ("Sportzino Login Failed.", ("sportzino_login_failed.png", PNG)),
+                ])
+
+    async def test_login_redirect_sends_only_the_earlier_first_party_frame(self):
+        def lose_origin(sb, username, password, *, checkpoint):
+            sb.get_current_url.return_value = "https://sportzino.com/login"
+            checkpoint()
+            sb.get_current_url.return_value = "https://accounts.google.com/"
+            return {"status": "login_pending", "reason": "fixture"}
+
+        with patch.multiple(
+            api, SB=MagicMock(return_value=self.sb), SPORTZINO_CRED="person@example.test:fixture",
+            _login=MagicMock(side_effect=lose_origin),
+        ):
+            await api.Sportzino(None, None, self.channel)
+        self.sb.driver.get_screenshot_as_png.assert_called_once()
+        self.assertEqual(self.messages, [
+            ("Sportzino Login Failed.\nScreenshot: earlier Sportzino screen.",
+             ("sportzino_login_failed_earlier.png", PNG)),
+        ])
+
+    async def test_login_failure_explains_a_discord_attachment_rejection(self):
+        response = MagicMock(status=403, reason="Forbidden")
+        self.channel.send.side_effect = [discord.Forbidden(response, "Missing Permissions"), None]
+        await api._send_screenshot(self.sb, self.channel, "Login timed out", "sportzino_login_failed")
+        self.assertIn("file", self.channel.send.await_args_list[0].kwargs)
+        self.assertEqual(self.channel.send.await_args.args, (
+            "Sportzino Login Failed.\nDiscord rejected the screenshot attachment.",
+        ))
+
+    async def test_login_does_not_capture_a_checkout_redirect(self):
+        self.sb.get_current_url.return_value = "https://sportzino.com/checkout"
+        await api._send_screenshot(self.sb, self.channel, "Unexpected route", "sportzino_login_failed")
+        self.sb.driver.get_screenshot_as_png.assert_not_called()
+        self.assertEqual(self.messages, [
+            ("Sportzino Login Failed.\nNo safe Sportzino screenshot was available.", None),
+        ])
+
+    async def test_missing_credentials_gives_status_instead_of_silence(self):
+        with patch.multiple(api, SB=MagicMock(), SPORTZINO_CRED=""):
+            await api.Sportzino(None, None, self.channel)
+            api.SB.assert_not_called()
+        self.assertEqual(self.messages, [
+            ("Sportzino Login Failed. Missing Sportzino credentials; no browser was opened.", None),
+        ])
+
+    def test_login_checkpoint_is_saved_before_first_field_lookup(self):
+        checkpoint = MagicMock()
+        self.sb.wait_for_element_visible.side_effect = RuntimeError("field not found")
+        with patch.object(api, "_handle_cookie_consent"):
+            outcome = api._login(self.sb, "person@example.test", "fixture", checkpoint=checkpoint)
+        self.assertEqual(outcome["status"], "login_fields_missing")
+        checkpoint.assert_called_once_with()
+        self.sb.get_attribute.assert_not_called()
+        self.sb.type.assert_not_called()
 
     def ready_worker(self, result):
         return patch.multiple(
