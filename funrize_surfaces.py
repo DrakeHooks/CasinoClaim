@@ -9,12 +9,12 @@ const clean=s=>(s||'').replace(/\s+/g,' ').trim();
 const text=e=>clean(e?.innerText);
 const name=e=>clean(e?.getAttribute('aria-label') || e?.title || text(e));
 const query=(root,s)=>[...root.querySelectorAll(s)];
-const visible=e=>!!e && !!e.getClientRects().length &&
-    !e.closest('[hidden],[inert],[aria-hidden="true"]') &&
+const rendered=e=>!!e && !!e.getClientRects().length && !e.closest('[hidden]') &&
     e.checkVisibility?.({checkOpacity:true,checkVisibilityCSS:true})!==false &&
     getComputedStyle(e).visibility==='visible';
+const visible=e=>rendered(e) && !e.closest('[inert],[aria-hidden="true"]');
 const all=(root,s)=>query(root,s).filter(visible);
-const path=location.pathname.replace(/\/+$/, '') || '/';
+const path=location.pathname.replace(/^\/en(?=\/|$)/i,'').replace(/\/+$/, '') || '/';
 if(location.protocol!=='https:' || (location.port && location.port!=='443') ||
    !['funrize.com','www.funrize.com'].includes(location.hostname)) return {state:'protected'};
 const loginRoute=/^\/(?:login|log-in|sign-in)$/.test(path);
@@ -44,11 +44,15 @@ const sentry='input[autocomplete="one-time-code"],input[autocomplete^="cc-" i],'
     'input[type="file"],iframe[title*="captcha" i],iframe[title*="challenge" i],iframe[title*="payment" i],'+
     'iframe[src*="challenges.cloudflare.com" i],#challenge-form';
 const restricted=/\b(?:access denied|you have been blocked|verify (?:that )?you are human|captcha|security (?:check|verification)|(?:age|identity|location|account|phone|email) verification|verify (?:your )?(?:identity|account|age|location|email|phone)|verification (?:code|required)|confirm (?:your )?(?:age|identity|location)|(?:allow|enable) (?:location access|location services|geolocation)|responsible (?:gaming|play)|self.exclusion|reality check|updated terms|session (?:has )?expired|order summary|payment (?:method|details)|billing address|confirm (?:your )?(?:purchase|redemption)|checkout)\b/i;
-if (all(document,sentry).length ||
+const safetyShown = e => req==='wallet' ? rendered(e) : visible(e);
+const safetyPanels = req==='wallet' ? [...new Set([...surfaces,...query(document,popupSel).filter(rendered)])].slice(0,50) : surfaces;
+if (query(document,sentry).some(safetyShown) ||
     /^(?:just a moment|attention required|access denied|request blocked|security verification)/i.test(document.title) ||
     all(document,'h1,h2,[role="alert"]').slice(0,50).some(e=>restricted.test(text(e).slice(0,350))) ||
-    surfaces.some(e=>restricted.test((name(e)+' '+text(e)).slice(0,2300)))) return {state:'protected'};
-if(loginRoute || all(document,'input[type="password"]').length) return {state:'login'};
+    safetyPanels.some(e=>restricted.test((name(e)+' '+text(e)).slice(0,2300))) ||
+    req==='wallet' && (query(document,'[data-testid*="checkout" i]:not(button,a,[role="button"]),[data-testid*="verification" i],input[name="cardNumber" i]').some(rendered) ||
+        /^\s*(?:please verify|checking your browser|performing security verification|sorry, you have been blocked|you are unable to access)\b/i.test(text(document.body).slice(0,230)))) return {state:'protected'};
+if(loginRoute || query(document,'input[type="password"]').some(safetyShown)) return {state:'login'};
 const samples=e=>{
     const b=e.getBoundingClientRect(), x=Math.max(b.left,0), y=Math.max(b.top,0);
     const w=Math.min(b.right,innerWidth)-x, h=Math.min(b.bottom,innerHeight)-y;
@@ -68,52 +72,71 @@ const heading=e=>all(e,'h1,h2,h3,h4,[role="heading"],.title').slice(0,20).some(h
 const isDaily=e=>e.matches(dailySelector) || (title.test(clean(e.getAttribute('aria-label'))) || heading(e) || dailyImage(e)) &&
     !/\b(?:scratch mania|adventure map|invite friends|spin & win)\b/i.test(text(e).slice(0,900));
 if(req==='wallet'){
-    const top='header,nav,[role="banner"],section.top-fixed,[data-testid="top-bar"],[class*="site-header" i]';
+    const top='header,[role="banner"],section.top-fixed,[data-testid="top-bar"],[class*="site-header" i]';
     const walletScope='.balance-tabs,.balance-tab,.sweeps-stakes,[class*="wallet" i],[data-testid*="balance" i],[data-currency]';
-    const marker='[data-tid="entries-coins"],[data-testid="entries-coins"],[data-currency="sc" i],'+
-        '[data-currency="entries" i],[aria-label],[role="status"],output';
+    const walletRoot=top+',.balance-tabs';
+    const exactSelector='[data-tid="entries-coins"],[data-testid="entries-coins"]';
+    const marker=exactSelector+',[data-currency="sc" i],[data-currency="entries" i],[aria-label],[role="status"],output';
     const entries=/^(?:entries|sweeps(?:takes)?(?: coins?)?|sc)$/i;
     const semantics=/^(?:sweepstakes|sweeps|sc|entries)(?: (?:coins?|entries))? (?:balance|wallet)$/i;
     const amount=/^(?:(?:SC|entries)\s+)?((?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2})?)(?:\s+(?:SC|entries))?$/i;
-    const headers=all(document,top).filter(e=>!e.closest('article,footer,form,main,'+popupSel));
-    const guest=headers.some(root=>all(root,'a,button,[role="button"]').some(e=>
+    const forbidden='article,footer,form,main,'+popupSel+', [class*="promo-card" i],[data-testid*="offer-card" i]';
+    const layers=safetyPanels.filter(e=>samples(e).length);
+    const knownPublicPanel=e=>isDaily(e) || promo.test(promoCopy(e)) ||
+        /\b(?:cookie (?:consent|preferences|settings)|we use cookies)\b/i.test(promoCopy(e));
+    const harmlessOverlay=layers.length>0 && layers.every(knownPublicPanel);
+    const canShow=e=>visible(e) || (harmlessOverlay && rendered(e));
+    const headers=query(document,walletRoot).filter(e=>canShow(e) && !e.closest(forbidden));
+    const guest=headers.some(root=>query(root,'a,button,[role="button"]').some(e=>rendered(e) &&
         /^(?:log in|login|sign in|sign up)$/i.test(name(e))));
     if(guest) return {state:'no-session'};
-    if (surfaces.length && surfaces.some(e=>!isDaily(e))) return {state:'overlay'};
+
     const values=[];
     let saw=false;
+    const add=(e,rank)=>{
+        let raw=amount.exec(text(e));
+        if(!raw){
+            // A formatting wrapper may split the number across child spans.
+            const joined=[...e.children].filter(canShow).map(text).join('').trim();
+            if(joined) raw=amount.exec(joined);
+        }
+        if(!raw) return;
+        const value=Number(raw[1].replace(/,/g,''));
+        if(Number.isFinite(value) && value>=0 && value<=100000000) values.push({value,rank});
+    };
+    const icon=e=>query(e,'img[alt],svg[aria-label]').slice(0,8).some(i=>canShow(i) &&
+        entries.test(clean(i.alt || i.getAttribute('aria-label'))));
+    const reached=e=>!layers.length || harmlessOverlay || hit(e);
+
+    // The exact rendered marker from the user's header takes precedence.
+    // Find it directly, not by walking a capped list of generic header controls.
+    for(const e of query(document,exactSelector).slice(0,40)){
+        if(!canShow(e) || e.closest(forbidden) || !reached(e)) continue;
+        const area=e.closest(walletRoot);
+        const nearby=e.closest('.sweeps-stakes,.balance-tab,.balance-tabs') || e.parentElement;
+        if((!area || !headers.includes(area)) && !(nearby && icon(nearby))) continue;
+        if(!area && !e.closest('.top-fixed,.balance-tabs,.balance-tab,.sweeps-stakes')) continue;
+        saw=true;
+        add(e,5);
+    }
     for(const root of headers){
-        for(const e of all(root,marker).slice(0,150)){
+        for(const e of query(root,marker).filter(canShow).slice(0,180)){
             const scope=e.closest(walletScope) || e.parentElement;
-            if(!scope || !root.contains(scope) || e.closest(popupSel+',form,article,[class*="promo-card" i]')) continue;
-            const exact=e.matches('[data-tid="entries-coins"],[data-testid="entries-coins"]');
+            if(!scope || !root.contains(scope) || e.closest(forbidden) || !reached(e)) continue;
             const explicit=entries.test(clean(e.getAttribute('data-currency'))) ||
                 semantics.test(clean(e.getAttribute('aria-label')||e.title));
-            const nearby=entries.test(clean(scope.getAttribute('data-currency'))) ||
-                scope.matches('.sweeps-stakes') || all(scope,'img[alt],svg[aria-label]').slice(0,8)
-                    .some(icon=>entries.test(clean(icon.alt || icon.getAttribute('aria-label'))));
-            if(!(exact && (nearby || scope.matches(walletScope)) || explicit)) continue;
+            if(!explicit) continue;
             saw=true;
-            const raw=amount.exec(text(e));
-            if(!raw) continue;
-            const value=Number(raw[1].replace(/,/g,''));
-            if(Number.isFinite(value) && value>=0 && value<=100000000) values.push({value,rank:exact&&nearby?3:exact||explicit?2:1});
+            add(e,3);
         }
-        // The number span may lose its test attribute. Require one explicit
-        // entries icon and one amount within the same small currency tab.
-        for(const tab of all(root,'.sweeps-stakes,.balance-tab,[role="tab"],[data-currency]').slice(0,50)){
-            if(tab.closest(popupSel+',form,article')) continue;
-            const proof=entries.test(clean(tab.getAttribute('data-currency'))) ||
-                 all(tab,'img[alt],svg[aria-label]').some(icon=>entries.test(clean(icon.alt || icon.getAttribute('aria-label'))));
-            if(!proof) continue;
+        for(const tab of query(root,'.sweeps-stakes,.balance-tab,[role="tab"],[data-currency]').filter(canShow).slice(0,50)){
+            if(tab.closest(forbidden) || !reached(tab)) continue;
+            if(!entries.test(clean(tab.getAttribute('data-currency'))) && !icon(tab)) continue;
             saw=true;
-            const raw=amount.exec(text(tab));
-            if(raw){
-                const value=Number(raw[1].replace(/,/g,''));
-                if(Number.isFinite(value) && value>=0 && value<=100000000) values.push({value,rank:2});
-            }
+            add(tab,2);
         }
     }
+    if (!values.length && layers.length && !harmlessOverlay) return {state:'overlay'};
     const best=Math.max(...values.map(row=>row.rank));
     const selected=[...new Set(values.filter(row=>row.rank===best).map(row=>row.value))];
     return {state:'ready', saw, conflict:selected.length>1, value:selected.length===1?selected[0]:null};

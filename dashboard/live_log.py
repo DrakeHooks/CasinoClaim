@@ -34,6 +34,8 @@ EVENTS = {
     "wallet_account": ("INFO", "Balance gatherer", "Saved account SC; no verified redeemable SC was found."),
     "wallet_redeemable": ("INFO", "Balance gatherer", "Saved redeemable SC; no verified account SC was found."),
     "wallet_both": ("INFO", "Balance gatherer", "Saved account and redeemable SC."),
+    "wallet_funrize_header": ("INFO", "Balance gatherer", "Recorded the SC balance from Funrize’s Entries header."),
+    "wallet_funrize_overlay": ("DEBUG", "Balance gatherer", "Funrize’s wallet header was obscured; no balance was changed."),
     "wallet_no_read": ("INFO", "Balance gatherer", "Skipped wallet update: no verified SC balance was found."),
     "wallet_conflicting": ("INFO", "Balance gatherer", "Skipped wallet update: readings disagreed or did not settle."),
     "wallet_promo_retry": ("DEBUG", "Balance gatherer", "Dismissed a recognized offer or rewards notice and rechecked the wallet."),

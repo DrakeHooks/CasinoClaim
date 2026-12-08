@@ -1668,6 +1668,19 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
         conflict = False
         read_error = None
         host = _hostname(lobby)
+        # Funrize has a first-party, guarded Entries reader. Try it in the
+        # reward browser before generic preflight labels the modal as unsafe.
+        # Its own login, transaction and access guards still stop the scan.
+        if site == "funrize":
+            amount, state = _read_funrize_wallet(driver)
+            if amount is not None:
+                _emit_wallet_event("wallet_not_tracked" if sink(site, balance=amount) is False
+                                   else "wallet_funrize_header", site)
+                return
+            if state in {"protected", "overlay", "conflict"}:
+                _emit_wallet_event({"protected": "wallet_protected", "overlay": "wallet_funrize_overlay",
+                                    "conflict": "wallet_conflicting"}[state], site)
+                return
         if checkpoint is not None and checkpoint.post_claim:
             prepared = _prepare_post_claim_wallet(site, driver, lobby, checkpoint)
             if prepared is not True:
@@ -1680,16 +1693,6 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                 event = "wallet_both" if len(amounts) == 2 else (
                     "wallet_account" if "balance" in amounts else "wallet_redeemable")
                 _emit_wallet_event("wallet_not_tracked" if sink(site, **amounts) is False else event, site)
-                return
-            if state in {"protected", "overlay", "conflict"}:
-                _emit_wallet_event({"protected": "wallet_protected", "overlay": "wallet_no_read",
-                                    "conflict": "wallet_conflicting"}[state], site)
-                return
-        if site == "funrize":
-            amount, state = _read_funrize_wallet(driver)
-            if amount is not None:
-                _emit_wallet_event("wallet_not_tracked" if sink(site, balance=amount) is False
-                                   else "wallet_account", site)
                 return
             if state in {"protected", "overlay", "conflict"}:
                 _emit_wallet_event({"protected": "wallet_protected", "overlay": "wallet_no_read",
