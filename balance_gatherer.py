@@ -257,44 +257,75 @@ _VISIBLE_BALANCES = _BALANCE_CANDIDATES + "\nreturn results;"
 # That accessible name describes what a click would do, not what the visible
 # number means. Read its tightly scoped currency/number pair, never click it.
 _REALPRIZE_BALANCES = _BALANCE_CANDIDATES + r"""
-if (expected !== 'realprize.com' || signedOut ||
+const loneStar = expected === 'lonestarcasino.com';
+if ((!loneStar && expected !== 'realprize.com') || signedOut ||
     /\/(?:cashier|coins?-store|store|purchase|shop|redeem|withdraw|payments?)(?:\/|$)/i.test(location.pathname)) return null;
-const top = 'header, [role="banner"], nav';
+const top = 'header, [role="banner"], nav' + (loneStar ?
+    ',[data-testid="top-bar"],[class*="site-header" i],[class*="topbar" i],[class*="top-bar" i]' : '');
 const protectedSurface = /\b(?:checkout|payment (?:details|method)|order summary|confirm (?:your )?purchase|buy now|redeem (?:your )?(?:balance|prize)|(?:security|identity|age|location|account) verification|verification required|verify (?:that )?you are human|captcha|access denied|session (?:has )?expired)\b/i;
-const overlays = nodes(document, modalSelector + ',[role="alertdialog"],[role="alert"],[data-testid*="checkout" i],[data-testid*="payment" i]')
+const loneDailySelector = '#daily_prize_popup,#daily_bonus_popup,.daily-prize-card,[data-testid="daily-prize"]';
+const overlays = nodes(document, modalSelector + (loneStar ?
+    ','+loneDailySelector+',.modal,.popup,[data-testid$="-popup"],[data-testid$="-modal"]' : '') + ',[role="alertdialog"],[role="alert"],[data-testid*="checkout" i],[data-testid*="payment" i]')
     .filter(visible).slice(0,30);
 if (overlays.some(el => el.matches('[data-testid*="checkout" i],[data-testid*="payment" i]') ||
         protectedSurface.test(text(el).slice(0,1500))) ||
     visibleOne('iframe[title*="captcha" i],iframe[title*="security challenge" i]')) return null;
 const namedControl = /^(?:(?:buy|purchase|get) sweep(?:s|stakes)? coins?|(?:view |open |my )?(?:sc|sweep(?:s|stakes)? coins?) (?:wallet|balance))$/i;
 const balanceMarker = /--balance-reading-(?:code|sep)/i;
+const proofOfDaily = el => {
+    const own = text(el).slice(0,1500);
+    const title = clean(el.getAttribute('aria-label')) + ' ' + own;
+    return (el.matches(loneDailySelector) || /\bdaily (?:prize|bonus|reward)\b/i.test(title) ||
+        nodes(el,'img').some(img=>visible(img) && /^(?:daily prize|daily bonus)$/i.test(img.alt || ''))) &&
+        (nodes(el,'button,[role="button"]').some(btn=>visible(btn) &&
+            /^(?:collect|collected|claim|claimed)(?: (?:daily )?(?:prize|bonus|reward))?!?$/i.test(name(btn))) ||
+            /\b(?:already (?:claimed|collected)|daily prize was collected)\b/i.test(own));
+};
+const knownDaily = loneStar && overlays.length>0 && overlays.every(proofOfDaily);
+if (loneStar && ((overlays.length && !knownDaily) ||
+    visibleOne('input[autocomplete^="cc-"],input[autocomplete="one-time-code"],iframe[title*="payment" i]'))) return null;
+const walletVisible = el => visible(el) || (knownDaily && el.getClientRects().length &&
+    !el.closest('[hidden]') && typeof el.checkVisibility === 'function' &&
+    el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
 const scCode = /^(?:sc|sweep(?:s|stakes)? coins?)$/i;
 const numeric = new RegExp('^' + num + '$');
 const money = /(?:\$|\b(?:usd|gc|gold coins?)\b)/i;
 const visibleReceipt = overlays.some(el => /\bdaily (?:bonus|prize|reward) (?:has been |was |is )?(?:successfully )?(?:claimed|collected)\b/i.test(text(el).slice(0,600)));
 const accounts = new Set();
 let sawWallet = false;
-const headerControls = nodes(document, top).filter(el=>visible(el) && !el.closest('article,aside,footer,'+modalSelector))
+const headerControls = nodes(document, top).filter(el=>walletVisible(el) && !el.closest('article,aside,footer,'+modalSelector))
     .slice(0,12).flatMap(el=>nodes(el,'button[type="button"],button:not([type]),[role="button"]').slice(0,50));
 for (const control of new Set(headerControls)) {
-    if (!visible(control) || control.closest('form,a,article,[data-testid*="offer" i],'+modalSelector)) continue;
+    if (!walletVisible(control) || control.closest('form,a,article,[data-testid*="offer" i],'+modalSelector)) continue;
     const label = clean(control.getAttribute('aria-label') || control.getAttribute('title'));
     const children = nodes(control, 'span, output, strong, b, div').slice(0,60);
-    if (!namedControl.test(label) && !children.some(el => visible(el) &&
-        balanceMarker.test((el.getAttribute('class') || '') + ' ' + (el.getAttribute('style') || '')))) continue;
+    const named = namedControl.test(label);
+    const marking = e => balanceMarker.test((e.getAttribute('class') || '') + ' ' + (e.getAttribute('style') || ''));
+    const scMarked = e => scCode.test(clean(e.getAttribute('data-currency'))) ||
+        nodes(e, 'img[alt],svg[aria-label],[role="img"][aria-label]').slice(0,8).some(icon=>walletVisible(icon) &&
+            scCode.test(clean(icon.getAttribute('alt') || icon.getAttribute('aria-label'))));
+    if (!named && !children.some(el => walletVisible(el) && marking(el)) &&
+        !(loneStar && scMarked(control))) continue;
     sawWallet = true;
     if (money.test(text(control))) continue;
-    for (const scope of children) {
-        if (!visible(scope)) continue;
-        const parts = [...scope.children].filter(el=>visible(el) && text(el));
-        if (parts.length!==2 || !scCode.test(text(parts[0]))) continue;
-        const amount = parts[1], match = numeric.exec(text(amount));
+    for (const scope of loneStar ? [...children,control] : children) {
+        if (!walletVisible(scope)) continue;
+        const parts = [...scope.children].filter(el=>walletVisible(el) && (text(el) || loneStar &&
+            scCode.test(clean(el.getAttribute('alt') || el.getAttribute('aria-label'))) ||
+            loneStar && scMarked(el)));
+        const code = parts.find(el => scCode.test(text(el)) || loneStar &&
+            (scMarked(el) || scCode.test(clean(el.getAttribute('alt') || el.getAttribute('aria-label'))) ||
+             (named && /^s$/i.test(text(el)))));
+        let amount = parts.length===2 && code ? parts.find(el=>el!==code) : null;
+        if (loneStar && !amount && parts.length===1 && scCode.test(clean(scope.getAttribute('data-currency')))) amount = parts[0];
+        if (!amount) continue;
+        const match = numeric.exec(text(amount));
         if (!match) continue;
         const rect = amount.getBoundingClientRect();
         const hit = document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2);
         // Some prize receipts dim a still-visible header with a backdrop.
         // Don't read through an unknown overlay, login prompt, or checkout.
-        if (!visibleReceipt && (!hit || !control.contains(hit))) continue;
+        if (!visibleReceipt && !knownDaily && (!hit || !control.contains(hit))) continue;
         const value = Number(match[1].replace(/,/g, ''));
         if (Number.isFinite(value) && value>=0 && value<=100000000) accounts.add(value);
     }
@@ -491,15 +522,16 @@ def _read_fortune_wins_wallet(driver, lobby_url, *, pause=time.sleep):
 
 
 def _read_realprize_wallet(driver, lobby_url, *, pause=time.sleep):
-    """Require two matching snapshots after the existing RealPrize run."""
-    if _hostname(lobby_url) != "realprize.com":
+    """Read the shared Prize-style header only after two matching snapshots."""
+    host = _hostname(lobby_url)
+    if host not in {"realprize.com", "lonestarcasino.com"}:
         return {}, False
     previous = None
     stable = {}
     observed_value = False
     unresolved = False
     for attempt in range(4):
-        result = driver.execute_script(_REALPRIZE_BALANCES, "realprize.com")
+        result = driver.execute_script(_REALPRIZE_BALANCES, host)
         if not isinstance(result, dict):
             # Login, protected UI, or navigation. Never return the last page's data.
             return {}, False
@@ -1046,7 +1078,9 @@ const account = signedIn || nodes(document, memberHeader).slice(0,28).some(root=
 const rewardView = layers.length > 0 && layers.every(el=>dailyLayer(el) || storeLayer(el));
 if (unsafeModal && !rewardView) return null;
 const gameplay = /\/(?:game|games|play|sportsbook|bet)(?:\/|$)/i.test(path);
-const move = !gameplay && (account || prior) && (rewardView || (path!==lobby && terminal && layers.length===0));
+// Lone Star can leave a reward receipt over its still-rendered SC header.
+const mayStay = expected==='lonestarcasino.com' && path===lobby && rewardView && !unsafeModal;
+const move = !gameplay && !mayStay && (account || prior) && (rewardView || (path!==lobby && terminal && layers.length===0));
 if (action==='return') {
     if (!move) return false;
     setTimeout(()=>location.assign(lobby),0);
@@ -1466,10 +1500,10 @@ def _recover_lobby_wallet(site, driver, lobby, values, *, checkpoint=None, pause
         page = dismiss_promo(page)
         if page is None:
             return {}, False
-    if site in {"yaycasino", "realprize", "fortunecoins"} and moved:
+    if site in {"yaycasino", "realprize", "lonestar", "fortunecoins"} and moved:
         if site == "yaycasino":
             specific, conflict = _read_yay_wallet(driver, lobby), False
-        elif site == "realprize":
+        elif site in {"realprize", "lonestar"}:
             specific, conflict = _read_realprize_wallet(driver, lobby)
         else:
             specific, conflict = _read_fortune_wins_wallet(driver, lobby)
@@ -1571,7 +1605,7 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                     _emit_wallet_event("wallet_protected", site)
                 return
         passive, disputed, passive_state = (_read_passive_wallet(driver, lobby)
-                                              if site not in {"realprize", "fortunecoins"}
+                                              if site not in {"realprize", "lonestar", "fortunecoins"}
                                               else ({}, set(), "unavailable"))
         if passive_state == "protected":
             _emit_wallet_event("wallet_protected", site)
@@ -1586,8 +1620,14 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                          "yay-header": "wallet_yay_header"}.get(passive_state, "wallet_passive")
                 _emit_wallet_event(event, site)
             return
-        if site == "realprize":
+        if site in {"realprize", "lonestar"}:
             values, conflict = _read_realprize_wallet(driver, lobby)
+            if site == "lonestar" and "balance" in values and not conflict:
+                if sink(site, **values) is False:
+                    _emit_wallet_event("wallet_not_tracked", site)
+                else:
+                    _emit_wallet_event("wallet_both" if len(values) == 2 else "wallet_account", site)
+                return
         elif site == "yaycasino":
             try:
                 values = _read_yay_wallet(driver, lobby)

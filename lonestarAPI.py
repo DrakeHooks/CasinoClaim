@@ -27,7 +27,9 @@ LOGIN_URL = f"{SITE_URL}/#!login"
 SITE_HOSTS = {"lonestarcasino.com", "www.lonestarcasino.com"}
 POLL_INTERVAL = 0.5
 LOGIN_POLLS = 30
-BONUS_POLLS = 24
+BONUS_POLLS = 42
+MAX_POPUP_DISMISSALS = 6
+LOBBY_STABLE_POLLS = 6
 
 CLAIMED = "LoneStar Casino Daily Bonus Claimed!"
 UNAVAILABLE = "LoneStar Casino Daily Bonus Unavailable."
@@ -57,6 +59,17 @@ const visible = e => {
         if (!stylesVisible.get(p)) return false;
     }
     return true;
+};
+const samples = e => {
+    const r = e.getBoundingClientRect();
+    const x = Math.max(0, r.left), y = Math.max(0, r.top);
+    const w = Math.min(innerWidth, r.right)-x, h = Math.min(innerHeight, r.bottom)-y;
+    return w > 0 && h > 0 ? [[.5,.5],[.2,.2],[.8,.2],[.2,.8],[.8,.8]]
+        .map(([a,b]) => [x+a*w, y+b*h]) : [];
+};
+const onTop = e => {
+    const center = samples(e)[0];
+    return !!center && e.contains(document.elementFromPoint(...center));
 };
 const enabled = e => !e.matches(':disabled') &&
     !e.closest('[disabled], [aria-disabled="true"], .disabled');
@@ -132,7 +145,7 @@ const accountWallet = all('[data-test="top-bar-menu-button"]').length > 0 &&
         return /\b(?:balance|wallet|coins)\b/.test(context) && /\d/.test(context + ' ' + text(e));
     });
 const logout = controls.some(e => /^(?:log\s?out|sign\s?out)$/.test(label(e)));
-const loggedIn = !visiblePasswords.length && !loginEntry && !emailEntry && (wallet || accountWallet || logout);
+
 const loginError = all('[role="alert"], .login-error, #poploginerror, [aria-live="assertive"]').some(e =>
     /invalid (?:email|password|credentials)|incorrect password|wrong password|unable to (?:log|sign) in|credentials (?:are )?incorrect|account (?:locked|disabled)/.test(text(e)));
 
@@ -147,19 +160,34 @@ const excluded = /\b(?:purchase|buy now|checkout|credit card|payment method|(?:p
 const unavailableText = /\b(?:already (?:claimed|collected)|(?:bonus|reward|prize) (?:is )?(?:unavailable|already claimed)|come back tomorrow|check back tomorrow|see you tomorrow|next (?:daily )?(?:bonus|reward|claim)|available (?:again )?in\s+(?:\d|tomorrow)|claimed today|collected today)\b/;
 const receiptText = /\b(?:daily (?:bonus|reward|prize) (?:has been |was |is )?(?:successfully )?(?:claimed|collected|received)|(?:successfully )?(?:claimed|collected|received) (?:your |the )?daily (?:bonus|reward|prize))\b/;
 const rejectedReceipt = /\b(?:not (?:been )?(?:claimed|collected|received)|unable to (?:claim|collect)|failed|already (?:claimed|collected|received)|have you|can be|can now|can claim)\b|\?/;
+const offerCopy = /\b(?:welcome(?: offer| bonus)?|promotion|special offer|limited.time offer|exclusive (?:offer|deal)|great deal|announcement|what.s new|news|notification|google grab|connect (?:with |your )?google|rewards? calendar|free spins|install (?:our |the )?app)\b/;
+const popupSelector = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], ' +
+    '.modal, .popup, [data-modal], [data-popup], [data-testid$="-modal"], [data-testid$="-popup"], ' +
+    '[class*="promo-modal" i], [class*="offer-popup" i], [class*="promotion-popup" i]';
+const pageSection = 'main,header,nav,footer,article,[role="banner"]';
 const overlay = e => e.matches('dialog, [role="dialog"], [aria-modal="true"], [role="status"], [role="alert"], [aria-live], [class*="toast" i]') ||
     /(?:modal|dialog|popup|overlay)/i.test(String(e.className || '') + ' ' + e.id);
 const knownDaily = '#daily_prize_popup, #daily_bonus_popup, #daily_bonus_card, #daily_reward_popup, ' +
     '[data-testid="daily-bonus"], [data-testid="daily-reward"], .daily-bonus, .daily-reward';
+const dailyArtwork = 'img[alt], img[src*="daily-prize" i], img[src*="daily_prize" i], [role="img"][aria-label]';
+const dailySkin = e => e.matches(knownDaily) ||
+    dailyTitle.test(norm(e.getAttribute('aria-label'))) ||
+    all('h1,h2,h3,h4,[role="heading"]', e).some(h => dailyTitle.test(text(h))) ||
+    all(dailyArtwork, e).some(img => dailyTitle.test(norm(img.alt || img.getAttribute('aria-label'))) ||
+        /daily[-_]prize\/(?:title|header)[.\-_]/i.test(img.getAttribute('src') || ''));
+const dailyLayout = t => /\btoday\b/.test(t) && /\btomorrow\b/.test(t) &&
+    (/\bresets? in\b/.test(t) || /\bmultiply prizes\b/.test(t));
 const dailyPhase = '#daily_prize_popup, #daily_bonus_popup, #daily_reward_popup, dialog, [role="dialog"], [aria-modal="true"]';
 const candidateRoots = new Set(all(knownDaily));
-for (const e of all('dialog, [role="dialog"], [aria-modal="true"]')) {
+for (const e of all(popupSelector)) {
     const t = text(e);
-    if (t.length < 650 && daily.test(t) && !excluded.test(t)) candidateRoots.add(e);
+    if (t.length < 900 && !excluded.test(t) && (daily.test(t) || dailySkin(e) || dailyLayout(t))) candidateRoots.add(e);
 }
-for (const e of document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"],span,p,div')) {
-    if (!dailyTitle.test(norm(e.textContent)) || e.closest(controlSelector) ||
-            !visible(e) || !dailyTitle.test(text(e))) continue;
+for (const e of document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"],span,p,div,' + dailyArtwork)) {
+    if (e.closest(controlSelector) || !visible(e) ||
+        !(dailyTitle.test(norm(e.textContent)) && dailyTitle.test(text(e)) ||
+            e.matches(dailyArtwork) && (dailyTitle.test(norm(e.alt || e.getAttribute('aria-label'))) ||
+                /daily[-_]prize\/(?:title|header)[.\-_]/i.test(e.getAttribute('src') || '')))) continue;
     for (let p = e.parentElement, i = 0; p && i < 5 && p !== document.body; p = p.parentElement, i++) {
         const t = text(p);
         if (t.length > 650 || excluded.test(t) || p.matches('main, header, nav, footer')) break;
@@ -169,6 +197,99 @@ for (const e of document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"],sp
             break;
         }
     }
+}
+const fixedShell = e => {
+    for (let p=e, depth=0; p && p!==document.body && depth<5; p=p.parentElement,depth++) {
+        if (p.matches(pageSection) || p.querySelector(pageSection)) break;
+        if (getComputedStyle(p).position === 'fixed') return p;
+    }
+    return null;
+};
+// The title can be artwork, and custom portals sometimes omit a dialog role.
+for (const e of controls.filter(e => action.test(label(e))).slice(0, 35)) {
+    for (let p=e.parentElement,i=0; p && p!==document.body && i<7; p=p.parentElement,i++) {
+        if (p.matches(pageSection) || p.querySelector(pageSection)) break;
+        const t = text(p);
+        if (t.length > 900 || excluded.test(t)) break;
+        if (!dailyLayout(t)) continue;
+        const shell = p.closest(popupSelector) || fixedShell(p);
+        if (shell) {
+            candidateRoots.add(shell);
+            break;
+        }
+    }
+}
+// Identify the real foreground, not an underlying card to which Radix
+// gave aria-hidden or a stale Collect left in the lobby.
+const customPromos = controls.filter(e => /^(?:buy now|buy ?\$[\d,.]+|get (?:this|the) (?:offer|deal))$/.test(label(e)))
+    .slice(0, 18).map(fixedShell).filter(e => e && text(e).length<=1700 &&
+        offerCopy.test(text(e)+' '+all('img[alt]', e).slice(0,12).map(img=>img.alt).join(' ')));
+const layers = [...new Set([...all(popupSelector), ...customPromos, ...[...candidateRoots].filter(e =>
+    overlay(e) || ['fixed','absolute'].includes(getComputedStyle(e).position))])]
+    .filter(e => samples(e).length && !e.matches('dialog:not([open])'));
+const covered = new Set();
+const front = layers.filter(root => {
+    let exposed = false;
+    for (const p of samples(root)) {
+        const stack = document.elementsFromPoint(...p);
+        const top = stack[0];
+        const owner = top && layers.find(layer => layer.contains(top) && !layer.contains(root));
+        if (owner && owner!==root && !owner.contains(root) && !root.contains(owner) &&
+            stack.some(e => root.contains(e))) covered.add(root);
+        if (root.contains(top)) exposed = true;
+    }
+    return exposed;
+}).filter(root => !covered.has(root));
+const foreground = front.filter(root => !front.some(other => other !== root && root.contains(other)));
+const topLayer = foreground.length === 1 ? foreground[0] : null;
+const dailyForeground = !!topLayer && (
+    candidateRoots.has(topLayer) || [...candidateRoots].some(root => topLayer.contains(root))) &&
+    !excluded.test(text(topLayer)) && (dailySkin(topLayer) || dailyLayout(text(topLayer)) ||
+    [...candidateRoots].some(root => topLayer.contains(root) && dailySkin(root)));
+const privatePrompt = /\b(?:verify (?:that )?you are human|captcha|security (?:check|verification)|access denied|(?:age|identity|location|account|phone|email|address) verification|verify (?:your )?(?:identity|account|location|age|email|phone)|(?:please )?(?:allow|enable) (?:location access|location services|geolocation)|verification (?:required|code)|one[- ]time code|session (?:has )?expired|responsible (?:gaming|play)|reality check|self.exclusion|spending limit|updated terms|agree to (?:the |our )?terms|location restricted|confirm (?:your )?(?:age|location|identity))\b/;
+const transactional = /\b(?:order summary|payment (?:method|details|processing)|billing information|confirm (?:your )?(?:purchase|payment|redemption)|checkout|redeem (?:your )?(?:balance|prize))\b/;
+const protectedRoute = /\/(?:checkout|payments?|deposit|cashier|redeem|verification|captcha|accessdenied)(?:\/|$)/i.test(location.pathname);
+const sensitive = all('input[autocomplete="one-time-code"], input[autocomplete^="cc-"], input[type="file"], iframe[src*="challenges.cloudflare.com" i], iframe[title*="payment" i]').length;
+const manual = !!(sensitive || protectedRoute || layers.some(e => {
+    const copy = text(e).slice(0, 3000) + ' ' + norm(e.getAttribute('aria-label'));
+    return privatePrompt.test(copy) || transactional.test(copy);
+}));
+const dailyActionInView = dailyForeground && all(controlSelector, topLayer).some(e =>
+    action.test(label(e)) || /^(?:already )?(?:claimed|collected)!?$/.test(label(e)));
+const dailySession = !!(dailyActionInView && !visiblePasswords.length && !challenge && !manual);
+const memberMarker = '[data-test="top-bar-menu-button"],[data-testid="account-menu"],nav[aria-label="Account navigation"]';
+const account = [...document.querySelectorAll(memberMarker)].some(e =>
+    e.closest('header,nav,[role="banner"],[class*="top-bar" i],[class*="topbar" i],[class*="site-header" i]') &&
+    (visible(e) || (layers.length && !e.closest('[hidden]') && samples(e).length &&
+        e.checkVisibility?.({checkOpacity:true,checkVisibilityCSS:true}) === true)));
+const loggedIn = !visiblePasswords.length && !challenge && !manual &&
+    (dailySession || !loginEntry && !emailEntry && (wallet || accountWallet || logout || account));
+const lobbyReady = loggedIn && !layers.length && ['/', '/lobby', '/lobby/'].includes(location.pathname) &&
+    document.readyState === 'complete' && !all('main[aria-busy="true"], [role="main"][aria-busy="true"]').length;
+let popup = null;
+if (layers.length && !dailyForeground && !form && !visiblePasswords.length) {
+    const root = topLayer;
+    const value = root && (text(root).slice(0, 1700) + ' ' + norm(root.getAttribute('aria-label')) + ' ' +
+        all('img[alt],[role="img"][aria-label]', root).slice(0, 16).map(e => norm(e.alt || e.getAttribute('aria-label'))).join(' '));
+    const cookie = value && /\b(?:cookie (?:consent|preferences|settings)|we (?:use|value).*cookies|we value your privacy)\b/.test(value);
+    const promo = value && offerCopy.test(value);
+    const closeMarkers = '[data-dismiss="modal"],[data-bs-dismiss="modal"],[data-dialog-close],'+
+        '[data-testid="close-button"],[data-testid="modal-close"],.modal-close,.popup-close,.btn-close';
+    const elements = root && (cookie || promo) && !manual ? all(controlSelector + ',' + closeMarkers, root) : [];
+    const element = choices(elements, e => {
+        if (!enabled(e) || !onTop(e) || e.closest('form') ||
+            (e.hasAttribute('href') && e.getAttribute('href') !== '#') ||
+            ['submit','reset'].includes(e.getAttribute('type'))) return 0;
+        const t = label(e);
+        if (cookie) return /^(?:reject all(?: cookies)?|reject optional cookies|decline optional cookies|(?:only |use only )?(?:necessary|essential) cookies(?: only)?)$/.test(t) ? 50 : 0;
+        if (/^(?:close|dismiss)(?: (?:dialog|modal|popup|promotion|offer|announcement|notification))?$/.test(t)) return 50;
+        if (/^[×✕✖x⨯]$/.test(t)) return 45;
+        if (!t && e.matches(closeMarkers)) return 40;
+        return /^(?:not now|no,? thanks|maybe later|skip for now)$/.test(t) ? 30 : 0;
+    });
+    popup = {kind: cookie ? 'cookies' : promo ? 'promotion' : 'unknown overlay', element,
+        key: value ? [...value.replace(/\d+/g, '#').slice(0, 400)]
+            .reduce((hash, c) => Math.imul(hash, 31) + c.charCodeAt(0) | 0, 0) : 0};
 }
 const ownedDaily = e => {
     for (let p = e; p && p !== document.body; p = p.parentElement) {
@@ -180,6 +301,7 @@ const ownedDaily = e => {
 const claimRows = [];
 const openRows = [];
 for (const e of controls) {
+    if (manual || popup || !onTop(e) || (topLayer && !topLayer.contains(e))) continue;
     const t = label(e);
     if (excluded.test(t) || unavailableText.test(t) ||
             e.closest('[class*="grand_prize" i], [id*="grand_prize" i], [class*="grand-prize" i]')) continue;
@@ -190,10 +312,12 @@ for (const e of controls) {
     if (phase && !relevantPopup && !scope) continue;
     const legacy = known(e, '#daily_button, .daily_button');
     const knownId = known(e, '#daily_button');
-    const isClaim = dailyAction.test(t) || (action.test(t) && (scope || relevantPopup || knownId));
+    const outbound = e.hasAttribute('href') && !['', '#'].includes(e.getAttribute('href'));
+    const isClaim = !outbound && !e.closest('form') && (dailyAction.test(t) ||
+        (action.test(t) && (scope || relevantPopup || knownId)));
     if (isClaim) {
         claimRows.push({element:e, score: relevantPopup ? 30 : scope ? 20 : knownId ? 15 : 10,
-            phase: relevantPopup ? 'dialog' : 'initial', root: relevantPopup ? phase : (scope || e)});
+            phase: relevantPopup || dailyForeground ? 'dialog' : 'initial', root: scope || (relevantPopup ? phase : e)});
     } else if (!phase && (dailyTitle.test(t) ||
             (legacy && /^daily (?:bonus|reward|prize)\s*!?$/.test(t)))) {
         openRows.push({element:e, score: legacy ? 20 : 10});
@@ -203,14 +327,15 @@ const claim = pick(claimRows);
 const chosen = claimRows.find(row => row.element === claim);
 const claimPhase = chosen?.phase || null;
 const claimRoot = chosen?.root || null;
-const stateRoots = [...new Set([...candidateRoots, ...all('#daily_button')])];
-const safeRoot = e => text(e).length <= 650 && !excluded.test(text(e));
+const stateRoots = [...new Set([...candidateRoots, ...all('#daily_button')])]
+    .filter(e => !topLayer || topLayer.contains(e));
+const safeRoot = e => text(e).length <= 900 && !excluded.test(text(e));
 const terminalLabel = /^(?:claimed|collected)!?$/;
 const terminalRoots = stateRoots.filter(e => safeRoot(e) &&
     ((known(e, '#daily_button') && terminalLabel.test(label(e))) ||
         all(controlSelector, e).some(b => terminalLabel.test(label(b)))) &&
     !claimRows.some(row => e.contains(row.element)));
-const unavailable = !claimRows.length && (terminalRoots.length > 0 ||
+const unavailable = !popup && !manual && !claimRows.length && (terminalRoots.length > 0 ||
     stateRoots.some(e => safeRoot(e) && unavailableText.test(text(e))));
 const receipts = new Set();
 for (const e of all('div,section,dialog,[role="status"],[role="alert"]')) {
@@ -222,7 +347,7 @@ for (const e of all('div,section,dialog,[role="status"],[role="alert"]')) {
         receipts.add(t);
     }
 }
-return {form, emailEntry, loginEntry, loggedIn, loginError, challenge,
+return {form, emailEntry, loginEntry, loggedIn, dailySession, lobbyReady, manual, popup, loginError, challenge,
     claim, claimPhase, claimRoot, openDaily: pick(openRows), unavailable, terminalRoots, receipts: [...receipts]};
 """
 
@@ -274,6 +399,8 @@ async def _pause():
 async def _login(driver, username=None, password=None):
     if _on_site(driver) and (stop_status := _site_stop_status(driver)):
         return stop_status
+    if _on_site(driver) and _observe(driver).get("dailySession"):
+        return True  # Do not reload an already open, signed-in Daily Prize.
     driver.get(SITE_URL)
     opened_login = opened_email = submitted = direct_login = False
     filled_fields = None
@@ -288,6 +415,8 @@ async def _login(driver, username=None, password=None):
         state = _observe(driver)
         if state.get("challenge"):
             return VERIFICATION_REQUIRED
+        if state.get("manual"):
+            return UNVERIFIED
         if state.get("loggedIn"):
             return True
         if not username or not password:
@@ -361,6 +490,9 @@ async def _claim(driver):
     before_open_receipts = set()
     clicked_dialog = False
     stable_terminal = 0
+    quiet_lobby = 0
+    attempts = set()
+    last_popup = None
 
     for _ in range(BONUS_POLLS):
         if stop_status := _site_stop_status(driver):
@@ -368,8 +500,32 @@ async def _claim(driver):
         state = _observe(driver)
         if state.get("challenge"):
             return VERIFICATION_REQUIRED
-        if not _on_site(driver) or state.get("form"):
+        if not _on_site(driver) or state.get("form") or state.get("manual"):
             return UNVERIFIED
+
+        popup = state.get("popup")
+        if popup and not (clicked_phase and set(state.get("receipts", ())) - before_receipts):
+            quiet_lobby = stable_terminal = 0
+            kind = popup["kind"]
+            if kind != last_popup:
+                print(f"[LoneStar Casino] Daily Prize waiting on {kind}.")
+                last_popup = kind
+            element = popup.get("element")
+            if element is not None:
+                key = (getattr(element, "id", id(element)), popup.get("key"))
+                if key not in attempts:
+                    if len(attempts) >= MAX_POPUP_DISMISSALS:
+                        break
+                    attempts.add(key)
+                    if _click(element):
+                        print(f"[LoneStar Casino] Dismissed {kind}.")
+            await _pause()
+            continue
+        last_popup = None
+        if state.get("lobbyReady") and not state.get("openDaily") and not state.get("claim"):
+            quiet_lobby += 1
+        else:
+            quiet_lobby = 0
 
         if clicked_phase:
             if set(state.get("receipts", ())) - before_receipts:
@@ -408,6 +564,9 @@ async def _claim(driver):
 
         await _pause()
 
+    if not clicked_phase and not opened and quiet_lobby >= LOBBY_STABLE_POLLS:
+        print("[LoneStar Casino] Signed-in lobby settled without a Daily Prize.")
+        return UNAVAILABLE
     print("[LoneStar Casino] No fresh daily reward confirmation was observed.")
     return UNVERIFIED
 
@@ -498,6 +657,10 @@ async def lonestar_casino(ctx, driver, channel):
     except Exception as error:
         print(f"[LoneStar Casino] Login failed: {type(error).__name__}")
         logged_in = False
+    if not logged_in and not _site_stop_status(driver) and _observe(driver).get("dailySession"):
+        # The card can mount as the login wait expires. Recheck before
+        # reporting a failure or sending a misleading screenshot.
+        logged_in = True
     if logged_in is not True:
         status = logged_in or _site_stop_status(driver) or LOGIN_FAILED
         if status == LOGIN_FAILED and not has_credentials:

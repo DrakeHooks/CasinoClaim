@@ -1,6 +1,8 @@
 import os
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
+
+import balance_gatherer as wallets
 
 import lonestarAPI as api
 
@@ -121,6 +123,63 @@ class LoneStarFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(collect.clicks, 1)
         self.assertEqual(driver.captures, 1)
         self.assertEqual(status, (api.CLAIMED, "lonestar_claimed.png"))
+
+    async def test_already_open_daily_prize_proves_session_and_claims_after_promo(self):
+        driver = Driver()
+        root = object()
+        collect = Element(lambda: setattr(driver, "state", {
+            "loggedIn": True, "terminalRoots": [root], "unavailable": True,
+        }))
+        dismiss = Element(lambda: setattr(driver, "state", {
+            "loggedIn": True, "claim": collect, "claimPhase": "dialog", "claimRoot": root,
+        }))
+        driver.state = {"dailySession": True, "loggedIn": True,
+                        "popup": {"kind": "promotion", "element": dismiss, "key": 46}}
+        self.assertEqual(await self.run_api(driver), (api.CLAIMED, "lonestar_claimed.png"))
+        self.assertEqual(driver.visits, [])
+        self.assertEqual((dismiss.clicks, collect.clicks), (1, 1))
+
+    async def test_stuck_promo_is_not_clicked_repeatedly(self):
+        dismiss = Element()
+        driver = Driver({"loggedIn": True, "popup": {"kind": "promotion", "element": dismiss}})
+        self.assertEqual(await self.run_api(driver), (api.UNVERIFIED, "lonestar_unverified.png"))
+        self.assertEqual(dismiss.clicks, 1)
+
+    async def test_loaded_lobby_without_reward_is_unavailable(self):
+        driver = Driver({"loggedIn": True, "lobbyReady": True})
+        self.assertEqual(await self.run_api(driver), (api.UNAVAILABLE, "lonestar_unavailable.png"))
+
+    async def test_post_result_wallet_uses_stable_account_balance_not_prize_values(self):
+        sink = Mock()
+        wallets.configure_balance_gatherer([{"id": "lonestar", "url": api.SITE_URL, "mode": "auto"}], sink)
+        self.addCleanup(wallets.configure_balance_gatherer, [], None)
+        trace = []
+
+        class WalletDriver(Driver):
+            def execute_script(self, script, *args):
+                if script == wallets._POST_CLAIM_VIEW:
+                    return {"account": True, "move": False, "lobby": True}
+                if script == wallets._REALPRIZE_BALANCES:
+                    trace.append("wallet")
+                    self.assert_host(args)
+                    return {"values": {"balance": 2.35}, "sawWallet": True}
+                return super().execute_script(script, *args)
+
+            def assert_host(self, args):
+                if args != ("lonestarcasino.com",):
+                    raise AssertionError(args)
+
+        driver = WalletDriver()
+        collect = Element(lambda: (trace.append("collect"), setattr(driver, "state", {
+            "loggedIn": True, "receipts": ["daily prize was collected"],
+        })))
+        driver.state = {"dailySession": True, "loggedIn": True, "claim": collect, "claimPhase": "dialog"}
+        with wallets.shared_balance_run("lonestar", driver):
+            self.assertEqual(await self.run_api(driver), (api.CLAIMED, "lonestar_claimed.png"))
+            self.assertEqual(trace, ["collect"])
+        self.assertEqual(trace, ["collect", "wallet", "wallet"])
+        self.assertEqual(driver.visits, [])
+        sink.assert_called_once_with("lonestar", balance=2.35)
 
     async def test_login_launcher_without_form_falls_back_to_direct_hash(self):
         launcher = Element()
