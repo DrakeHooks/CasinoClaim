@@ -119,6 +119,28 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     const origin = 'http://127.0.0.1:' + server.address().port;
     await page.goto(origin, {waitUntil: 'networkidle0'});
     await page.waitForSelector('#logs-list .log-row[data-level="warning"]');
+    const unlockWidget = await page.evaluate(() => {
+      const now = Date.now();
+      const timer = (name, hours) => ({site:{name},time:now+hours*3600000});
+      const widget = window.CCVisuals.unlock([timer('Earlier',1),timer('Later',5)],now);
+      document.body.append(widget);
+      const heading = widget.querySelector('.viz-unlock-heading');
+      const items = () => Array.from(widget.querySelectorAll('.viz-soonest li'), node => node.firstChild.textContent);
+      const read = () => [getComputedStyle(heading).display, heading.querySelector('p').textContent, items()];
+      const initial = read();
+      const hasDefaultCaption = widget.textContent.includes('Soonest unlocks');
+      widget.querySelectorAll('.viz-bin-button')[1].click();
+      const filtered = read();
+      heading.querySelector('button').click();
+      const restored = read();
+      widget.remove();
+      return {initial, hasDefaultCaption, filtered, restored};
+    });
+    assert.deepEqual(unlockWidget, {
+      initial:['none','',['Earlier','Later']], hasDefaultCaption:false,
+      filtered:['flex','4–8 hours · 1 recorded',['Later']],
+      restored:['none','',['Earlier','Later']],
+    });
     assert.equal(await page.$('#update-action'), null);
     assert.equal(await page.$('#discord-light'), null);
     assert.equal(await page.$eval('#add-chart', button => button.getClientRects().length), 0);

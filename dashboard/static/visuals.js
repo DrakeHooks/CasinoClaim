@@ -223,6 +223,7 @@
     const caption=el('p',{class:'viz-caption'});
     const soon=el('ol',{class:'viz-soonest','aria-label':'Soonest recorded unlocks'});
     const reset=el('button',{class:'viz-reset',type:'button'},'Show all');
+    const filterHeading=el('div',{class:'viz-unlock-heading'},caption,reset);
     const buttons=bins.map((bin,i)=>{
       const label=i*4+'–'+(i+1)*4+'h';
       const height=bin.length?Math.max(5,bin.length/peak*49):3;
@@ -237,9 +238,8 @@
     reset.addEventListener('click',()=>{selected=-1;update();});
     function update() {
       const next=selected>=0 ? bins[selected] : list;
-      const label=selected<0 ? 'Soonest unlocks' : selected*4+'–'+(selected+1)*4+' hours';
-      caption.textContent=label+' · '+next.length+' recorded';
-      reset.hidden=selected<0;
+      filterHeading.hidden=selected<0;
+      caption.textContent=selected<0 ? '' : selected*4+'–'+(selected+1)*4+' hours · '+next.length+' recorded';
       buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(selected===i)));
       soon.replaceChildren(...next.slice(0,6).map(row=>{
         const href=safeLink(row.site.url);
@@ -249,7 +249,7 @@
       if(!next.length)soon.append(el('li',{class:'viz-caption'},'No unlocks in this window.'));
     }
     update();
-    root.append(header('Recorded unlocks',String(list.length),null),bars,el('div',{class:'viz-unlock-heading'},caption,reset),soon);
+    root.append(header('Recorded unlocks',String(list.length),null),bars,filterHeading,soon);
     return root;
   }
 

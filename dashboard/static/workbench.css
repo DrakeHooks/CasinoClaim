@@ -107,7 +107,7 @@
 .viz-bin-button svg{display:block;width:72%;max-height:52px}
 .viz-bin-button[aria-pressed=true]{background:#e9f1e7}
 .viz-bin-count,.viz-bin-label{color:var(--muted);font-family:var(--mono)}
-.viz-unlock-heading{display:flex;align-items:center;justify-content:space-between;gap:4px}
+.viz-unlock-heading:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:4px}
 .viz-reset{border:0;background:transparent;padding:2px;min-height:23px;font-size:10px;color:var(--accent)}
 .viz-soonest{padding:0;list-style:none}
 .viz-soonest li{display:flex;justify-content:space-between;align-items:center;gap:5px;border-top:1px solid var(--subline);padding:5px 0;font-size:11px}
