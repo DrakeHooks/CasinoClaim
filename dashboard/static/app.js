@@ -484,6 +484,19 @@ function renderCharts() {
   board.append(...list.map((item,index)=>chartCard(item,index,first)));
 }
 
+const redemptionCurrency = new Intl.NumberFormat(undefined, {style:'currency', currency:'USD'});
+function renderRedemptions(summary) {
+  for (const [node, cents] of [['redemptions-pending', summary?.pending_cents],
+    ['redemptions-cleared', summary?.cleared_cents], ['redemptions-profit', summary?.net_cents]]) {
+    const output = $(node);
+    output.textContent = Number.isSafeInteger(cents) ? redemptionCurrency.format(cents / 100) : '—';
+    if (node === 'redemptions-profit') {
+      output.classList.toggle('gain', cents > 0);
+      output.classList.toggle('loss', cents < 0);
+    }
+  }
+}
+
 function render(full = false) {
   greeting();
   updateStatus();
@@ -502,6 +515,11 @@ function render(full = false) {
   }
   $('add-site').disabled = false;
   $('add-chart').disabled = false;
+  const nextRedemptions = JSON.stringify(state.redemption_summary);
+  if (full || render.redemptions !== nextRedemptions) {
+    renderRedemptions(state.redemption_summary);
+    render.redemptions = nextRedemptions;
+  }
   workbench.sync(state.workspace);
   updateWidgetPins();
   tick();

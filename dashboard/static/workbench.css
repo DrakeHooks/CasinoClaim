@@ -267,3 +267,14 @@
   .movement-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
   .movement-stat:first-child{grid-column:1/-1}
 }
+
+/* Compact, ledger-only redemption totals. */
+.redemptions-ledger-link{font-size:11px;color:var(--accent);white-space:nowrap}
+.redemptions-scope,.redemptions-note{margin:0;color:var(--muted);font-size:10px;line-height:1.35}
+.redemptions-scope{font-family:var(--mono)}
+.redemptions-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:7px 0 8px}
+.redemptions-totals dt{color:var(--muted);font-size:11px;margin-bottom:3px}
+.redemptions-totals dd{margin:0;font:400 clamp(11px,5.2cqi,22px)/1.15 var(--mono);letter-spacing:-.045em;
+  font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.redemptions-totals .gain{color:#305f4a}
+.redemptions-totals .loss{color:#8b3e32}

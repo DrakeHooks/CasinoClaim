@@ -22,6 +22,7 @@ const initial = {
       balance_unit:'FC', redeemable_unit:'FC'},
   ],
   history: [],
+  redemption_summary: {pending_cents: 12345, cleared_cents: 9010, net_cents: -1395},
   config: {
     bot: {loop_stagger_seconds: 30, per_casino_timeout_seconds: 500, main_tick_sleep_seconds: 5},
     autoauth: {enabled: false, interval_minutes: 720, run_on_start: false},
@@ -150,6 +151,11 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       all.slice(0, 3).map(x => [x.dataset.widget, x.dataset.span, x.dataset.rows])),
     [['sites','6','4'], ['logs','6','4'], ['balances','12','3']]);
     assert.equal(await page.$eval('#workbench > :last-child', e => e.dataset.widget), 'config');
+    assert.equal(await page.$eval('[data-widget="redemptions-summary"]', widget => widget.nextElementSibling.dataset.widget), 'config');
+    assert.deepEqual(await page.$$eval('.redemptions-totals dd', entries =>
+      entries.map(entry => entry.textContent)), ['$123.45', '$90.10', '-$13.95']);
+    assert.equal(await page.$eval('#redemptions-profit', value => value.classList.contains('loss')), true);
+    assert.equal(await page.$eval('.redemptions-ledger-link', link => link.getAttribute('href')), '/redemptions');
     await page.select('#log-severity', '30');
     assert.equal((await page.$$('#logs-list .log-row')).length, 1);
     rows.push(log(3, 'ERROR', 'Connection closed'));
@@ -203,11 +209,15 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.deepEqual(mutations.find(m => m.route === '/api/balance').body,
       {id:'yaycasino', action:'record', balance:4.2});
     assert.match(await page.$eval('#balance-list', e => e.textContent), /Manual.*0\.19 SC.*Auto/);
+    state.redemption_summary = {pending_cents: 0, cleared_cents: 21355, net_cents: 10950};
     state.sites[0].recorded_balance = 3.19;
     state.sites[0].balance_source = 'auto';
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await page.waitForFunction(() => document.querySelector('#balance-list').textContent.includes('3.19 SC'));
     assert.doesNotMatch(await page.$eval('#balance-list', e => e.textContent), /Manual/);
+    assert.deepEqual(await page.$$eval('.redemptions-totals dd', entries =>
+      entries.map(entry => entry.textContent)), ['$0.00', '$213.55', '$109.50']);
+    assert.equal(await page.$eval('#redemptions-profit', value => value.classList.contains('gain')), true);
     await page.focus('#site-filter');
     await page.keyboard.type('zula');
     assert.equal((await page.$$('.api-rows .data-row')).length, 1);
@@ -261,6 +271,10 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     for (const url of ['/settings', '/']) {
       await page.goto(origin + url, {waitUntil: 'networkidle0'});
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (url === '/') {
+        assert(await page.$eval('.widget-redemptions-summary .widget-scroll',
+          box => box.scrollHeight <= box.clientHeight + 1));
+      }
     }
     assert.deepEqual(errors, []);
   } finally {

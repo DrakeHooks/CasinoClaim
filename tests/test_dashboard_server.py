@@ -354,6 +354,36 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(ledger["entries"], [])
         self.assertEqual(stat.S_IMODE(self.state_file.stat().st_mode), 0o600)
 
+    def test_home_redemptions_summary_shows_payouts_and_realized_profit_only(self):
+        self.assertEqual(self.state()["redemption_summary"],
+                         {"pending_cents": 0, "cleared_cents": 0, "net_cents": 0})
+        draft = {"action": "add", "site": "Private ledger casino", "date": "2026-12-05",
+                 "note": "Private ledger note"}
+        path = "/api/redemptions"
+        pending_id = None
+        for kind, status, amount in (
+                ("redemption", "pending", "123.45"), ("redemption", "cleared", "90.10"),
+                ("purchase", "cleared", "75.12"), ("fee", "cleared", "3.28"),
+                ("refund", "cleared", "2.25"), ("purchase", "pending", "46.01"),
+                ("refund", "pending", "5.00")):
+            code, _, reply = self.request("POST", path, dict(draft, kind=kind, status=status, amount=amount))
+            self.assertEqual(code, 200)
+            if kind == "redemption" and status == "pending":
+                pending_id = reply["entries"][0]["id"]
+        snapshot = self.state()
+        self.assertEqual(snapshot["redemption_summary"],
+                         {"pending_cents": 12345, "cleared_cents": 9010, "net_cents": 1395})
+        self.assertNotIn("Private ledger", json.dumps(snapshot))
+        code, _, _ = self.request("POST", path, dict(draft, action="update", id=pending_id,
+                                    kind="redemption", status="cleared", amount="123.45"))
+        self.assertEqual(code, 200)
+        self.assertEqual(self.state()["redemption_summary"],
+                         {"pending_cents": 0, "cleared_cents": 21355, "net_cents": 13740})
+        panel = {"id": "redemptions-summary", "width": 5, "height": 2}
+        code, _, snapshot = self.request("POST", "/api/workspace", {"page": "home", "widgets": [panel]})
+        self.assertEqual(code, 200)
+        self.assertEqual(snapshot["workspace"]["home"], [panel])
+
     def test_projection_only_returns_daily_cleared_net(self):
         path = "/api/projection?month=2028-02"
         self.assertEqual(self.request("GET", path, header=False)[0], 401)

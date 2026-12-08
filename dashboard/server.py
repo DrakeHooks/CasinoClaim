@@ -63,7 +63,7 @@ MAX_HISTORY = 366
 MAX_CHARTS = 24
 MAX_WORKSPACE_WIDGETS = 32
 WORKSPACE_WIDGETS = {
-    "home": frozenset(("summary", "scheduler", "sites", "balances", "config", "projection", "logs", "balance-movement")),
+    "home": frozenset(("summary", "scheduler", "sites", "balances", "config", "projection", "logs", "balance-movement", "redemptions-summary")),
     "redemptions": frozenset(("metrics", "trend", "entries", "filters")),
 }
 MAX_LEDGER = 3000
@@ -184,6 +184,25 @@ def _ledger_values(body):
         raise RequestError("Enter a note of at most 500 characters.")
     return {"site": site, "kind": kind, "date": date, "amount_cents": int(Decimal(amount) * 100),
             "status": status, "note": note.strip()}
+
+
+def _signed_ledger_cents(entry):
+    cents = entry["amount_cents"]
+    return -cents if entry["kind"] in ("purchase", "fee") else cents
+
+
+def _redemption_summary(entries):
+    pending = cleared = net = 0
+    for entry in entries:
+        settled = entry["status"] == "cleared"
+        if entry["kind"] == "redemption":
+            if settled:
+                cleared += entry["amount_cents"]
+            else:
+                pending += entry["amount_cents"]
+        if settled:
+            net += _signed_ledger_cents(entry)
+    return {"pending_cents": pending, "cleared_cents": cleared, "net_cents": net}
 
 
 def _workspace_widgets(page, widgets, layout):
@@ -689,6 +708,7 @@ class Dashboard:
                 "sites": public_sites, "history": copy.deepcopy(self._state["history"]),
                 "layout": copy.deepcopy(self._state["layout"]), "config": config,
                 "workspace": copy.deepcopy(self._state.get("workspace", {})),
+                "redemption_summary": _redemption_summary(self._state["redemptions"]),
             }
 
     def publish(self, *, connected=None, state=None, invite=None):
@@ -929,10 +949,7 @@ class Dashboard:
                 if entry["status"] != "cleared" or entry["date"][:7] != month:
                     continue
                 index = int(entry["date"][-2:]) - 1
-                cents = entry["amount_cents"]
-                if entry["kind"] in ("purchase", "fee"):
-                    cents = -cents
-                totals[index] = (totals[index] or 0) + cents
+                totals[index] = (totals[index] or 0) + _signed_ledger_cents(entry)
         # No notes, site names, transaction rows, or balance data leave this endpoint.
         return {"month": month, "net_cents_by_day": totals}
 

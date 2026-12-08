@@ -71,7 +71,16 @@
         result.push(item);
         current.delete(item.id);
       }
-      return [...result,...current.values()];
+      const arranged = [...result,...current.values()];
+      if (this.page === 'home' && current.has('redemptions-summary')) {
+        // Place the new tile above Configuration on upgrade. Once the owner
+        // saves the tile in another position, respect their layout.
+        const index = arranged.findIndex(item => item.id === 'redemptions-summary');
+        const [summary] = arranged.splice(index, 1);
+        const config = arranged.findIndex(item => item.id === 'config');
+        arranged.splice(config < 0 ? arranged.length : config, 0, summary);
+      }
+      return arranged;
     }
 
     apply() {
