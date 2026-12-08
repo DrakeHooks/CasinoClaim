@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from selenium.common.exceptions import TimeoutException
+from selenium.common.exceptions import TimeoutException, WebDriverException
 
 import funrizeAPI as api
 
@@ -56,6 +56,58 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
             await api.funrize_flow(None, driver, self.channel)
         self.assertEqual(driver.visits, [api.STORE_URL, api.SITE_URL, api.STORE_URL])
         self.channel.send.assert_awaited_once_with("Funrize Daily Bonus Unverified.")
+
+    async def test_unverified_overlay_attaches_masked_current_png(self):
+        png = b"\x89PNG\r\n\x1a\nfixture"
+        driver = Driver({})
+        driver.current_url = api.STORE_URL
+        seen = []
+
+        def scripts(script, *args):
+            if script == api.FUNRIZE_SURFACE:
+                return {"state": "overlay"}
+            if script == api._MASK_INPUTS:
+                seen.append("mask")
+                return {"url": api.STORE_URL, "masked": []}
+            if script == api._RESTORE_INPUTS:
+                seen.append("restore")
+            return {}
+
+        def screenshot():
+            self.assertEqual(seen, ["mask"])
+            seen.append("capture")
+            return png
+
+        async def sent(message, file=None):
+            self.assertEqual(message, "Funrize Daily Bonus Unverified.")
+            self.assertEqual(file.filename, "funrize_unverified.png")
+            self.assertEqual(file.fp.read(), png)
+            self.assertEqual(seen, ["mask", "capture", "restore"])
+
+        driver.execute_script = scripts
+        driver.get_screenshot_as_png = screenshot
+        self.channel.send.side_effect = sent
+        self.assertFalse(await api._after_popup_check(driver, self.channel))
+        self.channel.send.assert_awaited_once()
+
+    async def test_screenshot_exception_does_not_hide_unverified_status(self):
+        driver = Driver({})
+        driver.current_url = api.STORE_URL
+        driver.execute_script = Mock(side_effect=lambda script, *args:
+            {"url": api.STORE_URL, "masked": []} if script == api._MASK_INPUTS else {})
+        driver.get_screenshot_as_png = Mock(side_effect=WebDriverException("window closed"))
+        await api._send_unverified(driver, self.channel)
+        self.channel.send.assert_awaited_once_with("Funrize Daily Bonus Unverified.")
+        driver.execute_script.assert_called_with(api._RESTORE_INPUTS, [])
+
+    async def test_unverified_does_not_capture_offsite_or_access_check(self):
+        for url, body in [("https://example.test/login", ""), (api.STORE_URL, "Sorry, you have been blocked.")]:
+            with self.subTest(url=url):
+                driver = Driver({url: body})
+                driver.current_url = url
+                driver.get_screenshot_as_png = Mock()
+                await api._send_unverified(driver, self.channel)
+                driver.get_screenshot_as_png.assert_not_called()
 
     async def test_human_check_after_submit_stops_before_store_navigation(self):
         driver = Driver({})

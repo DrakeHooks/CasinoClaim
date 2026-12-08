@@ -199,6 +199,39 @@ class LoneStarFlowTests(unittest.IsolatedAsyncioTestCase):
         driver = Driver({"loggedIn": True, "unavailable": True})
         self.assertEqual(await self.run_api(driver), (api.UNAVAILABLE, "lonestar_unavailable.png"))
 
+    async def test_gray_button_can_remain_pending_before_enabling_and_collects_once(self):
+        driver = Driver({"loggedIn": True, "dailySession": True, "dailyStage": "pending"})
+        root = object()
+        collect = Element(lambda: setattr(driver, "state", {
+            "loggedIn": True, "dailyStage": "unavailable", "terminalRoots": [root],
+        }))
+        waited = 0
+
+        async def render():
+            nonlocal waited
+            waited += 1
+            if waited == api.BONUS_POLLS + 8:
+                driver.state = {
+                    "loggedIn": True, "dailyStage": "ready", "claim": collect,
+                    "claimPhase": "dialog", "claimRoot": root,
+                }
+
+        with patch.object(api, "_pause", side_effect=render):
+            status = await self.run_api(driver)
+        self.assertEqual(status, (api.CLAIMED, "lonestar_claimed.png"))
+        self.assertEqual(collect.clicks, 1)
+        self.assertEqual(driver.visits, [])
+
+    async def test_disabled_daily_reward_without_explicit_lockout_is_unverified(self):
+        driver = Driver({"loggedIn": True, "dailyStage": "pending", "lobbyReady": True})
+        self.assertEqual(await self.run_api(driver), (api.UNVERIFIED, "lonestar_unverified.png"))
+
+    async def test_explicit_lockout_must_remain_stable(self):
+        driver = Driver({"loggedIn": True, "dailyStage": "unavailable", "unavailable": True})
+        with patch.object(api, "_pause", new_callable=AsyncMock) as pause:
+            self.assertEqual(await api._claim(driver), api.UNAVAILABLE)
+        self.assertEqual(pause.await_count, 2)
+
     async def test_transition_must_persist_and_not_click_twice(self):
         driver = Driver()
         daily_root = object()

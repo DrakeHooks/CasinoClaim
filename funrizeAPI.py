@@ -4,6 +4,7 @@
 
 from balance_gatherer import checkpoint_wallet
 import os
+import io
 import asyncio
 import discord
 from urllib.parse import urlsplit
@@ -153,7 +154,7 @@ async def _after_popup_check(driver, channel):
     if await _settle_promotions(driver):
         return True
     if not await _report_access_stop(driver, channel):
-        await channel.send("Funrize Daily Bonus Unverified.")
+        await _send_unverified(driver, channel)
     return False
 
 
@@ -168,19 +169,17 @@ async def send_screenshot(channel: discord.TextChannel, driver, name="funrize.pn
 # ───────────────────────────────────────────────────────────
 # Website Access Status
 # ───────────────────────────────────────────────────────────
-async def _report_access_stop(driver, channel, *, before_navigation=False):
+def _on_site(driver):
     try:
         url = urlsplit(driver.current_url)
-        on_site = (
-            url.scheme == "https"
-            and url.hostname in {"funrize.com", "www.funrize.com"}
-            and url.port in (None, 443)
-            and url.username is None
-            and url.password is None
-        )
-    except (ValueError, WebDriverException):
-        on_site = False
-    if not on_site:
+        return (url.scheme == "https" and url.hostname in {"funrize.com", "www.funrize.com"} and
+                url.port in (None, 443) and url.username is None and url.password is None)
+    except (ValueError, AttributeError, WebDriverException):
+        return False
+
+
+async def _report_access_stop(driver, channel, *, before_navigation=False):
+    if not _on_site(driver):
         if before_navigation:
             return False
         await channel.send("Funrize Stopped: Unexpected Navigation.")
@@ -195,19 +194,77 @@ async def _report_access_stop(driver, channel, *, before_navigation=False):
     return True
 
 
+# Hide typed values without reading or changing them. Refuse a screenshot
+# that crossed an origin/route or whose redaction could not be confirmed.
+_MASK_INPUTS = """
+return {url: location.href, masked: [...document.querySelectorAll('input, textarea, [contenteditable]')].map(el => {
+    const previous = el.style.getPropertyValue('visibility');
+    const priority = el.style.getPropertyPriority('visibility');
+    el.style.setProperty('visibility','hidden','important');
+    return [el, previous, priority];
+})};
+"""
+_RESTORE_INPUTS = """
+for (const [el, value, priority] of arguments[0]) {
+    if (value) el.style.setProperty('visibility', value, priority);
+    else el.style.removeProperty('visibility');
+}
+"""
+
+
+async def _send_unverified(driver, channel):
+    status = "Funrize Daily Bonus Unverified."
+    attachment = None
+    if _on_site(driver):
+        try:
+            url = driver.current_url
+            if not observe_site_access(driver) and _surface(driver, "popup").get("state") != "protected":
+                redacted = driver.execute_script(_MASK_INPUTS)
+                if (isinstance(redacted, dict) and redacted.get("url") == url and
+                        isinstance(redacted.get("masked"), list)):
+                    try:
+                        png = driver.get_screenshot_as_png()
+                        if (driver.current_url == url and _on_site(driver) and isinstance(png, bytes)
+                                and png.startswith(b"\x89PNG\r\n\x1a\n") and not observe_site_access(driver)):
+                            attachment = discord.File(io.BytesIO(png), filename="funrize_unverified.png")
+                    finally:
+                        try:
+                            driver.execute_script(_RESTORE_INPUTS, redacted["masked"])
+                        except (TypeError, WebDriverException):
+                            pass
+        except (AttributeError, TypeError, ValueError, OSError, WebDriverException) as error:
+            print(f"[Funrize] Unverified screenshot unavailable: {type(error).__name__}.")
+    if attachment is None:
+        await channel.send(status)
+        return
+    try:
+        await channel.send(status, file=attachment)
+    finally:
+        attachment.close()
+
+
 async def _fall_back_to_login(ctx, driver, channel, allow_login):
     if await _report_access_stop(driver, channel):
         return
     if allow_login:
         await funrize_casino(ctx, driver, channel)
     else:
-        await channel.send("Funrize Daily Bonus Unverified.")
+        await _send_unverified(driver, channel)
 
 
 # ───────────────────────────────────────────────────────────
 # Flow: ALWAYS open modal → try Collect → else report countdown
 # ───────────────────────────────────────────────────────────
 async def funrize_flow(ctx, driver, channel, *, _allow_login=True):
+    try:
+        await _daily_flow(ctx, driver, channel, _allow_login=_allow_login)
+    except WebDriverException as error:
+        print(f"[Funrize] Daily reward view interrupted: {type(error).__name__}.")
+        if not await _report_access_stop(driver, channel):
+            await _send_unverified(driver, channel)
+
+
+async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
     """
     Behavior tweak: Funrize shows a countdown even when claimable,
     so we *do not* early-return on countdown. We *always* open the

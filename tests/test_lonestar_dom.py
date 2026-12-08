@@ -47,6 +47,26 @@ function check(markup, feature) {
     return {auth:s.loggedIn, guarded:s.manual, claim:s.claim?.id??null,
         popup:s.popup?.element?.id??null, unavailable:s.unavailable};
 }
+const loading=custom.replace('<button id="collect">','<button id="collect" disabled>');
+target.innerHTML=guest+loading;
+const gray=state();
+target.querySelector('#collect').disabled=false;
+const green=state();
+const stages=[
+    [gray.dailyStage,gray.dailySession,gray.unavailable,gray.claim?.id??null],
+    [green.dailyStage,green.dailySession,green.unavailable,green.claim?.id??null],
+    ...[
+        daily.replace('id="collect"','id="collect" aria-disabled="true"'),
+        daily.replace('id="collect"','id="collect" style="pointer-events:none"'),
+        daily.replace('id="collect"','id="collect" aria-busy="true"'),
+        loading.replace('0.4 SC</span></div><div>Tomorrow','0.4 SC</span></div><div>Tomorrow Already claimed'),
+        daily.replace('<button id="collect">Collect</button>','<p>Daily prize unavailable.</p>'),
+    ].map(html=>{
+        target.innerHTML=header+html;
+        const s=state();
+        return [s.dailyStage,s.dailySession,s.unavailable,s.claim?.id??null];
+    })
+];
 const states=[
     check(header+daily),
     check(guest+daily),
@@ -62,7 +82,7 @@ const states=[
     check(header.replace('alt="SC"','alt="GC"')+collected, 'wallet'),
     check(header.replace('aria-hidden="true"','')+'<div role="dialog">Payment method</div>', 'wallet'),
 ];
-document.querySelector('pre').textContent=JSON.stringify({states,clicks});
+document.querySelector('pre').textContent=JSON.stringify({states,clicks,stages});
 """
         with tempfile.TemporaryDirectory() as folder:
             page = Path(folder) / "lone-star.html"
@@ -92,4 +112,13 @@ document.querySelector('pre').textContent=JSON.stringify({states,clicks});
                 {"balance": 2.35}, None, {}, None,
             ],
             "clicks": 0,
+            "stages": [
+                ["pending", True, False, None],
+                ["ready", True, False, "collect"],
+                ["pending", True, False, None],
+                ["pending", True, False, None],
+                ["pending", True, False, None],
+                ["pending", True, False, None],
+                ["unavailable", False, True, None],
+            ],
         })

@@ -27,7 +27,9 @@ LOGIN_URL = f"{SITE_URL}/#!login"
 SITE_HOSTS = {"lonestarcasino.com", "www.lonestarcasino.com"}
 POLL_INTERVAL = 0.5
 LOGIN_POLLS = 30
-BONUS_POLLS = 42
+BONUS_POLLS = 60
+DAILY_LOADING_GRACE_POLLS = 30
+RECEIPT_GRACE_POLLS = 20
 MAX_POPUP_DISMISSALS = 6
 LOBBY_STABLE_POLLS = 6
 
@@ -157,7 +159,13 @@ const dailyTitle = /^(?:daily (?:bonus|reward|prize|login bonus)|today.s (?:bonu
 const action = /^(?:collect|claim)(?: (?:now|(?:your |the )?daily (?:bonus|reward|prize)))?!?$/;
 const dailyAction = /^(?:collect|claim) (?:your |the )?daily (?:bonus|reward|prize)!?$/;
 const excluded = /\b(?:purchase|buy now|checkout|credit card|payment method|(?:play|spin) now|google grab|connect (?:with |your )?google|refer a friend|welcome bonus|verification bonus|vip bonus|weekly (?:bonus|reward)|social (?:bonus|reward)|bonus code|grand prize)\b|\$\s*\d/;
-const unavailableText = /\b(?:already (?:claimed|collected)|(?:bonus|reward|prize) (?:is )?(?:unavailable|already claimed)|come back tomorrow|check back tomorrow|see you tomorrow|next (?:daily )?(?:bonus|reward|claim)|available (?:again )?in\s+(?:\d|tomorrow)|claimed today|collected today)\b/;
+// The shared copy "Come back tomorrow to multiply prizes" and the
+// streak-reset clock are present even when today's reward is collectable.
+const unavailableText = /\b(?:already (?:claimed|collected)|(?:daily (?:bonus|reward|prize)|today.s (?:bonus|reward|prize)) (?:is )?(?:unavailable|already claimed|already collected)|no daily (?:bonus|reward|prize) (?:is )?available|claimed today|collected today)\b/;
+const readyButton = e => enabled(e) && onTop(e) &&
+    !e.closest('[aria-busy="true"],[data-loading="true"],[data-state="loading"],[data-state="pending"],[data-state="disabled"]') &&
+    !e.matches('.loading,.is-loading,.pending,.is-pending') &&
+    !e.querySelector('[role="progressbar"],[aria-busy="true"]');
 const receiptText = /\b(?:daily (?:bonus|reward|prize) (?:has been |was |is )?(?:successfully )?(?:claimed|collected|received)|(?:successfully )?(?:claimed|collected|received) (?:your |the )?daily (?:bonus|reward|prize))\b/;
 const rejectedReceipt = /\b(?:not (?:been )?(?:claimed|collected|received)|unable to (?:claim|collect)|failed|already (?:claimed|collected|received)|have you|can be|can now|can claim)\b|\?/;
 const offerCopy = /\b(?:welcome(?: offer| bonus)?|promotion|special offer|limited.time offer|exclusive (?:offer|deal)|great deal|announcement|what.s new|news|notification|google grab|connect (?:with |your )?google|rewards? calendar|free spins|install (?:our |the )?app)\b/;
@@ -206,7 +214,7 @@ const fixedShell = e => {
     return null;
 };
 // The title can be artwork, and custom portals sometimes omit a dialog role.
-for (const e of controls.filter(e => action.test(label(e))).slice(0, 35)) {
+for (const e of visibleControls.filter(e => action.test(label(e)) || /^(?:claimed|collected)!?$/.test(label(e))).slice(0, 35)) {
     for (let p=e.parentElement,i=0; p && p!==document.body && i<7; p=p.parentElement,i++) {
         if (p.matches(pageSection) || p.querySelector(pageSection)) break;
         const t = text(p);
@@ -300,8 +308,9 @@ const ownedDaily = e => {
 };
 const claimRows = [];
 const openRows = [];
-for (const e of controls) {
-    if (manual || popup || !onTop(e) || (topLayer && !topLayer.contains(e))) continue;
+const collectCandidates = [];
+for (const e of visibleControls) {
+    if (manual || popup || (topLayer && !topLayer.contains(e))) continue;
     const t = label(e);
     if (excluded.test(t) || unavailableText.test(t) ||
             e.closest('[class*="grand_prize" i], [id*="grand_prize" i], [class*="grand-prize" i]')) continue;
@@ -316,9 +325,13 @@ for (const e of controls) {
     const isClaim = !outbound && !e.closest('form') && (dailyAction.test(t) ||
         (action.test(t) && (scope || relevantPopup || knownId)));
     if (isClaim) {
-        claimRows.push({element:e, score: relevantPopup ? 30 : scope ? 20 : knownId ? 15 : 10,
-            phase: relevantPopup || dailyForeground ? 'dialog' : 'initial', root: scope || (relevantPopup ? phase : e)});
-    } else if (!phase && (dailyTitle.test(t) ||
+        collectCandidates.push(e);
+        if (readyButton(e)) {
+            const root = relevantPopup ? phase : (dailyForeground ? topLayer : scope || e);
+            claimRows.push({element:e, score: relevantPopup ? 30 : scope ? 20 : knownId ? 15 : 10,
+                phase: relevantPopup || dailyForeground ? 'dialog' : 'initial', root});
+        }
+    } else if (!phase && readyButton(e) && (dailyTitle.test(t) ||
             (legacy && /^daily (?:bonus|reward|prize)\s*!?$/.test(t)))) {
         openRows.push({element:e, score: legacy ? 20 : 10});
     }
@@ -330,13 +343,28 @@ const claimRoot = chosen?.root || null;
 const stateRoots = [...new Set([...candidateRoots, ...all('#daily_button')])]
     .filter(e => !topLayer || topLayer.contains(e));
 const safeRoot = e => text(e).length <= 900 && !excluded.test(text(e));
-const terminalLabel = /^(?:claimed|collected)!?$/;
-const terminalRoots = stateRoots.filter(e => safeRoot(e) &&
-    ((known(e, '#daily_button') && terminalLabel.test(label(e))) ||
-        all(controlSelector, e).some(b => terminalLabel.test(label(b)))) &&
-    !claimRows.some(row => e.contains(row.element)));
-const unavailable = !popup && !manual && !claimRows.length && (terminalRoots.length > 0 ||
-    stateRoots.some(e => safeRoot(e) && unavailableText.test(text(e))));
+const terminalLabel = /^(?:(?:already )?(?:claimed|collected)|(?:daily (?:prize|reward|bonus)) (?:claimed|collected))!?$/;
+const statusNode = 'button,[role="button"],[role="status"],[role="alert"],span,p';
+const futureRow = (node, root) => {
+    for (let e=node,depth=0; e && e!==root && depth<6; e=e.parentElement,depth++) {
+        if (/^tomorrow\b/.test(norm(e.getAttribute('data-day') || e.getAttribute('aria-label'))) ||
+            (/^tomorrow\b/.test(text(e)) && !/\btoday\b/.test(text(e)))) return true;
+    }
+    return false;
+};
+const terminalRoots = stateRoots.filter(root => safeRoot(root) &&
+    ((known(root, '#daily_button') && terminalLabel.test(label(root))) ||
+        all(controlSelector, root).some(b => terminalLabel.test(label(b)) && !futureRow(b, root))) &&
+    !claimRows.some(row => root.contains(row.element)));
+const explicitUnavailable = stateRoots.some(root => safeRoot(root) &&
+    all(statusNode, root).some(e => {
+        const copy=text(e) || label(e);
+        return copy.length<=125 && unavailableText.test(copy) &&
+            !/\b(?:not already|if (?:already|claimed)|when claimed|tomorrow)\b/.test(copy) && !futureRow(e, root);
+    }));
+const unavailable = !popup && !manual && !claimRows.length && (terminalRoots.length > 0 || explicitUnavailable);
+const dailyStage = unavailable ? 'unavailable' : claim ? 'ready' :
+    (collectCandidates.length || dailyForeground || stateRoots.length) ? 'pending' : 'none';
 const receipts = new Set();
 for (const e of all('div,section,dialog,[role="status"],[role="alert"]')) {
     if (!overlay(e) && !candidateRoots.has(e)) continue;
@@ -348,7 +376,7 @@ for (const e of all('div,section,dialog,[role="status"],[role="alert"]')) {
     }
 }
 return {form, emailEntry, loginEntry, loggedIn, dailySession, lobbyReady, manual, popup, loginError, challenge,
-    claim, claimPhase, claimRoot, openDaily: pick(openRows), unavailable, terminalRoots, receipts: [...receipts]};
+    claim, claimPhase, claimRoot, openDaily: pick(openRows), dailyStage, unavailable, terminalRoots, receipts: [...receipts]};
 """
 
 
@@ -491,10 +519,14 @@ async def _claim(driver):
     clicked_dialog = False
     stable_terminal = 0
     quiet_lobby = 0
+    unavailable_polls = 0
+    saw_daily = False
+    pending_reported = False
+    claim_poll = None
     attempts = set()
     last_popup = None
 
-    for _ in range(BONUS_POLLS):
+    for poll in range(BONUS_POLLS + DAILY_LOADING_GRACE_POLLS + RECEIPT_GRACE_POLLS):
         if stop_status := _site_stop_status(driver):
             return stop_status
         state = _observe(driver)
@@ -503,6 +535,18 @@ async def _claim(driver):
         if not _on_site(driver) or state.get("form") or state.get("manual"):
             return UNVERIFIED
 
+        stage = state.get("dailyStage")
+        if poll >= BONUS_POLLS:
+            checking_receipt = claim_poll is not None and poll - claim_poll <= RECEIPT_GRACE_POLLS
+            rendering_daily = (not clicked_phase and stage in {"pending", "ready", "unavailable"} and
+                               poll < BONUS_POLLS + DAILY_LOADING_GRACE_POLLS)
+            if not (checking_receipt or rendering_daily):
+                break  # Extend only for the visible daily card or a fresh claim.
+        saw_daily |= stage in {"pending", "ready", "unavailable"} or bool(state.get("claim"))
+        if stage == "pending" and not pending_reported and not clicked_phase:
+            print("[LoneStar Casino] Daily Prize present. Waiting for Collect to become interactive.")
+            pending_reported = True
+        unavailable_polls = unavailable_polls + 1 if stage == "unavailable" and not state.get("popup") else 0
         popup = state.get("popup")
         if popup and not (clicked_phase and set(state.get("receipts", ())) - before_receipts):
             quiet_lobby = stable_terminal = 0
@@ -522,7 +566,7 @@ async def _claim(driver):
             await _pause()
             continue
         last_popup = None
-        if state.get("lobbyReady") and not state.get("openDaily") and not state.get("claim"):
+        if state.get("lobbyReady") and not saw_daily and not state.get("openDaily"):
             quiet_lobby += 1
         else:
             quiet_lobby = 0
@@ -543,12 +587,16 @@ async def _claim(driver):
                 if not _click(state.get("claim")):
                     return UNVERIFIED
                 clicked_dialog = True
+                claim_poll = poll
                 clicked_root = state.get("claimRoot")
                 before_terminal = state.get("terminalRoots", ())
         elif opened and set(state.get("receipts", ())) - before_open_receipts:
             return CLAIMED
-        elif state.get("unavailable"):
-            return UNAVAILABLE
+        elif state.get("unavailable") and not state.get("claim"):
+            # Allow transition artifacts a few observations before reporting
+            # a real lockout. Disabled Collect alone is never unavailable.
+            if stage != "unavailable" or unavailable_polls >= 3:
+                return UNAVAILABLE
         elif state.get("claim"):
             before_receipts = set(state.get("receipts", ()))
             before_terminal = state.get("terminalRoots", ())
@@ -556,6 +604,7 @@ async def _claim(driver):
             if not _click(state["claim"]):
                 return UNVERIFIED
             clicked_phase = state.get("claimPhase") or "initial"
+            claim_poll = poll
         elif not opened and state.get("openDaily"):
             before_open_receipts = set(state.get("receipts", ()))
             if not _click(state["openDaily"]):
@@ -564,7 +613,7 @@ async def _claim(driver):
 
         await _pause()
 
-    if not clicked_phase and not opened and quiet_lobby >= LOBBY_STABLE_POLLS:
+    if not clicked_phase and not opened and not saw_daily and quiet_lobby >= LOBBY_STABLE_POLLS:
         print("[LoneStar Casino] Signed-in lobby settled without a Daily Prize.")
         return UNAVAILABLE
     print("[LoneStar Casino] No fresh daily reward confirmation was observed.")
