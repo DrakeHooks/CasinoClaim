@@ -1,4 +1,4 @@
-"""Read-only, first-party Sportzino rewards navigation evidence."""
+"""Read-only DOM evidence for first-party Sportzino rewards navigation."""
 
 REWARDS_DOM = r"""
 const act=arguments[0];
@@ -53,19 +53,81 @@ const stores=panels.filter(el=>{
         (/\b(?:progressive )?daily bonus\b/i.test(copy) &&
             query(el,controls).some(btn=>visible(btn) && labels(btn).some(t=>/^(?:claim|collect)(?: (?:daily )?(?:bonus|reward))?$/i.test(t))));
 });
+// Sportzino also renders offers in a custom portal with no dialog role.
+const promoShell='[class*="promo-modal" i],[class*="promotion-modal" i],'+
+    '[class*="offer-modal" i],[class*="offer-popup" i],[class*="promo-popup" i],'+
+    '[data-testid*="offer-modal" i],[data-sentry-component*="OfferModal" i]';
 const promoCopy=/\b(?:offers? ends? in|limited.time offer|promotional offer|promotion ends|special offer|welcome bonus|choose your wheel)\b/i;
-const promos=layers.filter(el=>!stores.some(store=>el===store || store.contains(el) || el.contains(store)) &&
-    promoCopy.test(words(el).slice(0,2000)));
-const dismissible=[...new Set([...promos,...inboxes])];
-if(act==='dismiss'){
-    const close=[...new Set(dismissible.flatMap(el=>query(el,controls)))].filter(btn=>buttonOK(btn) && atPoint(btn) &&
-        labels(btn).some(t=>/^(?:close(?: (?:dialog|modal|offer|promotion|inbox|messages))?|dismiss(?: (?:offer|inbox))?|×|✕|✖|x)$/i.test(t)));
-    return close.length===1 ? close[0] : null;
+const dealCopy=/\b(?:hall of fame|(?:we.ve got a )?great deal for you|exclusive (?:coin )?(?:offer|deal))\b/i;
+const buyPack=/^buy\s*\$\s*[\d,.]+(?:\s*usd)?$/i;
+const assetCopy=el=>query(el,'img[alt],[role="img"][aria-label]').slice(0,16)
+    .map(img=>img.getAttribute('alt') || img.getAttribute('aria-label') || '').join(' ');
+const inStore=el=>stores.some(store=>el===store || store.contains(el) || el.contains(store));
+const portal=el=>{
+    for(let n=el,depth=0;n && n!==document.body && depth<6;n=n.parentElement,depth++){
+        if(n.matches(dialogs+','+promoShell) || getComputedStyle(n).position==='fixed') return true;
+    }
+    return false;
+};
+const boundary='header,nav,main,article,footer,[role="banner"]';
+const promos=new Set(layers.filter(el=>!inStore(el) && promoCopy.test(words(el).slice(0,2000))));
+for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(el).some(t=>buyPack.test(t))).slice(0,24)){
+    for(let el=cta.parentElement,depth=0;el && el!==document.body && depth<7;el=el.parentElement,depth++){
+        if(el.matches(boundary) || inStore(el)) break;
+        const copy=words(el);
+        if(copy.length>1600 || el.querySelector(boundary)) break;
+        if(portal(el) && (dealCopy.test(copy+' '+assetCopy(el)) || promoCopy.test(copy)) &&
+            !stopCopy.test(copy)){
+            promos.add(el);
+            break;
+        }
+    }
 }
-if(act==="store" && (inboxes.length || promos.length || stores.length)) return null;
+const closeText=/^(?:close(?: (?:dialog|modal|offer|promotion|inbox|messages|popup))?|dismiss(?: (?:offer|inbox|popup))?|no thanks|not now|[×✕✖x✗⨯])$/i;
+const closeMarker=/^(?:[\w]+[-_ ]|[\w]+(?=Close))*(?:close|dismiss)(?:[-_ ](?:btn|button|icon|modal|dialog|popup|offer)|Button|Icon|Btn)?$/i;
+const closeControls=controls+',[aria-label],[title],[data-testid],[data-sentry-component],[class*="close" i]';
+const unrelatedLayer=(btn,scope)=>layers.some(layer=>layer.contains(btn) && !layer.contains(scope));
+const rankedClose=new Map();
+for(const scope of [...promos,...inboxes]){
+    const surface=scope.getBoundingClientRect();
+    for(let root=scope,depth=0;root && root!==document.body && depth<4;root=root.parentElement,depth++){
+        if(depth && (inboxes.includes(scope) || root.matches(boundary) ||
+            root.querySelector(boundary) || inStore(root) || stopCopy.test(words(root).slice(0,3500)))) break;
+        for(const hit of query(root,closeControls).slice(0,200)){
+            const native=hit.closest(controls);
+            const btn=native && root.contains(native) ? native : hit;
+            if(!buttonOK(btn) || !atPoint(btn) || unrelatedLayer(btn,scope) ||
+                /\b(?:buy|pay|confirm|purchase|continue|verify|accept|agree|submit|join|play|claim|collect)\b/i.test(labels(btn).join(' '))) continue;
+            const iconLabel=btn.querySelector('svg title')?.textContent;
+            const explicit=[...labels(btn),clean(iconLabel)].some(t=>closeText.test(t));
+            const marker=[btn.id,btn.getAttribute('data-testid'),btn.getAttribute('data-sentry-component'),...btn.classList]
+                .some(t=>t && closeMarker.test(t));
+            if(!explicit && !marker) continue;
+            const r=btn.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+            const corner=Math.min(Math.abs(x-surface.left),Math.abs(x-surface.right))<=56 &&
+                y>=surface.top-170 && y<=surface.top+64 && r.width<=72 && r.height<=72;
+            // A sibling X is accepted only near the verified card's top corner.
+            // In a custom portal a non-button icon additionally needs a close marker.
+            if(depth && !scope.contains(btn) && !corner) continue;
+            if(!native && (!(marker || explicit) || !corner || !portal(scope))) continue;
+            const score=(scope.contains(btn)?16:0)+(explicit?8:0)+(marker?4:0)+(native?2:0)+(corner?1:0);
+            rankedClose.set(btn,Math.max(score,rankedClose.get(btn) || 0));
+        }
+    }
+}
+if(act==='dismiss'){
+    const best=Math.max(...rankedClose.values());
+    const choices=[...rankedClose].filter(([,score])=>score===best);
+    return choices.length===1 ? choices[0][0] : null;
+}
+if(act==="store" && (inboxes.length || promos.size || stores.length)) return null;
 if(inboxes.length) return {stage:'inbox'};
-if(promos.length) return {stage:'promo'};
-if(stores.length) return {stage:'rewards'};
+if(promos.size) return {stage:'promo'};
+if(stores.length){
+    // An unrelated overlay must not promote an underlying Coin Store to active.
+    if(layers.some(layer=>!inStore(layer) && atPoint(layer))) return {stage:'overlay'};
+    return {stage:'rewards'};
+}
 const headers='header,nav,[role="banner"],[data-sentry-component="HeaderAuth"],[class*="header-auth" i],[class*="headerAuth" i]';
 const anchor='[class*="header-auth-coin-store-button" i],button[data-testid="coin-store-entry"],'+
     '[data-sentry-component="HeaderCoinStoreButton"]';

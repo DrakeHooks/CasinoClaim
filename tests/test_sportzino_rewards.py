@@ -40,6 +40,25 @@ class RewardsFlowTests(unittest.TestCase):
         click.assert_not_called()
         sb.open.assert_not_called()
 
+    def test_late_offer_is_cleared_before_scanning_the_daily_card(self):
+        sb = Mock()
+        with patch.object(api, "_rewards_stage", side_effect=["promo", "overlay", "rewards", "rewards"]), \
+             patch.object(api, "_click_rewards_control", return_value=True) as click, \
+             patch.object(api, "_daily_claim_observation", side_effect=[{}, {"enabledCollectCount": 1}]) as scan:
+            api._wait_for_daily_surface(sb)
+        click.assert_called_once_with(sb, "dismiss")
+        self.assertEqual(scan.call_count, 2)
+        sb.open.assert_not_called()
+
+    def test_late_gate_stops_the_daily_scan(self):
+        sb = Mock()
+        with patch.object(api, "_rewards_stage", return_value="protected"), \
+             patch.object(api, "_click_rewards_control") as click, \
+             patch.object(api, "_daily_claim_observation") as scan:
+            api._wait_for_daily_surface(sb)
+        click.assert_not_called()
+        scan.assert_not_called()
+
     def test_claim_attempt_is_native_and_not_retried(self):
         sb = Mock()
         candidate = {"id": "safe", "score": 900}
@@ -72,7 +91,38 @@ const stage=(html,act='observe',host='sportzino.com',path='/')=>{
     const value=fn({hostname:host,protocol:'https:',port:'',pathname:path}).call({},act);
     return value?.id || value?.stage || null;
 };
+// Screenshot recreation: artwork contains the offer heading; the X is a
+// sibling of a custom (non-ARIA) centered card, and the header remains visible.
+const deal='<div style="position:fixed;inset:0;background:#0008;z-index:2">'+
+    '<div style="position:absolute;top:125px;left:170px;width:350px;height:300px;background:#101040;color:white">'+
+    '<img alt="We’ve got a great deal for you"><p>Hall of Fame</p>'+
+    '<p>2,000,000 + FREE <img alt="SC"> 55</p><button id="buy">BUY $49.99</button></div>'+
+    '<button id="deal-x" style="position:absolute;top:95px;left:490px">×</button></div>';
+const noWords=deal.replace('<p>Hall of Fame</p>','');
+const icon=deal.replace(/<button id="deal-x"(.*?)>×<\/button>/,
+    '<div id="deal-x" class="offer-close-icon"$1><svg width="20" height="20"><path d="M 2 2 L 18 18 M 2 18 L 18 2" stroke="black"/></svg></div>');
+const ambiguous=deal.replace('</button></div>', '</button>'+
+    '<button aria-label="Close" style="position:absolute;top:95px;left:170px">×</button></div>');
+const blocking=deal+'<div role="dialog" style="position:fixed;inset:0;z-index:4">Please verify that you are human</div>';
+root.innerHTML=header+deal;
+document.addEventListener('click', e=>{
+    if(e.target.id==='deal-x') e.target.parentElement.remove();
+    if(e.target.id==='store') root.innerHTML=header+store;
+});
+const evalActive=act=>new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'}).call({},act);
+evalActive('dismiss')?.click();
+const afterDismiss=evalActive('observe').stage;
+evalActive('store')?.click();
+const afterStore=evalActive('observe').stage;
 const cases=[
+    afterDismiss,afterStore,
+    stage(header+deal),stage(header+deal,'dismiss'),stage(header+deal,'store'),
+    stage(header+store+deal),stage(header+store+deal,'dismiss'),
+    stage(header+noWords,'dismiss'),stage(header+icon,'dismiss'),
+    stage(header+ambiguous,'dismiss'),stage(header+blocking,'dismiss'),
+    stage(header+deal.replace('Hall of Fame','Order summary'),'dismiss'),
+    stage(header+'<article>Hall of Fame <button>BUY $49.99</button><button>Close</button></article>','dismiss'),
     stage(header+banner),stage(header+banner,'store'),
     stage(header+offer,'observe'),stage(header+offer,'dismiss'),stage(header+offer,'store'),
     stage(header+inbox,'dismiss'),stage(header+inbox,'store'),
@@ -94,6 +144,9 @@ document.querySelector('pre').textContent=JSON.stringify(cases);
         results = re.search(r"<pre>(.*?)</pre>", proc.stdout, re.S)
         self.assertTrue(results and results[1], proc.stderr)
         self.assertEqual(json.loads(results[1]), [
+            "lobby", "rewards",
+            "promo", "deal-x", None, "promo", "deal-x", "deal-x", "deal-x",
+            None, "protected", None, None,
             "lobby", "store", "promo", "close", None, "close-mail", None,
             "rewards", None, "protected", "protected", None, "protected", "protected", None,
         ])

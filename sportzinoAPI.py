@@ -1096,9 +1096,11 @@ def _click_rewards_control(sb, action):
 
 def _close_popups_before_rewards(sb: SB):
     for _ in range(3):
-        if _rewards_stage(sb) not in {"promo", "inbox"} or not _click_rewards_control(sb, "dismiss"):
+        state = _rewards_stage(sb)
+        if state not in {"promo", "inbox"} or not _click_rewards_control(sb, "dismiss"):
             return
-        sb.wait(0.25)
+        print(f"[Sportzino] Dismissed {state} before opening Coin Store.")
+        sb.wait(0.45)
 
 
 def _inbox_panel_open(sb: SB) -> bool:
@@ -1109,19 +1111,22 @@ def _open_rewards(sb: SB) -> bool:
     """Wait for the real store and its daily panel, not just a header button."""
     sent = False
     opened_for = 0
-    for _ in range(22):
+    for _ in range(38):
         state = _rewards_stage(sb)
         if state == "protected":
             return False
         if state == "rewards":
             return True
-        if state in {"inbox", "promo"}:
-            _click_rewards_control(sb, "dismiss")
+        if state in {"inbox", "promo"} and _click_rewards_control(sb, "dismiss"):
+            print(f"[Sportzino] Dismissed {state} during rewards navigation.")
+            # The transition can mount another promo or reveal the store.
+            # Only reset the settling interval, not the overall budget.
+            opened_for = 0
         if sent:
             opened_for += 1
             # A late-mounted panel is normal. Never reload or click over a
             # partial/unknown dialog while it is still opening.
-            if opened_for >= 16:
+            if opened_for >= 26:
                 break
         elif state == "lobby":
             sent = _click_rewards_control(sb, "store")
@@ -1132,6 +1137,25 @@ def _open_rewards(sb: SB) -> bool:
 
 def _rewards_dialog_open(sb: SB) -> bool:
     return _rewards_stage(sb) == "rewards"
+
+
+def _wait_for_daily_surface(sb: SB):
+    """Recover from late promos and wait for the daily card to hydrate."""
+    for _ in range(22):
+        state = _rewards_stage(sb)
+        if state == "protected":
+            return
+        if state in {"promo", "inbox"}:
+            if _click_rewards_control(sb, "dismiss"):
+                print(f"[Sportzino] Dismissed {state} over the Daily Bonus view.")
+        elif state == "rewards":
+            pending = _daily_claim_observation(sb)
+            if pending.get("enabledCollectCount") or _contains_any(pending.get("dailyText", ""), CLAIMED_MARKERS):
+                return
+        elif state == "lobby":
+            # Don't operate an unrelated lobby control after opening the store.
+            return
+        sb.wait(0.45)
 
 
 def _visible_checkout_detected(sb: SB) -> bool:
@@ -1401,6 +1425,8 @@ def _current_state(sb: SB) -> Dict[str, str]:
     if stage == "inbox":
         return { 'status':'inbox', 'reason':'New inbox panel is open, not Coin Store',
                  'evidence':snapshot['url'] }
+    if stage in {"promo", "overlay"}:
+        return {"status":stage, "reason":"A popup is still covering the rewards flow", "evidence":""}
     if _visible_checkout_detected(sb):
         return { 'status':'checkout', 'reason':'Visible checkout/payment dialog',
                  'evidence':'VISIBLE CHECKOUT DIALOG' }
@@ -1594,24 +1620,13 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                 )
                 return
 
-            if not _rewards_dialog_open(sb):
-                await evidence.send('[Sportzino] Coin Store is not visible; aborting safely.',
-                    'sportzino_store_unconfirmed')
-                return
-
             print("[Sportzino] Coin Store / rewards interface confirmed.")
 
             # ── Step 3: inspect the Progressive Daily Bonus ──
 
             # The modal can open before the rewards card hydrates. Keep
             # polling the confirmed surface (not the wallet or the lobby).
-            for _ in range(12):
-                if not _rewards_dialog_open(sb):
-                    break
-                pending = _daily_claim_observation(sb)
-                if pending.get("enabledCollectCount") or _contains_any(pending.get("dailyText", ""), CLAIMED_MARKERS):
-                    break
-                sb.wait(0.35)
+            _wait_for_daily_surface(sb)
             pre_state = _current_state(sb)
             before = _daily_claim_observation(sb)
             before['successSignatures'] = reward_success_signatures(sb)
@@ -1641,9 +1656,9 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                 )
                 return
 
-            if pre_state["status"] == "inbox":
-                await evidence.send('[Sportzino] Inbox interrupted rewards navigation. No claim attempted.',
-                    'sportzino_inbox_interrupted')
+            if pre_state["status"] in {"inbox", "promo", "overlay"}:
+                await evidence.send(f'[Sportzino] A popup ({pre_state["status"]}) blocked the Daily Bonus. No claim attempted.',
+                    'sportzino_rewards_popup')
                 return
 
             if pre_state["status"] in ("claimed", "unavailable") and not before.get("enabledCollectCount"):
