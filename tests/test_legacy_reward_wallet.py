@@ -27,6 +27,12 @@ class LegacyRewardWalletTests(unittest.IsolatedAsyncioTestCase):
             if script == wallets._POST_CLAIM_VIEW:
                 self.actions.append("marker" if not self.actions or "report" not in self.actions else "final")
                 return {"account": True, "ready": True, "lobby": True}
+            if script == fun.FUNRIZE_SURFACE:
+                if args == ("funrize.com", "wallet"):
+                    self.assertIn("report", self.actions)
+                    self.actions.append("read")
+                    return {"state": "ready", "saw": True, "value": 4.25}
+                return {"state": "clear"}
             self.assertEqual(script, wallets._PASSIVE_SNAPSHOT)
             self.assertIn("report", self.actions)
             self.actions.append("read")

@@ -1,0 +1,221 @@
+"""Read-only Funrize candidates for the Login Reward, wallet and popup layers."""
+
+import re
+
+
+FUNRIZE_SURFACE = r"""
+const req=arguments[1] || arguments[0];
+const clean=s=>(s||'').replace(/\s+/g,' ').trim();
+const text=e=>clean(e?.innerText);
+const name=e=>clean(e?.getAttribute('aria-label') || e?.title || text(e));
+const query=(root,s)=>[...root.querySelectorAll(s)];
+const visible=e=>!!e && !!e.getClientRects().length &&
+    !e.closest('[hidden],[inert],[aria-hidden="true"]') &&
+    e.checkVisibility?.({checkOpacity:true,checkVisibilityCSS:true})!==false &&
+    getComputedStyle(e).visibility==='visible';
+const all=(root,s)=>query(root,s).filter(visible);
+const path=location.pathname.replace(/\/+$/, '') || '/';
+if(location.protocol!=='https:' || (location.port && location.port!=='443') ||
+   !['funrize.com','www.funrize.com'].includes(location.hostname)) return {state:'protected'};
+const loginRoute=/^\/(?:login|log-in|sign-in)$/.test(path);
+if (!loginRoute && !['/','/promotions'].includes(path)) {
+    if (req==='wallet' && /^\/(?:rewards?|bonuses|lobby|games|casino)(?:\/[a-z0-9_-]+)?$/i.test(path))
+        return {state:'fallback'}; // The shared account-wallet recovery owns these routes.
+    return {state:'protected'};
+}
+const clicks='button,[role="button"]';
+const popupSel='dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],.modal,.popup,'+
+    '[data-testid$="-modal"],[data-testid$="-popup"],[data-modal],[data-popup],'+
+    '[class*="promo-modal" i],[class*="offer-popup" i],[class*="notification-popup" i]';
+const promo=/\b(?:promotion|special offer|limited.time offer|exclusive (?:offer|deal)|welcome (?:offer|bonus)|great deal|announcement|what.s new|notifications?|try (?:our|the) new|new (?:offer|promotion))\b/i;
+const promoCopy=e=>[name(e),text(e),...all(e,'img[alt]').slice(0,12).map(img=>img.alt)].join(' ').slice(0,2400);
+const custom=[];
+for(const button of all(document,clicks).filter(e=>/^(?:buy now|buy\s*\$[\d,.]+|get (?:this |the )?offer)$/i.test(name(e))).slice(0,15)){
+    for(let e=button.parentElement,i=0;e && e!==document.body && i<6;e=e.parentElement,i++){
+        if(e.matches('header,main,nav,footer') || e.querySelector('header,main,nav,footer')) break;
+        if(getComputedStyle(e).position==='fixed' && promo.test(promoCopy(e))){
+            custom.push(e);
+            break;
+        }
+    }
+}
+const surfaces=[...new Set([...all(document,popupSel),...custom])].slice(0,50);
+const sentry='input[autocomplete="one-time-code"],input[autocomplete^="cc-" i],'+
+    'input[type="file"],iframe[title*="captcha" i],iframe[title*="challenge" i],iframe[title*="payment" i],'+
+    'iframe[src*="challenges.cloudflare.com" i],#challenge-form';
+const restricted=/\b(?:access denied|you have been blocked|verify (?:that )?you are human|captcha|security (?:check|verification)|(?:age|identity|location|account|phone|email) verification|verify (?:your )?(?:identity|account|age|location|email|phone)|verification (?:code|required)|confirm (?:your )?(?:age|identity|location)|(?:allow|enable) (?:location access|location services|geolocation)|responsible (?:gaming|play)|self.exclusion|reality check|updated terms|session (?:has )?expired|order summary|payment (?:method|details)|billing address|confirm (?:your )?(?:purchase|redemption)|checkout)\b/i;
+if (all(document,sentry).length ||
+    /^(?:just a moment|attention required|access denied|request blocked|security verification)/i.test(document.title) ||
+    all(document,'h1,h2,[role="alert"]').slice(0,50).some(e=>restricted.test(text(e).slice(0,350))) ||
+    surfaces.some(e=>restricted.test((name(e)+' '+text(e)).slice(0,2300)))) return {state:'protected'};
+if(loginRoute || all(document,'input[type="password"]').length) return {state:'login'};
+const samples=e=>{
+    const b=e.getBoundingClientRect(), x=Math.max(b.left,0), y=Math.max(b.top,0);
+    const w=Math.min(b.right,innerWidth)-x, h=Math.min(b.bottom,innerHeight)-y;
+    return w>0 && h>0?[[.5,.5],[.2,.2],[.8,.2],[.2,.8],[.8,.8]].map(([a,b])=>[x+a*w,y+b*h]):[];
+};
+const hit=e=>{
+    const pt=samples(e)[0];
+    return !!pt && e.contains(document.elementFromPoint(...pt));
+};
+const enabled=e=>!e.closest(':disabled,[aria-disabled="true"],[aria-busy="true"]');
+const dailySelector='.daily-login-prize,.card-dailyLogin,[data-tid="daily-login-reward"],'+
+    '[data-testid="daily-login-reward"],[data-testid="daily-login-card"],[data-testid="daily-login-modal"],'+
+    '[data-testid="daily-reward"],[class*="daily-login-modal" i]';
+const title=/^(?:daily (?:login |sign.in )?(?:reward|prize|bonus)|login reward(?: available daily)?|daily login)(?:\s*[!:.])?$/i;
+const dailyImage=e=>all(e,'img').slice(0,16).some(img=>/daily[-_]?login/i.test((img.alt||'')+' '+(img.getAttribute('src')||'')));
+const heading=e=>all(e,'h1,h2,h3,h4,[role="heading"],.title').slice(0,20).some(h=>title.test(text(h)));
+const isDaily=e=>e.matches(dailySelector) || (title.test(clean(e.getAttribute('aria-label'))) || heading(e) || dailyImage(e)) &&
+    !/\b(?:scratch mania|adventure map|invite friends|spin & win)\b/i.test(text(e).slice(0,900));
+if(req==='wallet'){
+    const top='header,nav,[role="banner"],section.top-fixed,[data-testid="top-bar"],[class*="site-header" i]';
+    const walletScope='.balance-tabs,.balance-tab,.sweeps-stakes,[class*="wallet" i],[data-testid*="balance" i],[data-currency]';
+    const marker='[data-tid="entries-coins"],[data-testid="entries-coins"],[data-currency="sc" i],'+
+        '[data-currency="entries" i],[aria-label],[role="status"],output';
+    const entries=/^(?:entries|sweeps(?:takes)?(?: coins?)?|sc)$/i;
+    const semantics=/^(?:sweepstakes|sweeps|sc|entries)(?: (?:coins?|entries))? (?:balance|wallet)$/i;
+    const amount=/^(?:(?:SC|entries)\s+)?((?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2})?)(?:\s+(?:SC|entries))?$/i;
+    const headers=all(document,top).filter(e=>!e.closest('article,footer,form,main,'+popupSel));
+    const guest=headers.some(root=>all(root,'a,button,[role="button"]').some(e=>
+        /^(?:log in|login|sign in|sign up)$/i.test(name(e))));
+    if(guest) return {state:'no-session'};
+    if (surfaces.length && surfaces.some(e=>!isDaily(e))) return {state:'overlay'};
+    const values=[];
+    let saw=false;
+    for(const root of headers){
+        for(const e of all(root,marker).slice(0,150)){
+            const scope=e.closest(walletScope) || e.parentElement;
+            if(!scope || !root.contains(scope) || e.closest(popupSel+',form,article,[class*="promo-card" i]')) continue;
+            const exact=e.matches('[data-tid="entries-coins"],[data-testid="entries-coins"]');
+            const explicit=entries.test(clean(e.getAttribute('data-currency'))) ||
+                semantics.test(clean(e.getAttribute('aria-label')||e.title));
+            const nearby=entries.test(clean(scope.getAttribute('data-currency'))) ||
+                scope.matches('.sweeps-stakes') || all(scope,'img[alt],svg[aria-label]').slice(0,8)
+                    .some(icon=>entries.test(clean(icon.alt || icon.getAttribute('aria-label'))));
+            if(!(exact && (nearby || scope.matches(walletScope)) || explicit)) continue;
+            saw=true;
+            const raw=amount.exec(text(e));
+            if(!raw) continue;
+            const value=Number(raw[1].replace(/,/g,''));
+            if(Number.isFinite(value) && value>=0 && value<=100000000) values.push({value,rank:exact&&nearby?3:exact||explicit?2:1});
+        }
+        // The number span may lose its test attribute. Require one explicit
+        // entries icon and one amount within the same small currency tab.
+        for(const tab of all(root,'.sweeps-stakes,.balance-tab,[role="tab"],[data-currency]').slice(0,50)){
+            if(tab.closest(popupSel+',form,article')) continue;
+            const proof=entries.test(clean(tab.getAttribute('data-currency'))) ||
+                 all(tab,'img[alt],svg[aria-label]').some(icon=>entries.test(clean(icon.alt || icon.getAttribute('aria-label'))));
+            if(!proof) continue;
+            saw=true;
+            const raw=amount.exec(text(tab));
+            if(raw){
+                const value=Number(raw[1].replace(/,/g,''));
+                if(Number.isFinite(value) && value>=0 && value<=100000000) values.push({value,rank:2});
+            }
+        }
+    }
+    const best=Math.max(...values.map(row=>row.rank));
+    const selected=[...new Set(values.filter(row=>row.rank===best).map(row=>row.value))];
+    return {state:'ready', saw, conflict:selected.length>1, value:selected.length===1?selected[0]:null};
+}
+const onTop=surfaces.filter(e=>hit(e)).filter(e=>!surfaces.some(n=>n!==e && e.contains(n) && hit(n)));
+const popup=onTop.length===1?onTop[0]:null;
+const unrecognized=onTop.length>1 || !popup && surfaces.length>0;
+if(req==='open'){
+    if(popup || unrecognized || path!=='/promotions') return {state:'overlay'};
+    const rows=all(document,dailySelector).filter(e=>!e.closest(popupSel) &&
+        !e.matches('[disabled],[aria-disabled="true"]') && !e.closest('form,footer,nav,article[data-testid*="offer" i]'));
+    const explicit=rows.filter(e=>e.matches('.daily-login-prize'));
+    const unique=explicit.length ? explicit : rows.filter(e=>!rows.some(n=>n!==e && n.contains(e)));
+    return {state:'ready',element:unique.length===1?unique[0]:null};
+}
+if(req==='popup'){
+    if(unrecognized) return {state:'overlay'};
+    if(!popup) return {state:'clear'};
+    if(isDaily(popup)) return {state:'daily'};
+    if(!promo.test(promoCopy(popup)))
+        return {state:'overlay'};
+    const closers=all(popup,clicks+',.modal-close,.popup-close,[data-testid="close-button"],[data-dismiss="modal"]')
+        .filter(e=>enabled(e) && hit(e) && !e.closest('form,a') &&
+            !['submit','reset'].includes(e.getAttribute('type'))).map(element=>{
+            const t=name(element);
+            const explicit=/^(?:close|dismiss)(?: (?:dialog|modal|popup|offer|promotion|notification))?$/i.test(t);
+            const cross=/^[×✕✖x⨯]$/i.test(t);
+            const marker=!t && element.matches('.modal-close,.popup-close,[data-testid="close-button"],[data-dismiss="modal"]');
+            return {element,rank:explicit?4:cross?3:marker?2:/^(?:no,? thanks|not now|maybe later)$/i.test(t)?1:0};
+        }).filter(row=>row.rank);
+    const best=Math.max(...closers.map(row=>row.rank));
+    const top=closers.filter(row=>row.rank===best);
+    return {state:'promotion',element:top.length===1?top[0].element:null};
+}
+if(unrecognized || popup && !isDaily(popup)) return {state:'overlay'};
+const roots=new Map();
+if(req==='modal' && popup && isDaily(popup)) roots.set(popup,5);
+if(req!=='modal' && path==='/promotions') {
+    for(const root of all(document,dailySelector).filter(e=>!e.closest(popupSel))) roots.set(root,6);
+    for(const h of all(document,'main h1,main h2,main h3,main h4,main [role="heading"],main .title,main span').slice(0,190)){
+        if(!title.test(text(h))) continue;
+        for(let p=h.parentElement,i=0; p && p!==document.body && i<6; p=p.parentElement,i++){
+            if(p.matches('main,header,nav') || text(p).length>650 || p.closest(popupSel)) break;
+            if(!/\b(?:next\s+(?:reward\s+)?in|available\s+(?:again\s+)?in|try again in)\b/i.test(text(p))) continue;
+            if(!/\b(?:scratch mania|adventure map|invite friends|spin & win)\b/i.test(text(p))) roots.set(p,4);
+            break;
+        }
+    }
+}
+const timers=[];
+for(const [root,rank] of roots){
+    const possible=all(root,'.promo-timer,[role="timer"],time,[data-testid*="countdown" i],'+
+        '[data-tid*="countdown" i],.date-text,[class*="countdown" i]').slice(0,35);
+    for(const e of possible){
+        const t=e.children.length ? clean([...e.children].map(text).join(' ')) || text(e) : text(e);
+        if(!t || t.length>92) continue;
+        const local=text(e.parentElement);
+        const next=/^(?:next (?:reward )?in|available (?:again )?in|try again in|next login reward in)\b/i;
+        if(next.test(t) || next.test(local) || (e.matches('[role="timer"],time') && !/ends in/i.test(local)))
+            timers.push({text:t,rank:rank+(next.test(t)?2:1)});
+    }
+    {
+        for(const e of all(root,'div,span,p,output').slice(0,85)){
+            const t=text(e);
+            if(t.length<=92 && /^(?:next (?:reward )?in|available (?:again )?in|try again in)\b/i.test(t))
+                timers.push({text:t,rank});
+        }
+    }
+}
+return {state:'ready',timers};
+"""
+
+
+def normalize_funrize_timer(value):
+    """Parse only a complete, positive daily timer, never arbitrary body copy."""
+    if not isinstance(value, str):
+        return None
+    value = re.sub(r"^(?:(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in)\s*:?)\s*",
+                   "", " ".join(value.split()), flags=re.I)
+    clock = re.fullmatch(r"(\d{1,2})\s*:\s*(\d{1,2})(?:\s*:\s*(\d{1,2}))?", value)
+    if clock:
+        days, hours, minutes, seconds = 0, *(int(n or 0) for n in clock.groups())
+    else:
+        tokens = re.fullmatch(r"(?:(\d{1,2})\s*d(?:ays?)?\s*)?(?:(\d{1,2})\s*h(?:ours?)?\s*)?"
+                              r"(?:(\d{1,2})\s*m(?:in(?:ute)?s?)?\s*)?(?:(\d{1,2})\s*s(?:ec(?:ond)?s?)?)?",
+                              value, re.I)
+        if not tokens:
+            return None
+        days, hours, minutes, seconds = (int(n or 0) for n in tokens.groups())
+    total_hours = days * 24 + hours
+    if minutes >= 60 or seconds >= 60 or total_hours > 48 or not (total_hours or minutes or seconds):
+        return None
+    return f"{total_hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def pick_funrize_timer(rows):
+    if not isinstance(rows, list):
+        return None
+    values = [(row["rank"], value) for row in rows[:140] if isinstance(row, dict)
+              and type(row.get("rank")) is int and (value := normalize_funrize_timer(row.get("text")))]
+    if not values:
+        return None
+    top = max(rank for rank, _ in values)
+    best = {value for rank, value in values if rank == top}
+    return best.pop() if len(best) == 1 else None

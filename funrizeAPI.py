@@ -4,7 +4,6 @@
 
 from balance_gatherer import checkpoint_wallet
 import os
-import re
 import asyncio
 import discord
 from urllib.parse import urlsplit
@@ -12,6 +11,7 @@ from dotenv import load_dotenv
 from typing import Optional, Iterable
 
 from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
+from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer
 
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -41,12 +41,6 @@ COLLECT_XPATHS = [
     "//div[contains(@class,'modal') or contains(@class,'Dialog') or contains(@class,'dialog')]//button[contains(translate(., 'collect', 'COLLECT'),'COLLECT')]",
     "//button[contains(translate(., 'collect', 'COLLECT'),'COLLECT')]",
 ]
-
-# Countdown on promotions page (wrapper DIV)
-COUNTDOWN_PAGE_XPATH = "/html/body/div[1]/div/div[1]/main/div/div/div[2]/div[6]/div/div[2]/div[1]/div[1]/div"
-
-# Countdown inside the modal (your provided xpath)
-COUNTDOWN_MODAL_XPATH = "/html/body/div[3]/div/div/div[2]/div[2]/div/span[2]/span"
 
 # Modal roots (for invisibility wait after Collect)
 MODAL_ROOT_XPATHS = [
@@ -96,52 +90,72 @@ def try_click_any(driver, selectors: Iterable[tuple], timeout_each=4) -> bool:
     for by, sel in selectors:
         try:
             el = wait_clickable(driver, by, sel, timeout_each)
-            safe_click(driver, el)
-            return True
-        except Exception:
+            if (
+                observe_site_access(driver) in {ACCESS_DENIED, HUMAN_VERIFICATION}
+                or _surface(driver, "popup").get("state") in {"protected", "login", "overlay", "promotion"}
+            ):
+                return False
+            label = " ".join((el.get_attribute("aria-label") or el.text or "").lower().split())
+            if label not in {"collect", "collect now", "collect reward", "collect daily reward"}:
+                continue
+            # Preserve the legacy selectors, but never force a click through a
+            # newly mounted overlay or retry a possibly dispatched claim.
+            try:
+                el.click()
+                return True
+            except WebDriverException:
+                return False
+        except (TimeoutException, WebDriverException):
             continue
     return False
 
 def try_click_any_xpath(driver, xpaths: Iterable[str], timeout_each=4) -> bool:
     return try_click_any(driver, [(By.XPATH, xp) for xp in xpaths], timeout_each)
 
-def _normalize_hms_from_text(text: str) -> Optional[str]:
-    """
-    Accepts '07 H 11 M 7 S', '12 H 11 M', '23 : 55 : 33', etc.
-    Returns HH:MM:SS (seconds default to 00 if missing).
-    """
-    if not text:
-        return None
-    t = " ".join(text.split())
-
-    m = re.search(r"(\d{1,2})\s*[:]\s*(\d{1,2})(?:\s*[:]\s*(\d{1,2}))?", t)
-    if m:
-        h, mm, ss = m.group(1), m.group(2), m.group(3) or "00"
-        return f"{int(h):02d}:{int(mm):02d}:{int(ss):02d}"
-
-    m = re.search(r"(?:(\d{1,2})\s*[Hh])?(?:\s*(\d{1,2})\s*[Mm])?(?:\s*(\d{1,2})\s*[Ss])?", t)
-    if m:
-        h = m.group(1) if m.group(1) else "0"
-        mm = m.group(2) if m.group(2) else "0"
-        ss = m.group(3) if m.group(3) else "0"
-        if h == "0" and mm == "0" and ss == "0":
-            return None
-        return f"{int(h):02d}:{int(mm):02d}:{int(ss):02d}"
-    return None
-
-def read_countdown_by_xpath(driver, xpath: str, timeout=3) -> Optional[str]:
+def _surface(driver, action):
     try:
-        node = wait_present(driver, By.XPATH, xpath, timeout)
-        return _normalize_hms_from_text(node.text)
-    except TimeoutException:
-        return None
+        result = driver.execute_script(FUNRIZE_SURFACE, action)
+        return result if isinstance(result, dict) else {}
+    except (WebDriverException, TypeError):
+        return {}
+
 
 def read_funrize_page_countdown(driver) -> Optional[str]:
-    return read_countdown_by_xpath(driver, COUNTDOWN_PAGE_XPATH, timeout=4)
+    return pick_funrize_timer(_surface(driver, "page").get("timers"))
+
 
 def read_funrize_modal_countdown(driver) -> Optional[str]:
-    # The countdown spans may be split; text() should still concatenate.
-    return read_countdown_by_xpath(driver, COUNTDOWN_MODAL_XPATH, timeout=1.5)
+    return pick_funrize_timer(_surface(driver, "modal").get("timers"))
+
+
+async def _settle_promotions(driver):
+    """Dismiss only unique, frontmost non-claim offers, once per visible control."""
+    clicked = set()
+    for _ in range(6):
+        view = _surface(driver, "popup")
+        state = view.get("state")
+        if state not in {"promotion", "overlay"}:
+            return state not in {"protected", "login"}
+        close = view.get("element") if state == "promotion" else None
+        if close is not None and getattr(close, "id", None) not in clicked:
+            key = getattr(close, "id", None)
+            clicked.add(key)
+            try:
+                close.click()
+                print("[Funrize] Dismissed a promotional popup.")
+            except WebDriverException:
+                pass  # A re-render may have removed this control; re-observe.
+        await asyncio.sleep(0.35)
+    return _surface(driver, "popup").get("state") not in {"protected", "login", "promotion", "overlay"}
+
+
+async def _after_popup_check(driver, channel):
+    if await _settle_promotions(driver):
+        return True
+    if not await _report_access_stop(driver, channel):
+        await channel.send("Funrize Daily Bonus Unverified.")
+    return False
+
 
 async def send_screenshot(channel: discord.TextChannel, driver, name="funrize.png"):
     driver.save_screenshot(name)
@@ -207,14 +221,24 @@ async def funrize_flow(ctx, driver, channel, *, _allow_login=True):
     if await _report_access_stop(driver, channel):
         return
 
-    # 1) Open the daily reward modal via the card
+    if _surface(driver, "popup").get("state") == "login":
+        await _fall_back_to_login(ctx, driver, channel, _allow_login)
+        return
+    if not await _after_popup_check(driver, channel):
+        return
+
+    # 1) Open the verified daily card, even if it already shows a timer.
     opened = False
     try:
-        card = wait_clickable(driver, By.CLASS_NAME, CLAIM_CARD_CLASS, timeout=10)
+        card = _surface(driver, "open").get("element")
+        if card is None:
+            card = wait_clickable(driver, By.CLASS_NAME, CLAIM_CARD_CLASS, timeout=10)
         if await _report_access_stop(driver, channel):
             return
         # Record session context only. Scan after the final Discord result.
         checkpoint_wallet("funrize", driver)
+        if not await _after_popup_check(driver, channel):
+            return
         safe_click(driver, card)
         opened = True
         await asyncio.sleep(1.0)
@@ -225,7 +249,7 @@ async def funrize_flow(ctx, driver, channel, *, _allow_login=True):
 
     # 2) Try to click a Collect button in the modal first (primary goal)
     if opened:
-        if await _report_access_stop(driver, channel):
+        if await _report_access_stop(driver, channel) or not await _after_popup_check(driver, channel):
             return
         clicked = try_click_any_xpath(driver, COLLECT_XPATHS, timeout_each=5)
         if clicked:
@@ -235,7 +259,7 @@ async def funrize_flow(ctx, driver, channel, *, _allow_login=True):
                 # If modal didn't close, give it a moment and proceed
                 await asyncio.sleep(0.7)
 
-            if await _report_access_stop(driver, channel):
+            if await _report_access_stop(driver, channel) or not await _after_popup_check(driver, channel):
                 return
 
             # Light sanity check: if modal countdown is *still* visible, assume not claimable
@@ -247,6 +271,12 @@ async def funrize_flow(ctx, driver, channel, *, _allow_login=True):
             # Otherwise, treat as claimed
             await channel.send("Funrize Daily Bonus Claimed!")
             await send_screenshot(channel, driver)
+            # The card timer can still be useful after a successful collect.
+            for _ in range(4):
+                if page_cd := read_funrize_page_countdown(driver):
+                    await channel.send(f"Next Funrize Bonus Available in: {page_cd}")
+                    break
+                await asyncio.sleep(0.25)
             return
 
     # 3) No Collect found/clickable → report the most specific countdown we can see
@@ -333,26 +363,13 @@ async def check_funrize_countdown(ctx, driver, channel):
     await asyncio.sleep(2)
     if await _report_access_stop(driver, channel):
         return
-    # Prefer modal countdown (it’s where Collect lives)
-    try:
-        card = wait_clickable(driver, By.CLASS_NAME, CLAIM_CARD_CLASS, timeout=5)
-        if await _report_access_stop(driver, channel):
+    if not await _after_popup_check(driver, channel):
+        return
+    for _ in range(5):
+        timer = read_funrize_page_countdown(driver) or read_funrize_modal_countdown(driver)
+        if timer:
+            await channel.send(f"Next Funrize Bonus Available in: {timer}")
             return
-        safe_click(driver, card)
-        await asyncio.sleep(0.6)
-        if await _report_access_stop(driver, channel):
-            return
-        modal_cd = read_funrize_modal_countdown(driver)
-        if modal_cd:
-            await channel.send(f"Next Funrize Bonus Available in: {modal_cd}")
-            return
-    except TimeoutException:
-        if await _report_access_stop(driver, channel):
-            return
-
-    page_cd = read_funrize_page_countdown(driver)
-    if page_cd:
-        await channel.send(f"Next Funrize Bonus Available in: {page_cd}")
-    else:
-        await channel.send("Funrize: No countdown found.")
-        await send_screenshot(channel, driver)
+        await asyncio.sleep(0.3)
+    await channel.send("Funrize: No countdown found.")
+    await send_screenshot(channel, driver)

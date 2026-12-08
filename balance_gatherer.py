@@ -10,6 +10,7 @@ import time
 from urllib.parse import urlsplit
 import re
 
+from funrize_surfaces import FUNRIZE_SURFACE
 from wallet_semantics import SEMANTIC_WALLET
 from wallet_coin_header import COIN_HEADER, COIN_HEADER_HOSTS
 from wallet_passive import PASSIVE_WALLET
@@ -519,6 +520,33 @@ def _read_fortune_wins_wallet(driver, lobby_url, *, pause=time.sleep):
         if attempt < 2:
             pause(0.16)
     return {}, True
+
+
+def _read_funrize_wallet(driver, *, pause=time.sleep):
+    """Two matching entries-tab samples; never turn an uncertain read into zero."""
+    previous = None
+    for attempt in range(5):
+        if attempt:
+            pause(0.22)
+        row = driver.execute_script(FUNRIZE_SURFACE, "funrize.com", "wallet")
+        if not isinstance(row, dict):
+            return None, "fallback"
+        state = row.get("state")
+        if state in {"protected", "overlay"}:
+            return None, state
+        if state == "login":
+            return None, "protected"
+        if state == "no-session":
+            return None, "fallback"
+        if state != "ready":
+            return None, "fallback"
+        value = _valid_amounts({"balance": row.get("value")}).get("balance")
+        if not row.get("conflict") and value is not None and value == previous:
+            return value, "ready"
+        if not row.get("saw") and not row.get("conflict") and previous is None and attempt >= 2:
+            return None, "fallback"
+        previous = value if not row.get("conflict") else None
+    return None, "conflict"
 
 
 def _read_realprize_wallet(driver, lobby_url, *, pause=time.sleep):
@@ -1079,7 +1107,8 @@ const rewardView = layers.length > 0 && layers.every(el=>dailyLayer(el) || store
 if (unsafeModal && !rewardView) return null;
 const gameplay = /\/(?:game|games|play|sportsbook|bet)(?:\/|$)/i.test(path);
 // Lone Star can leave a reward receipt over its still-rendered SC header.
-const mayStay = expected==='lonestarcasino.com' && path===lobby && rewardView && !unsafeModal;
+const mayStay = !unsafeModal && ((expected==='lonestarcasino.com' && path===lobby && rewardView) ||
+    (expected==='funrize.com' && path==='/promotions'));
 const move = !gameplay && !mayStay && (account || prior) && (rewardView || (path!==lobby && terminal && layers.length===0));
 if (action==='return') {
     if (!move) return false;
@@ -1603,6 +1632,16 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
             if prepared is not True:
                 if prepared is False:
                     _emit_wallet_event("wallet_protected", site)
+                return
+        if site == "funrize":
+            amount, state = _read_funrize_wallet(driver)
+            if amount is not None:
+                _emit_wallet_event("wallet_not_tracked" if sink(site, balance=amount) is False
+                                   else "wallet_account", site)
+                return
+            if state in {"protected", "overlay", "conflict"}:
+                _emit_wallet_event({"protected": "wallet_protected", "overlay": "wallet_no_read",
+                                    "conflict": "wallet_conflicting"}[state], site)
                 return
         passive, disputed, passive_state = (_read_passive_wallet(driver, lobby)
                                               if site not in {"realprize", "lonestar", "fortunecoins"}
