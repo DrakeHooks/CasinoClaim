@@ -99,6 +99,26 @@ class DashboardTests(unittest.TestCase):
     def state(self):
         return self.request("GET", "/api/state")[2]
 
+    def test_appearance_assets_are_self_hosted_and_authenticated(self):
+        for route in ("/", "/redemptions", "/settings"):
+            with self.subTest(route=route):
+                status, headers, body = self.request("GET", route)
+                self.assertEqual(status, 200)
+                self.assertIn(b'/appearance.js', body)
+                self.assertIn(b'/appearance.css', body)
+                self.assertIn("font-src 'self'", headers["Content-Security-Policy"])
+        status, _, stylesheet = self.request("GET", "/appearance.css")
+        self.assertEqual(status, 200)
+        fonts = re.findall(rb'url\("(/fonts/[^"]+)"\)', stylesheet)
+        self.assertEqual(len(fonts), 6)
+        for relative in fonts:
+            with self.subTest(font=relative):
+                status, headers, binary = self.request("GET", relative.decode())
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["Content-Type"], "font/woff2")
+                self.assertEqual(binary[:4], b"wOF2")
+        self.assertEqual(self.request("GET", "/appearance.js", header=False)[0], 401)
+
     def test_dara_uses_dashboard_credentials_on_next_run_and_clear_wins(self):
         import daraAPI
         channel = SimpleNamespace(send=AsyncMock())

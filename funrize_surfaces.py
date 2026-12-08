@@ -18,7 +18,8 @@ const path=location.pathname.replace(/^\/en(?=\/|$)/i,'').replace(/\/+$/, '') ||
 if(location.protocol!=='https:' || (location.port && location.port!=='443') ||
    !['funrize.com','www.funrize.com'].includes(location.hostname)) return {state:'protected'};
 const loginRoute=/^\/(?:login|log-in|sign-in)$/.test(path);
-if (!loginRoute && !['/','/promotions'].includes(path)) {
+const rewardPage=['/','/promotions','/lobby','/games','/casino'].includes(path);
+if (!loginRoute && !rewardPage) {
     const safeWalletRoute=req==='wallet' &&
         /^\/(?:rewards?|bonuses|lobby|games|casino)(?:\/[a-z0-9_-]+)?$/i.test(path);
     if(!safeWalletRoute) return {state:'protected'};
@@ -35,20 +36,43 @@ const freeDaily=/\blog\s*in daily\b.{0,65}\b(?:guaranteed free rewards?|free dai
 const collectLabel=/^(?:collect|collect now|collect reward|collect daily reward|claim daily reward)[!.]?$/i;
 const dailyHeadings=root=>query(root,'h1,h2,h3,h4,[role="heading"],p,span,div')
     .filter(e=>title.test(clean(e.textContent))).filter(visible).slice(0,35);
-const custom=[];
-for(const h of dailyHeadings(document)){
-    for(let e=h.parentElement,i=0;e && e!==document.body && i<9;e=e.parentElement,i++){
-        if(e.matches('header,main,nav,footer') || e.querySelector('header,main,nav,footer')) break;
-        const copy=text(e).slice(0,2200);
-        if(!freeDaily.test(copy) || !/\btoday\b/i.test(copy)) continue;
-        if(!all(e,'button').some(b=>collectLabel.test(name(b))) && !/\bclaimed\b/i.test(copy)) continue;
-        // The screenshot's roleless modal inherits its fixed overlay from the wrapper.
-        let fixed=false;
-        for(let a=e,k=0;a && a!==document.body && k<5;a=a.parentElement,k++){
-            if(a.matches('header,main,nav,footer')) break;
-            if(getComputedStyle(a).position==='fixed'){fixed=true;break;}
+const actionSelector='button,[role="button"][tabindex="0"]';
+const isCollect=e=>collectLabel.test(name(e)) || collectLabel.test(text(e));
+const dailyArt=e=>all(e,'img[alt],img[src],svg[aria-label]').slice(0,26).some(img=>
+    /(?:daily[ _-]*(?:(?:login|sign[ _-]*in)[ _-]*)?(?:rewards?|prizes?|bonuses)|daily[ _-]*login)/i.test(
+        clean([img.alt,img.getAttribute('src'),img.getAttribute('aria-label')].join(' '))));
+const hasToday=e=>query(e,'span,p,div,small,[aria-label]').filter(n=>
+    todayLabel.test(clean(n.textContent)) || todayLabel.test(clean(n.getAttribute('aria-label')))).some(visible);
+const panelCopy=e=>{
+    const copy=text(e).slice(0,2400);
+    // Artwork or styling can remove the Daily Rewards title from the DOM.
+    // The guaranteed-free copy + current day + distinct Day N tiles still identify it.
+    const numbered=new Set([...copy.matchAll(/\bday\s+(\d{1,2})(?=\D|$)/ig)].map(m=>m[1]));
+    if (numbered.size<2) {
+        for (const item of query(e,'span,small,p,div,[aria-label]').slice(0,160)){
+            const label=clean(item.getAttribute('aria-label') || item.textContent);
+            const match=label.match(/^day\s+(\d{1,2})$/i);
+            if(match && visible(item)) numbered.add(match[1]);
         }
-        if(fixed){custom.push(e);break;}
+    }
+    return freeDaily.test(copy) && (/\btoday\b/i.test(copy) || hasToday(e)) &&
+        (numbered.size>=2 || dailyArt(e) || dailyHeadings(e).length>0);
+};
+const custom=[];
+const starts=[...dailyHeadings(document),
+    ...query(document,actionSelector).filter(e=>visible(e) && isCollect(e)).slice(0,32),
+    ...query(document,'p,span').filter(e=>freeDaily.test(clean(e.textContent))).filter(visible).slice(0,20)];
+for(const anchor of starts){
+    for(let e=anchor.parentElement,i=0;e && e!==document.body && i<12;e=e.parentElement,i++){
+        if(e.matches('header,main,nav,footer') || e.querySelector('header,main,nav,footer')) break;
+        if (!all(e,actionSelector).some(isCollect) && !/\bclaimed\b/i.test(text(e).slice(0,2400))) continue;
+        let floating=!!e.closest(popupSel);
+        for(let a=e,k=0;!floating && a && a!==document.body && k<9;a=a.parentElement,k++){
+            if(a.matches('header,main,nav,footer')) break;
+            const style=getComputedStyle(a);
+            if(style.position==='fixed' || style.position==='absolute' && Number(style.zIndex)>0) floating=true;
+        }
+        if(floating && panelCopy(e)){custom.push(e);break;}
     }
 }
 for(const button of all(document,clicks).filter(e=>/^(?:buy now|buy\s*\$[\d,.]+|get (?:this |the )?offer)$/i.test(name(e))).slice(0,15)){
@@ -91,9 +115,9 @@ const dailySelector='.daily-login-prize,.card-dailyLogin,[data-tid="daily-login-
 const dailyImage=e=>all(e,'img').slice(0,16).some(img=>/daily[-_]?login/i.test((img.alt||'')+' '+(img.getAttribute('src')||'')));
 const heading=e=>all(e,'h1,h2,h3,h4,[role="heading"],.title').slice(0,20).some(h=>title.test(text(h)));
 const isDaily=e=>e.matches(dailySelector) || (title.test(clean(e.getAttribute('aria-label'))) || heading(e) ||
-    dailyImage(e) || dailyHeadings(e).length && freeDaily.test(text(e))) &&
+    dailyImage(e) || panelCopy(e)) &&
     !/\b(?:scratch mania|adventure map|invite friends|spin & win)\b/i.test(text(e).slice(0,900));
-const receipt=/^(?:(?:you (?:have |successfully )?claimed|successfully claimed) (?:your |the )?(?:daily (?:login )?(?:bonus|reward|prize))|(?:your )?daily (?:login )?(?:bonus|reward|prize)(?: was| has been)? (?:successfully )?claimed(?: successfully)?)[!.]?$/i;
+const receipt=/^(?:(?:you(?: have|['’]ve)? (?:successfully )?(?:claimed|collected|received)|successfully (?:claimed|collected)) (?:your |the )?daily (?:login )?(?:bonuses?|rewards?|prizes?)|(?:your )?daily (?:login )?(?:bonuses?|rewards?|prizes?)(?: was| were| (?:has|have) been)? (?:successfully )?(?:claimed|collected)(?: successfully)?)[!.]?$/i;
 const knownPublicPanel=e=>isDaily(e) || promo.test(promoCopy(e)) ||
     all(e,'h1,h2,h3,[role="heading"],[role="status"]').some(h=>receipt.test(text(h))) ||
     /\b(?:cookie (?:consent|preferences|settings)|we use cookies)\b/i.test(promoCopy(e));
@@ -181,7 +205,10 @@ if(req==='wallet'){
     const selected=[...new Set(values.filter(row=>row.rank===best).map(row=>row.value))];
     return {state:'ready', saw, conflict:selected.length>1, value:selected.length===1?selected[0]:null};
 }
-const onTop=surfaces.filter(e=>hit(e)).filter(e=>!surfaces.some(n=>n!==e && e.contains(n) && hit(n)));
+const activeLayer=e=>hit(e) || (custom.includes(e) && isDaily(e) && (
+    samples(e).some(pt=>e.contains(document.elementFromPoint(...pt))) ||
+    all(e,actionSelector).some(b=>isCollect(b) && hit(b))));
+const onTop=surfaces.filter(activeLayer).filter(e=>!surfaces.some(n=>n!==e && e.contains(n) && activeLayer(n)));
 const popup=onTop.length===1?onTop[0]:null;
 const unrecognized=onTop.length>1 || !popup && surfaces.length>0;
 if(req==='open'){
@@ -193,7 +220,7 @@ if(req==='open'){
     return {state:'ready',element:unique.length===1?unique[0]:null};
 }
 if(req==='claim'){
-    if(path!=='/promotions' || unrecognized) return {state:'overlay'};
+    if(!rewardPage || unrecognized) return {state:'overlay'};
     // Verifiable feedback is an explicit daily receipt, not “Claimed” on an older tile.
     const receipts=[...new Set(all(document,'[role="status"],[role="alert"],[data-testid*="toast" i],[class*="toast" i],h1,h2,h3,[role="heading"]')
         .map(text).filter(t=>receipt.test(t)))].slice(0,12);
@@ -214,7 +241,7 @@ if(req==='claim'){
             }
         }
     }
-    const buttons=all(popup,'button').filter(b=>collectLabel.test(name(b)) &&
+    const buttons=all(popup,actionSelector).filter(b=>isCollect(b) &&
         !b.closest('form,a') && !['reset','submit'].includes(b.getAttribute('type')));
     const options=buttons.filter(b=>enabled(b) && hit(b) && getComputedStyle(b).pointerEvents!=='none')
         .map(element=>({element,rank:/^(?:collect daily reward|claim daily reward)[!.]?$/i.test(name(element))?2:1}));

@@ -29,10 +29,10 @@ const overlay='<div class="fixed-dim"><div class="changed-class"><button aria-la
 const content='<header inert><div class="balance-tabs"><div class="sweeps-stakes">'+
   '<img alt="entries"><span data-tid="entries-coins"><span>0.52</span></span>'+
   '</div></div></header><main><button id="fake">Collect</button><p>Scratch Mania</p></main>';
-const scan=(html,action='claim')=>{
+const scan=(html,action='claim',pathname='/promotions')=>{
   target.innerHTML=html;
   const result=new Function('location','return function(){'+SCRIPT+'};')(
-    {protocol:'https:',port:'',hostname:'funrize.com',pathname:'/promotions'})(action);
+    {protocol:'https:',port:'',hostname:'funrize.com',pathname})(action);
   if(result.element)result.element=result.element.id;
   return result;
 };
@@ -44,6 +44,13 @@ document.querySelector('#result').textContent=JSON.stringify([
   scan(content), scan(content+'<div role=status>Daily reward claimed successfully!</div>'),
   scan(content+overlay+'<div role="dialog"><h2>Verify your identity</h2></div>'),
   scan(content+overlay.replace('DAILY REWARDS','Buy coins').replace('guaranteed free rewards','exclusive package')),
+  scan(content+overlay.replace('<div>DAILY REWARDS</div>','<img alt="" src="unknown-art.svg">'),'claim','/'),
+  scan(content+overlay.replace('<div>DAILY REWARDS</div>','<img alt="" src="unknown-art.svg">'),'claim','/en/lobby/'),
+  scan(content+overlay.replace('<div>DAILY REWARDS</div>','<img alt="" src="unknown-art.svg">')
+    .replace('<button id="collect" type="button">COLLECT</button>','<div id="collect" role="button" tabindex="0">COLLECT</div>'),'claim','/'),
+  scan(content+overlay.replace('guaranteed free rewards','exclusive package'),'claim','/'),
+  scan(content+overlay,'claim','/checkout'),
+  scan(content+'<div role=status>You’ve collected your daily rewards!</div>','claim','/'),
 ]);
 """
         with tempfile.TemporaryDirectory() as folder:
@@ -61,11 +68,14 @@ document.querySelector('#result').textContent=JSON.stringify([
         self.assertTrue(match and match[1], result.stderr)
         rows = json.loads(match[1])
         self.assertEqual([row["state"] for row in rows],
-                         ["collect","daily","ready","pending","claimed","ambiguous","idle","idle","protected","idle"])
+                         ["collect","daily","ready","pending","claimed","ambiguous","idle","idle","protected","idle",
+                          "collect","collect","collect","idle","protected","idle"])
         self.assertEqual(rows[0]["element"], "collect")
         self.assertEqual(rows[0]["receipts"], [])
         self.assertEqual(rows[2]["value"], .52)
         self.assertEqual(rows[7]["receipts"], ["Daily reward claimed successfully!"])
+        self.assertEqual(rows[15]["receipts"], ["You’ve collected your daily rewards!"])
+        self.assertEqual([rows[i]["element"] for i in (10,11,12)], ["collect"] * 3)
 
 
 class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
@@ -118,7 +128,7 @@ class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
             trace.append("wallet")
 
         button.click.side_effect = click
-        driver.current_url = api.STORE_URL
+        driver.current_url = api.SITE_URL
         driver.execute_script.side_effect = execute
         channel.send.side_effect = send
         wallets.configure_balance_gatherer(

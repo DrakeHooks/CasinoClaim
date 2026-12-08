@@ -93,7 +93,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     if (route === '/api/state') return json(state);
     if (route === '/api/projection') return json({net_cents_by_day: []});
     if (route === '/api/update') return json({});
-    const file = ({'/': 'index.html', '/settings': 'settings.html', '/redemptions': 'redemptions.html'})[route] || path.basename(route);
+    const file = ({'/': 'index.html', '/settings': 'settings.html', '/redemptions': 'redemptions.html'})[route] || (route.startsWith('/fonts/') ? 'fonts/' : '') + path.basename(route);
     try {
       const body = await fs.readFile(path.join(staticPath, file));
       res.writeHead(200, {'Content-Type': ({
@@ -266,6 +266,67 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.waitForFunction(() => document.getElementById('notice').textContent === 'Settings saved to TOML.');
     assert.equal(state.config.bot.loop_stagger_seconds, 47);
     assert.equal(state.config.casinos[0].display_name, 'Yay Casino');
+
+    await page.waitForSelector('.appearance-panel:not([hidden])');
+    assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');
+    assert.equal((await page.$$('[name=dashboard-theme]')).length, 19);
+    assert.equal((await page.$$('#dashboard-font option')).length, 10);
+    const paletteIssues = await page.evaluate(() => {
+      function luminance(hex) {
+        const c = hex.trim().slice(1).match(/../g).map(s => Number.parseInt(s, 16) / 255)
+          .map(n => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4);
+        return c[0] * .2126 + c[1] * .7152 + c[2] * .0722;
+      }
+      const ratio = (a,b) => (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+      const warnings = [];
+      for (const card of document.querySelectorAll('[data-palette]')) {
+        if (['original', 'system'].includes(card.dataset.palette)) continue;
+        const style = getComputedStyle(card);
+        const value = name => {
+          const raw = style.getPropertyValue('--theme-' + name).trim();
+          return luminance(raw.length === 4 ? '#' + [...raw.slice(1)].map(c => c + c).join('') : raw);
+        };
+        for (const foreground of ['ink','muted','accent','positive','negative']) {
+          for (const background of ['paper','canvas','wash']) {
+            if (ratio(value(foreground),value(background)) < 4.5)
+              warnings.push([card.dataset.palette,foreground,background]);
+          }
+        }
+        if (ratio(value('on-accent'),value('accent')) < 4.5)
+          warnings.push([card.dataset.palette,'primary button']);
+      }
+      return warnings;
+    });
+    assert.deepEqual(paletteIssues, []);
+    const apiWrites = mutations.length;
+    await page.click('label:has([value=dracula])');
+    await page.select('#dashboard-font', 'inter');
+    await page.evaluate(() => document.fonts.load('400 14px Inter'));
+    assert.equal(await page.$eval('html', e => getComputedStyle(e).colorScheme), 'dark');
+    assert.match(await page.$eval('body', e => getComputedStyle(e).fontFamily), /^Inter,/);
+    assert.equal(await page.evaluate(() => [...document.fonts].find(f => f.family === 'Inter').status), 'loaded');
+    assert.equal(mutations.length, apiWrites);
+    if (process.env.APPEARANCE_SCREENSHOT) await page.screenshot({path:process.env.APPEARANCE_SCREENSHOT, fullPage:true});
+    for (const route of ['/', '/redemptions', '/settings']) {
+      await page.goto(origin + route, {waitUntil: 'networkidle0'});
+      assert.equal(await page.$eval('html', e => e.dataset.theme), 'dracula');
+      assert.equal(await page.$eval('html', e => e.dataset.dashboardFont), 'inter');
+      assert.equal(await page.$eval('body', e => getComputedStyle(e).backgroundColor), 'rgb(32, 33, 43)');
+    }
+    await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'dark'}]);
+    await page.click('label:has([value=system])');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'light'}]);
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'original');
+    await page.click('label:has([value=rose])');
+    assert.equal(await page.$eval('body', e => getComputedStyle(e).backgroundColor), 'rgb(253, 243, 247)');
+    await page.click('#appearance-reset');
+    assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');
+    assert.equal(await page.$eval('#dashboard-font', input => input.value), 'original');
+    await page.evaluate(() => localStorage.setItem('casinoclaim.appearance.v1', '{"theme":"invalid","font":"unknown"}'));
+    await page.reload({waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('html', e => e.dataset.theme), 'original');
+    assert.equal(await page.$eval('html', e => e.dataset.dashboardFont), 'original');
 
     await page.setViewport({width: 300, height: 800, isMobile: true, hasTouch: true});
     for (const url of ['/settings', '/']) {

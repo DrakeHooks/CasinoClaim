@@ -110,8 +110,8 @@ function renderTrend() {
     range.map(month=>{
       const value=monthly.get(month), height=value===0?1:Math.max(1,Math.abs(value)*37/peak);
       const bar=svg('svg',{viewBox:'0 0 74 82','aria-hidden':'true'});
-      bar.append(svg('line',{x1:0,x2:74,y1:41,y2:41,stroke:'#bcbbb0'}));
-      bar.append(svg('rect',{x:18,y:value>0?41-height:41,width:38,height,fill:value>0?'#287454':value<0?'#8b3e32':'#99998f'}));
+      bar.append(svg('line',{x1:0,x2:74,y1:41,y2:41,stroke:'var(--theme-line,#bcbbb0)'}));
+      bar.append(svg('rect',{x:18,y:value>0?41-height:41,width:38,height,fill:value>0?'var(--theme-positive,#287454)':value<0?'var(--theme-negative,#8b3e32)':'var(--theme-muted,#99998f)'}));
       return el('div',{class:'month',role:'listitem'},
         bar,el('b',{class:typeColor(value)},usd(value)),el('span',{},monthLabel(month)));
     }));

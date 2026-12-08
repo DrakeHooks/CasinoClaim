@@ -3,10 +3,10 @@
 /* Presentation only. Sources and authorization remain with the dashboard. */
 (() => {
   const svgNS = 'http://www.w3.org/2000/svg';
-  const ink = '#26352d';
-  const secondary = '#738376';
-  const grid = '#dbe3d9';
-  const palette = ['#365e49','#508369','#699778','#87af8b','#a1bf9e','#557a60','#759480','#aebfac'];
+  const ink = 'var(--theme-ink,#26352d)';
+  const secondary = 'var(--theme-muted,#738376)';
+  const grid = 'var(--theme-line,#dbe3d9)';
+  const palette = ['var(--theme-chart-1,#365e49)','var(--theme-chart-2,#508369)','var(--theme-chart-3,#699778)','var(--theme-chart-4,#87af8b)','var(--theme-chart-5,#a1bf9e)','var(--theme-chart-6,#557a60)','var(--theme-chart-7,#759480)','var(--theme-chart-8,#aebfac)'];
   const currency = new Intl.NumberFormat(undefined, {minimumFractionDigits:2, maximumFractionDigits:6});
   const short = new Intl.NumberFormat(undefined, {notation:'compact', maximumFractionDigits:2});
   const dayLabel = new Intl.DateTimeFormat(undefined, {month:'short',day:'numeric',timeZone:'UTC'});
@@ -61,7 +61,7 @@
     const defs = svg('defs');
     chart.append(defs);
     const r=82, len=2*Math.PI*r, prefix='cc-donut-'+(++unique)+'-';
-    chart.append(svg('circle',{cx:112,cy:112,r,fill:'none',stroke:'#e6ede3','stroke-width':24}));
+    chart.append(svg('circle',{cx:112,cy:112,r,fill:'none',stroke:'var(--theme-line,#e6ede3)','stroke-width':24}));
     const pieces = [];
     let progress=0;
     for (const [i,row] of rows.entries()) {
@@ -136,8 +136,8 @@
     const chart=svg('svg',{class:'viz-trend-svg',viewBox:'0 0 564 181',role:'img','aria-label':'Recorded account and redeemable balances, in sweep coins'});
     const prefix='cc-trend-'+(++unique);
     chart.append(svg('defs',{},svg('linearGradient',{id:prefix,x1:'0%',x2:'0%',y1:'0%',y2:'100%'},
-      svg('stop',{offset:'0%','stop-color':'#4f8a67','stop-opacity':.23}),
-      svg('stop',{offset:'100%','stop-color':'#b5d3b0','stop-opacity':.04}))));
+      svg('stop',{offset:'0%','stop-color':'var(--theme-accent,#4f8a67)','stop-opacity':.23}),
+      svg('stop',{offset:'100%','stop-color':'var(--theme-alternate,#b5d3b0)','stop-opacity':.04}))));
     const ticks=Math.round(maximum/step);
     for(let i=0;i<=ticks;i++){
       const v=i*step, yy=y(v);
@@ -149,8 +149,8 @@
       'text-anchor':xMarks.length===1?'middle':p===0?'start':p===xMarks.length-1?'end':'middle',fill:secondary,'font-size':11})));
 
     const profiles=[
-      {key:'total_balance',label:'Account balance',color:'#3c7655',gradient:true},
-      {key:'total_redeemable',label:'Redeemable',color:'#829482',gradient:false},
+      {key:'total_balance',label:'Account balance',color:'var(--theme-accent,#3c7655)',gradient:true},
+      {key:'total_redeemable',label:'Redeemable',color:'var(--theme-alternate,#829482)',gradient:false},
     ];
     for (const series of profiles) {
       let group=[];
@@ -162,7 +162,7 @@
           fill:'url(#'+prefix+')'}));
         if(group.length>1) chart.append(svg('polyline',{points,fill:'none',stroke:series.color,'stroke-width':2.2,
           'stroke-linecap':'round','stroke-linejoin':'round','stroke-dasharray':series.gradient?'none':'5 4'}));
-        group.forEach(([xx,yy])=>chart.append(svg('circle',{cx:xx,cy:yy,r:group.length===1?4:2.25,fill:series.color,stroke:'#fff','stroke-width':1})));
+        group.forEach(([xx,yy])=>chart.append(svg('circle',{cx:xx,cy:yy,r:group.length===1?4:2.25,fill:series.color,stroke:'var(--theme-paper,#fff)','stroke-width':1})));
         group=[];
       };
       rows.forEach((row,i)=>{if(valid(row[series.key]))group.push([x(i),y(row[series.key])]);else flush();});
@@ -170,7 +170,7 @@
     }
     const inspect=el('div',{class:'viz-trend-detail'});
     headerInto(inspect,rows.at(-1),profiles);
-    const guide=svg('line',{x1:x(rows.length-1),x2:x(rows.length-1),y1:upper,y2:lower,stroke:'#929d91','stroke-dasharray':'4 3','stroke-width':1});
+    const guide=svg('line',{x1:x(rows.length-1),x2:x(rows.length-1),y1:upper,y2:lower,stroke:'var(--theme-line,#929d91)','stroke-dasharray':'4 3','stroke-width':1});
     chart.append(guide);
     const control=el('select',{class:'viz-day-select','aria-label':'Inspect a recorded day'},
       ...rows.map((row,i)=>el('option',{value:i},formatDay(row.date))));
@@ -228,8 +228,8 @@
       const label=i*4+'–'+(i+1)*4+'h';
       const height=bin.length?Math.max(5,bin.length/peak*49):3;
       const graph=svg('svg',{viewBox:'0 0 52 55','aria-hidden':'true'},
-        svg('rect',{x:9,y:0,width:34,height:54,rx:5,fill:'#e8eee5'}),
-        svg('rect',{x:9,y:54-height,width:34,height,rx:5,fill:bin.length?palette[i%palette.length]:'#ced9cb'}));
+        svg('rect',{x:9,y:0,width:34,height:54,rx:5,fill:'var(--theme-line,#e8eee5)'}),
+        svg('rect',{x:9,y:54-height,width:34,height,rx:5,fill:bin.length?palette[i%palette.length]:'var(--theme-accent-soft,#ced9cb)'}));
       const b=el('button',{class:'viz-bin-button',type:'button','aria-label':label+': '+bin.length+' unlocks','aria-pressed':'false'},
         el('span',{class:'viz-bin-count'},String(bin.length)),graph,el('span',{class:'viz-bin-label'},label));
       b.addEventListener('click',()=>{selected=selected===i?-1:i;update();});
@@ -281,7 +281,7 @@
     const stat = (label,value) => el('div',{class:'projection-stat' + (value<0?' loss':'')},
       el('small',{},label),el('strong',{},dollars(value)));
     const dotPath = 'M' + coord(today,net) + ' l0 .001';
-    const tint = net < 0 ? '#8b3e32' : '#326750';
+    const tint = net < 0 ? 'var(--theme-negative,#8b3e32)' : 'var(--theme-positive,#326750)';
     const gradient = 'projection-fill-' + (++unique);
     const plot = svg('svg',{class:'projection-line',viewBox:'0 0 420 112',preserveAspectRatio:'none',
       role:'img','aria-label':'Solid line: cleared net cashflow. Today, ' + todayLabel + ': ' + dollars(net) +
@@ -291,10 +291,10 @@
       svg('defs',{},svg('linearGradient',{id:gradient,x1:0,x2:0,y1:0,y2:1},
         svg('stop',{offset:0,'stop-color':tint,'stop-opacity':.15}),
         svg('stop',{offset:1,'stop-color':tint,'stop-opacity':.04}))),
-      ...[22,61,100].map(row=>svg('line',{x1:6,x2:414,y1:row,y2:row,stroke:'#edf1eb'})),
+      ...[22,61,100].map(row=>svg('line',{x1:6,x2:414,y1:row,y2:row,stroke:'var(--theme-line,#edf1eb)'})),
       svg('path',{d:actualPath+' L'+coord(today,0)+' L'+coord(0,0)+' Z',fill:'url(#'+gradient+')'}),
-      svg('line',{x1:6,x2:414,y1:y(0),y2:y(0),stroke:'#cbd8cd','stroke-dasharray':'2 4'}),
-      svg('line',{x1:x(today),x2:x(today),y1:12,y2:108,stroke:'#c2d3c7','stroke-dasharray':'2 3'}),
+      svg('line',{x1:6,x2:414,y1:y(0),y2:y(0),stroke:'var(--theme-line,#cbd8cd)','stroke-dasharray':'2 4'}),
+      svg('line',{x1:x(today),x2:x(today),y1:12,y2:108,stroke:'var(--theme-line,#c2d3c7)','stroke-dasharray':'2 3'}),
       svg('path',{d:actualPath,fill:'none',stroke:tint,'stroke-width':2,'stroke-linecap':'round','stroke-linejoin':'round'})
     );
     if (!lastDay) {
@@ -302,7 +302,7 @@
         fill:'none',stroke:tint,'stroke-opacity':.76,'stroke-width':1.6,'stroke-linecap':'round','stroke-dasharray':'4 5'}));
     }
     plot.append(
-      svg('path',{d:dotPath,stroke:'#fff','stroke-width':13,'stroke-linecap':'round'}),
+      svg('path',{d:dotPath,stroke:'var(--theme-paper,#fff)','stroke-width':13,'stroke-linecap':'round'}),
       svg('path',{class:'projection-today',d:dotPath,stroke:tint,'stroke-width':8,'stroke-linecap':'round'},
         svg('title',{},'Today · '+todayLabel+' · '+dollars(net)))
     );

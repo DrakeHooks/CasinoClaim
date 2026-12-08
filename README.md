@@ -148,3 +148,5 @@ Gambling can become addictive. If you start feeling addicted, please seek help b
 ## Private web dashboard
 
 The optional dashboard uses the same bot and TOML scheduler, with write-only credentials, countdowns, balances, and a private interface. See the [host and Cloudflare setup guide](dashboard/DEPLOY.md).
+
+Preferences under **Settings → Appearance** apply across the Dashboard, Redemptions, and Settings. The original look remains the default, and theme and interface font are saved in your browser.

@@ -37,6 +37,8 @@ STATIC_DIR = Path(__file__).with_name("static")
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/appearance.css": ("appearance.css", "text/css; charset=utf-8"),
+    "/appearance.js": ("appearance.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/updater.js": ("updater.js", "text/javascript; charset=utf-8"),
@@ -51,6 +53,12 @@ STATIC = {
     "/workspace.js": ("workspace.js", "text/javascript; charset=utf-8"),
     "/visuals.js": ("visuals.js", "text/javascript; charset=utf-8"),
     "/workbench.css": ("workbench.css", "text/css; charset=utf-8"),
+    "/fonts/inter-latin-wght-normal.woff2": ("fonts/inter-latin-wght-normal.woff2", "font/woff2"),
+    "/fonts/ibm-plex-sans-latin-wght-normal.woff2": ("fonts/ibm-plex-sans-latin-wght-normal.woff2", "font/woff2"),
+    "/fonts/manrope-latin-wght-normal.woff2": ("fonts/manrope-latin-wght-normal.woff2", "font/woff2"),
+    "/fonts/work-sans-latin-wght-normal.woff2": ("fonts/work-sans-latin-wght-normal.woff2", "font/woff2"),
+    "/fonts/source-serif-4-latin-wght-normal.woff2": ("fonts/source-serif-4-latin-wght-normal.woff2", "font/woff2"),
+    "/fonts/jetbrains-mono-latin-wght-normal.woff2": ("fonts/jetbrains-mono-latin-wght-normal.woff2", "font/woff2"),
     "/fonts/ibm-plex-mono-latin.woff2": ("fonts/ibm-plex-mono-latin.woff2", "font/woff2"),
 }
 MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions", "/api/workspace", "/api/update"))
