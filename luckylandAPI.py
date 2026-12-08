@@ -9,6 +9,7 @@ from typing import Optional, Tuple, List
 import asyncio  # <-- added
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from seleniumbase import SB
 
 import cv2
@@ -21,7 +22,6 @@ from selenium.webdriver.common.action_chains import ActionChains
 load_dotenv()
 
 LOGIN_URL = "https://luckylandslots.com/"
-LUCKYLAND_CRED = os.getenv("LUCKYLAND", "")  # "email:password"
 
 # Template images (put these in ./images/ or repo root)
 COOKIES_IMG       = "luckyland_cookies.png"       # optional
@@ -641,11 +641,12 @@ async def luckyland_uc(ctx, channel: discord.abc.Messageable):
     CDP activation is run in a worker thread to avoid
     'Cannot run the event loop while another loop is running'.
     """
-    if ":" not in LUCKYLAND_CRED:
+    credentials = read_login("LUCKYLAND")
+    if ":" not in credentials:
         await channel.send("[LuckyLand][ERROR] LUCKYLAND env var must be 'email:password'")
         return
 
-    email, password = LUCKYLAND_CRED.split(":", 1)
+    email, password = credentials.split(":", 1)
 
     login_tmpl = _load_template(LOGIN_BTN_IMG)
     cookies_tmpl = _load_template(COOKIES_IMG)        # optional

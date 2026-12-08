@@ -10,6 +10,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -21,7 +22,6 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException,
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-GAINS_CRED = os.getenv("GAINS")  # format "username:password"
 
 SITE_URL = "https://gains.com"
 PROMOTIONS_URL = "https://gains.com/promotions"
@@ -57,11 +57,12 @@ def _is_logged_in(driver) -> bool:
 # ───────────────────────────────────────────────────────────
 
 async def gains_casino(ctx, driver, channel):
-    if not GAINS_CRED:
+    credentials = read_login("GAINS")
+    if not credentials:
         await channel.send("❌ Missing `GAINS` as 'email:password' in your .env.")
         return
 
-    username, password = GAINS_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[Gains] Navigating to site...")
     driver.get(SITE_URL)

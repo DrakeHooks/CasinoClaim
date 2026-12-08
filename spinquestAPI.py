@@ -10,6 +10,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -21,7 +22,6 @@ from selenium.common.exceptions import TimeoutException
 # Config & Constants
 # ───────────────────────────────────────────────────────────
 load_dotenv()
-SPINQUEST_CRED = os.getenv("SPINQUEST")  # format "username:password"
 SITE_URL = "https://spinquest.com"
 LOBBY_URL = "https://spinquest.com/casino/lobby"
 
@@ -82,11 +82,12 @@ async def spinquest_flow(ctx, driver, channel):
 # 2) Login & then attempt claim once
 # ───────────────────────────────────────────────────────────
 async def spinquest_casino(ctx, driver, channel):
-    if not SPINQUEST_CRED:
+    credentials = read_login("SPINQUEST")
+    if not credentials:
         await channel.send("SpinQuest credentials not found in environment variables.")
         return
 
-    username, password = SPINQUEST_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     # 2a) Navigate to site
     print("[SpinQuest] Navigating to site...")

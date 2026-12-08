@@ -24,7 +24,7 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         for replacement in (
             patch.object(api.asyncio, "sleep", new_callable=AsyncMock),
-            patch.object(api, "FUNRIZE_CRED", "example@example.test:secret"),
+            patch.object(api, "read_login", return_value="example@example.test:secret"),
         ):
             replacement.start()
             self.addCleanup(replacement.stop)

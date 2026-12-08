@@ -10,13 +10,13 @@ from urllib.parse import urlsplit
 
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from seleniumbase import SB
 from balance_gatherer import balance_browser, checkpoint_wallet, record_yay_claim_countdown
 
 load_dotenv()
 
 # Expect "email:password" in YAYCASINO
-YAY_CRED = os.getenv("YAYCASINO", "")
 
 # ───────────────────────────────────────────────────────────
 # Constants
@@ -415,13 +415,14 @@ async def yaycasino_uc(ctx, channel: discord.abc.Messageable):
 
     await channel.send("Launching **YayCasino** (UC)…")
 
-    if ":" not in YAY_CRED:
+    credentials = read_login("YAYCASINO")
+    if ":" not in credentials:
         await channel.send(
             "❌ Missing `YAYCASINO` as 'email:password' in your .env."
         )
         return
 
-    username, password = YAY_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     try:
         with balance_browser(SB(uc=True, headed=True), "yaycasino") as sb:

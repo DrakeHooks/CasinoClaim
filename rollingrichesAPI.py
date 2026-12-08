@@ -15,6 +15,7 @@ import tempfile
 import traceback
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 
 # ───────────────────────────────────────────────────────────
 # ── PyAutoGUI / OpenCV ──────────────────────────────────────
@@ -453,7 +454,7 @@ async def rolling_riches_casino(ctx, driver, channel):
     popup_task = asyncio.create_task(_popup_closer_task(driver, stop_popup))
 
     try:
-        creds = os.getenv("ROLLING_RICHES")
+        creds = read_login("ROLLING_RICHES")
         if not creds or ":" not in creds:
             await _log("⚠️ ROLLING_RICHES not set (email:pass).")
             return

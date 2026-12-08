@@ -8,6 +8,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -19,7 +20,6 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException,
 # Config & Constants
 # ───────────────────────────────────────────────────────────
 load_dotenv()
-WILDWORLD_CRED = os.getenv("WILDWORLD")  # format "username:password"
 SITE_URL = "https://wildworldcasino.com"
 LOGIN_URL = "https://wildworldcasino.com/login"
 PROMOTIONS_URL = "https://wildworldcasino.com/promotions"
@@ -50,11 +50,12 @@ def _is_logged_in(driver) -> bool:
 # 1) Login & then hand off to claim
 # ───────────────────────────────────────────────────────────
 async def wildworld_casino(ctx, driver, channel):
-    if not WILDWORLD_CRED:
+    credentials = read_login("WILDWORLD")
+    if not credentials:
         await channel.send("❌ Missing `WILDWORLD` as 'email:password' in your .env.")
         return
 
-    username, password = WILDWORLD_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     # 1a) Navigate to site
     print("[Wild World Casino] Navigating to site…")

@@ -57,7 +57,7 @@ class SportzinoCheckpointTests(unittest.IsolatedAsyncioTestCase):
 
                 with mock.patch.multiple(
                     sportzino,
-                    SPORTZINO_CRED="unused:fixture",
+                    read_login=lambda _: "unused:fixture",
                     _report_browser_errors=local_browser,
                     _login=mock.Mock(return_value={"status": "authenticated"}),
                     _page_snapshot=mock.Mock(return_value={"url": sportzino.HOME_URL}),

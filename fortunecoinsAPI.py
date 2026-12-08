@@ -18,6 +18,7 @@ from pathlib import Path
 
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login_pair
 from seleniumbase import SB
 from balance_gatherer import balance_browser, checkpoint_wallet
 from claim_state import accept_cookie_banner, login_form_visible
@@ -35,27 +36,13 @@ SCREENSHOT_DIR.mkdir(exist_ok=True)
 # ENV
 # ─────────────────────────────────────────────────────────────
 
-def first_env(*names: str) -> str:
-    for name in names:
-        value = os.getenv(name, "").strip()
-        if value:
-            return value
-    return ""
-
-
-FW_EMAIL = first_env(
-    "FORTUNEWINSEMAIL",
-    "FORTUNEWINS_EMAIL",
-    "FORTUNECOINSEMAIL",
-    "FORTUNECOINS_EMAIL",
-)
-
-FW_PASSWORD = first_env(
-    "FORTUNEWINSPASSWORD",
-    "FORTUNEWINS_PASSWORD",
-    "FORTUNECOINSPASSWORD",
-    "FORTUNECOINS_PASSWORD",
-)
+def _fortunewins_credentials():
+    return read_login_pair(
+        ("FORTUNEWINSEMAIL", "FORTUNEWINSPASSWORD"),
+        ("FORTUNEWINS_EMAIL", "FORTUNEWINS_PASSWORD"),
+        ("FORTUNECOINSEMAIL", "FORTUNECOINSPASSWORD"),
+        ("FORTUNECOINS_EMAIL", "FORTUNECOINS_PASSWORD"),
+    )
 
 
 # ─────────────────────────────────────────────────────────────
@@ -318,14 +305,15 @@ def set_react_input(sb, selector: str, value: str, timeout: int = 15) -> bool:
 # LOGIN FLOW
 # ─────────────────────────────────────────────────────────────
 
-def login_fortunewins(sb) -> bool:
+def login_fortunewins(sb, credentials=None) -> bool:
+    username, password = _fortunewins_credentials() if credentials is None else credentials
     sb.uc_open_with_reconnect(LOGIN_URL, 4)
     wait_ready(sb)
     sleep(2)
     accept_cookie_banner(sb)
 
-    email_ok = set_react_input(sb, "#emailAddress", FW_EMAIL)
-    pass_ok = set_react_input(sb, "#password", FW_PASSWORD)
+    email_ok = set_react_input(sb, "#emailAddress", username)
+    pass_ok = set_react_input(sb, "#password", password)
 
     if not email_ok or not pass_ok:
         return False
@@ -551,7 +539,7 @@ def click_collect_or_claim(sb) -> bool:
     )
 
 
-def run_claim_flow(sb) -> str:
+def run_claim_flow(sb, credentials=None) -> str:
     """
     Returns:
       claimed
@@ -560,7 +548,7 @@ def run_claim_flow(sb) -> str:
       store_failed
       free_tab_failed
     """
-    if not login_fortunewins(sb) or login_form_visible(sb):
+    if not login_fortunewins(sb, credentials) or login_form_visible(sb):
         return "login_failed"
 
     # Refresh after login helps if it lands on auth callback weirdness.
@@ -602,7 +590,8 @@ def fortunewins_uc_blocking(
 ):
     channel = bot.get_channel(channel_id) if bot else None
 
-    if not FW_EMAIL or not FW_PASSWORD:
+    username, password = _fortunewins_credentials()
+    if not username or not password:
         notify(
             main_loop,
             channel,
@@ -619,7 +608,7 @@ def fortunewins_uc_blocking(
 
     try:
         with balance_browser(SB(uc=True, headed=True), "fortunecoins") as sb:
-            result = run_claim_flow(sb)
+            result = run_claim_flow(sb, (username, password))
 
             if result == "claimed":
                 screenshot_and_send(

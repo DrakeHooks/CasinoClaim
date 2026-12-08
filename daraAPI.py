@@ -4,11 +4,11 @@
 
 import asyncio
 import io
-import os
 from urllib.parse import urlsplit
 
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from seleniumbase import SB
 from selenium.common.exceptions import WebDriverException
 
@@ -192,7 +192,7 @@ async def _claim(driver):
 # ───────────────────────────────────────────────────────────
 async def dara_uc(ctx, channel: discord.abc.Messageable):
     await channel.send("Launching **Dara**…")
-    username, separator, password = (os.getenv("DARA") or os.getenv("DARACASINO") or "").partition(":")
+    username, separator, password = read_login("DARA", "DARACASINO").partition(":")
     if not (separator and username.strip() and password):
         await channel.send("[Dara] Missing DARA credentials (email:password).")
         return

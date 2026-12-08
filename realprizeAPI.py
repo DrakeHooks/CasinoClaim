@@ -8,6 +8,7 @@ import os
 
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from balance_gatherer import checkpoint_wallet
 from selenium.common.exceptions import WebDriverException
 
@@ -459,7 +460,7 @@ async def realprize_casino(ctx, driver, channel):
         state = await _wait_state(driver, _LOGIN_SCAN,
             lambda s: any(s.get(k) for k in ("auth", "entry", "form", "emailMode", "challenge")), 6)
         if not state.get("auth"):
-            credentials = os.getenv("REALPRIZE", "")
+            credentials = read_login("REALPRIZE")
             username, separator, password = credentials.partition(":")
             if not separator or not username.strip() or not password:
                 print("[Real Prize] REALPRIZE must contain email:password.")

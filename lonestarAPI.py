@@ -4,13 +4,14 @@
 
 import asyncio
 import io
-import os
 import re
+import time
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from balance_gatherer import checkpoint_wallet
 
 from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
@@ -20,7 +21,6 @@ from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
 # Config & Constants
 # ───────────────────────────────────────────────────────────
 load_dotenv()
-LONESTAR_CRED = os.getenv("LONESTAR")  # format "email:password"
 
 SITE_URL = "https://lonestarcasino.com"
 LOGIN_URL = f"{SITE_URL}/#!login"
@@ -375,6 +375,137 @@ for (const e of all('div,section,dialog,[role="status"],[role="alert"]')) {
         receipts.add(t);
     }
 }
+if (arguments[0] === "wallet") {
+    // Only a first-party account header is wallet evidence. The daily card,
+    // jackpot tiles, bonus receipts and the store all contain SC amounts too.
+    const protectedWalletPath = /(?:^|[#!\/])(?:store|shop|coins?-store|cashier|checkout|redeem|payments?|login|verify|verification)(?:[\/?!&]|$)/i;
+    if (location.protocol !== 'https:' || !['lonestarcasino.com','www.lonestarcasino.com'].includes(location.hostname) ||
+        (location.port && location.port !== '443') || challenge || manual || visiblePasswords.length || loginEntry || emailEntry ||
+        protectedWalletPath.test(location.pathname) || protectedWalletPath.test(location.hash || '')) {
+        return {state: 'protected'};
+    }
+    if (!['/', '/lobby', '/lobby/'].includes(location.pathname)) return {state: 'fallback'};
+    const dailyOverlay = e => {
+        const copy = text(e).slice(0, 1200);
+        return candidateRoots.has(e) || dailySkin(e) || dailyLayout(copy) ||
+            (receiptText.test(copy) && !excluded.test(copy) && !rejectedReceipt.test(copy));
+    };
+    const rewardOnly = layers.length > 0 && layers.every(e => dailyOverlay(e) ||
+        layers.some(other => other !== e && e.contains(other) && dailyOverlay(other) &&
+            text(e) === text(other) && !excluded.test(text(e))));
+    if (layers.length && !rewardOnly) return {state: 'overlay'};
+
+    const topSelector = 'header,nav,[role="banner"],[class*="site-header" i],' +
+        '[class*="top-bar" i],[class*="topbar" i],[data-testid="top-bar"],[data-test="top-bar"]';
+    const blockedAncestor = 'article,aside,footer,form,'+popupSelector;
+    const isHeader = e => !!e.closest(topSelector) && !e.closest(blockedAncestor);
+    const headerVisible = e => {
+        if (visible(e)) return true;
+        if (!rewardOnly || !e.getClientRects().length || !samples(e).length ||
+                e.closest('[hidden],[inert]') ||
+                e.checkVisibility?.({checkOpacity: true, checkVisibilityCSS: true}) !== true) return false;
+        // A daily dialog can set aria-hidden on the entire app. Only suspend
+        // that ancestor check; never read the explicitly inactive GC/SC row.
+        const hidden = e.closest('[aria-hidden="true"]');
+        return !hidden || !e.closest(topSelector).contains(hidden) || hidden.matches(topSelector);
+    };
+    const ownLabel = e => norm(e.getAttribute('aria-label') || e.getAttribute('title'));
+    const switchToSC = /^switch to (?:sc|sweep(?:s|stakes)? coins?)$/;
+    const switchToGC = /^switch to (?:gc|gold coins?)$/;
+    const switches = [...document.querySelectorAll('button[role="switch"],[role="switch"][tabindex]')]
+        .filter(e => isHeader(e) && headerVisible(e) && (switchToSC.test(ownLabel(e)) || switchToGC.test(ownLabel(e))));
+    const currency = value => /^(?:sc|sweep(?:s|stakes)? coins?)$/.test(value) ? 'sc' :
+        /^(?:gc|gold coins?)$/.test(value) ? 'gc' : null;
+    const number = /^(?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2})?$/;
+    const numberValue = value => {
+        if (!number.test(value)) return null;
+        const n = Number(value.replace(/,/g, ''));
+        return Number.isFinite(n) && n >= 0 && n <= 100000000 ? n : null;
+    };
+    const pairs = [];
+    const headers = [...document.querySelectorAll(topSelector)].filter(isHeader).slice(0, 25);
+    const wrappers = new Set(headers.flatMap(e =>
+        [...e.querySelectorAll('button,[role="button"],[data-currency],[data-testid*="balance" i],[data-test*="balance" i]')].slice(0, 110)));
+    const readPair = (row, control) => {
+        if (!headerVisible(row) || row.matches('[role="switch"],a') || row.closest('a')) return;
+        const parts = [...row.children].filter(e => headerVisible(e) &&
+            (text(e) || e.matches('img[alt],svg[aria-label],[role="img"][aria-label]')));
+        let unit, amount;
+        if (parts.length === 2) {
+            for (const [code, count] of [parts, [...parts].reverse()]) {
+                unit = currency(text(code) || ownLabel(code) ||
+                    norm(code.getAttribute('alt') || code.getAttribute('data-currency')));
+                amount = numberValue(text(count));
+                if (unit && amount !== null) break;
+            }
+        } else if (parts.length === 1) {
+            unit = currency(norm(row.getAttribute('data-currency')));
+            amount = numberValue(text(parts[0]));
+        } else if (!parts.length && row.matches('[data-currency]')) {
+            unit = currency(norm(row.getAttribute('data-currency')));
+            amount = numberValue(text(row));
+        }
+        const point = samples(row)[0];
+        if (!unit || amount == null || (!rewardOnly && (!point ||
+                !control.contains(document.elementFromPoint(...point))))) return;
+        if (!rewardOnly && row.closest('[aria-busy="true"],[data-loading="true"]')) return;
+        const semantic = /^(?:(?:view |open |my )?(?:(?:sc|sweep(?:s|stakes)? coins?) )?(?:wallet|balance)|(?:buy|purchase|get) sweep(?:s|stakes)? coins?)$/.test(ownLabel(control)) ||
+            /(?:wallet|balance|--balance-reading-)/.test([control.getAttribute('data-testid'), control.getAttribute('data-test'),
+                row.getAttribute('class'), row.getAttribute('style'), ...parts.map(e => e.getAttribute('class'))].join(' ').toLowerCase());
+        // A switch must belong to the same compact currency group, never
+        // merely share the page or global navigation bar.
+        const paired = switches.find(sw => {
+            for (let p = control.parentElement, depth = 0; p && depth < 4; p = p.parentElement, depth++) {
+                if (!isHeader(p)) break;
+                const same = p.contains(sw);
+                if (same) {
+                    const r = p.getBoundingClientRect();
+                    return !p.matches('header,nav,[role="banner"]') && r.width <= 500 && r.height <= 155 &&
+                        p.querySelectorAll('button,[role="button"],[role="switch"]').length <= 5;
+                }
+            }
+            return false;
+        });
+        if (!semantic && !paired) return;
+        const score = (paired ? 30 : 0) + (semantic ? 20 : 0) + (row.getAttribute('aria-hidden') === 'false' ? 5 : 0);
+        if (unit === 'sc' && paired && switchToSC.test(ownLabel(paired))) return;
+        pairs.push({unit, amount, score, paired});
+    };
+    for (const control of wrappers) {
+        if (!isHeader(control) || !headerVisible(control) || control.matches('[role="switch"],a') ||
+            control.closest('[role="switch"],a')) continue;
+        for (const row of [control, ...control.querySelectorAll('span,div,output,strong,b')].slice(0, 90)) {
+            readPair(row, control);
+        }
+    }
+    const selected = pairs.filter(row => row.unit === 'sc');
+    if (selected.length) {
+        const best = Math.max(...selected.map(row => row.score));
+        const values = new Set(selected.filter(row => row.score >= best - 5).map(row => row.amount));
+        if (values.size > 1) return {state:'conflict'};
+        return {state:'ready', balance:[...values][0]};
+    }
+    const gcSwitches = [...new Set(pairs.filter(row => row.unit === 'gc' && row.paired &&
+        switchToSC.test(ownLabel(row.paired))).map(row => row.paired))];
+    if (gcSwitches.length === 1 && enabled(gcSwitches[0]) &&
+            gcSwitches[0].matches('button[type="button"][role="switch"],button:not([type])[role="switch"]') &&
+            !gcSwitches[0].closest('a,form')) {
+        if (!layers.length && onTop(gcSwitches[0])) return {state:'switch', element:gcSwitches[0]};
+        // Post-claim only: close a visible, confirmed receipt if it prevents
+        // opening the SC display. Never close a pending card or unknown dialog.
+        const copy = topLayer && text(topLayer).slice(0, 550);
+        if (rewardOnly && copy && receiptText.test(copy) && !rejectedReceipt.test(copy) && !excluded.test(copy)) {
+            const close = choices(all('button,[role="button"]', topLayer), e => {
+                if (!onTop(e) || !enabled(e) || e.closest('a,form') ||
+                    !e.matches('button:not([type]),button[type="button"],[role="button"][tabindex]')) return 0;
+                return /^(?:close|dismiss)(?: (?:daily (?:prize|bonus|reward)|modal|dialog|receipt))?$/.test(label(e)) ? 20 :
+                    /^[×✕✖x⨯]$/.test(label(e)) ? 10 : 0;
+            });
+            if (close) return {state:'receipt', element:close};
+        }
+    }
+    return {state:'fallback'};
+}
 return {form, emailEntry, loginEntry, loggedIn, dailySession, lobbyReady, manual, popup, loginError, challenge,
     claim, claimPhase, claimRoot, openDaily: pick(openRows), dailyStage, unavailable, terminalRoots, receipts: [...receipts]};
 """
@@ -393,11 +524,11 @@ def _site_stop_status(driver):
     return _ACCESS_STATUS.get(observe_site_access(driver)) if _on_site(driver) else None
 
 
-def _observe(driver):
+def _observe(driver, *, wallet=False):
     if not _on_site(driver):
         return {}
     try:
-        result = driver.execute_script(_STATE_SCRIPT)
+        result = driver.execute_script(_STATE_SCRIPT, "wallet") if wallet else driver.execute_script(_STATE_SCRIPT)
         return result if isinstance(result, dict) else {}
     except Exception as error:
         print(f"[LoneStar Casino] DOM observation failed: {type(error).__name__}")
@@ -415,6 +546,46 @@ def _click(element):
     except Exception as error:
         print(f"[LoneStar Casino] Candidate click failed: {type(error).__name__}")
         return False
+
+
+def read_wallet(driver, *, pause=time.sleep):
+    """Read the authenticated header after claim reporting; never enter a store."""
+    prior = None
+    toggled = False
+    closed_receipt = False
+    state = "fallback"
+    observed = False
+    for attempt in range(9):
+        if not _on_site(driver) or _site_stop_status(driver):
+            return {}, "protected"
+        row = _observe(driver, wallet=True)
+        state = row.get("state", "fallback")
+        if state in {"protected", "overlay"}:
+            return {}, state
+        if not _on_site(driver):
+            return {}, "protected"
+        if state == "receipt" and not closed_receipt:
+            if not _click(row.get("element")):
+                return {}, "fallback"
+            closed_receipt = True
+            print("[LoneStar Casino] Closed the confirmed Daily Prize receipt to expose the wallet.")
+        if state == "switch" and not toggled:
+            if not _click(row.get("element")):
+                return {}, "fallback"
+            toggled = True
+            print("[LoneStar Casino] Switched the header display to SC for the wallet scan.")
+        value = row.get("balance") if state == "ready" else None
+        if value is not None:
+            observed = True
+            if value == prior:
+                print("[LoneStar Casino] Wallet scan confirmed the visible SC header balance.")
+                return {"balance": value}, "ready"
+        prior = value
+        if attempt >= 3 and not toggled and not observed and state == "fallback":
+            break
+        if attempt < 8:
+            pause(0.24)
+    return {}, "conflict" if observed or state == "conflict" else "fallback"
 
 
 async def _pause():
@@ -698,7 +869,7 @@ async def _send_result(channel, driver, status):
 # ───────────────────────────────────────────────────────────
 async def lonestar_casino(ctx, driver, channel):
     await channel.send("Launching **LoneStar Casino**…")
-    username, separator, password = (os.getenv("LONESTAR") or LONESTAR_CRED or "").partition(":")
+    username, separator, password = read_login("LONESTAR").partition(":")
     has_credentials = bool(separator and username.strip() and password)
     try:
         logged_in = await _login(driver, username.strip() if has_credentials else None,

@@ -11,13 +11,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from seleniumbase import SB
 from balance_gatherer import balance_browser, checkpoint_wallet
 
 load_dotenv()
 
 # Expect "email:password" in ZULA
-ZULA_CRED = os.getenv("ZULA", "")
 
 # ───────────────────────────────────────────────────────────
 # State markers
@@ -1350,11 +1350,12 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
     """
     await channel.send("Launching **Zula** (UC)…")
 
-    if ":" not in ZULA_CRED:
+    credentials = read_login("ZULA")
+    if ":" not in credentials:
         await channel.send("❌ Missing `ZULA` as 'email:password' in your .env.")
         return
 
-    username, password = ZULA_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     try:
         with balance_browser(SB(uc=True, headed=True), "zula") as sb:

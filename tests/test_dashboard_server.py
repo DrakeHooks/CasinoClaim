@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import copy
 import http.client
@@ -9,17 +10,21 @@ import socket
 import stat
 import tempfile
 import unittest
+from contextlib import nullcontext
+from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from dotenv.parser import parse_stream
 
+from casino_credentials import read_login, read_login_pair
 from dashboard import Dashboard
 
 
 CATALOG = [
     {"id": "zula", "name": "Zula", "url": "https://www.zulacasino.com/lobby", "credential_key": "ZULA"},
     {"id": "chanced", "name": "Chanced", "url": "https://chanced.com/", "credential_keys": ["CHANCED_USERNAME", "CHANCED_PASSWORD"]},
+    {"id": "dara", "name": "Dara Casino", "url": "https://daracasino.com/", "credential_key": "DARA"},
     {"id": "old", "name": "Historical entry", "url": None, "mode": "legacy"},
 ]
 CONFIG = {
@@ -93,6 +98,50 @@ class DashboardTests(unittest.TestCase):
 
     def state(self):
         return self.request("GET", "/api/state")[2]
+
+    def test_dara_uses_dashboard_credentials_on_next_run_and_clear_wins(self):
+        import daraAPI
+        channel = SimpleNamespace(send=AsyncMock())
+        driver = Mock()
+        sign_in = AsyncMock(return_value=daraAPI.UNVERIFIED)
+        saved = {"id": "dara", "username": "fresh@example.test", "password": "p:${SHELL}word"}
+        with (
+            patch.dict(os.environ, {"DARA": "startup:password", "DARACASINO": "legacy:password"}),
+            patch.object(daraAPI, "SB", return_value=nullcontext(SimpleNamespace(driver=driver))) as browser,
+            patch.object(daraAPI, "_sign_in", sign_in),
+            patch.object(daraAPI, "_report", AsyncMock()),
+        ):
+            code, _, body = self.request("POST", "/api/credentials", saved)
+            self.assertEqual(code, 200)
+            self.assertNotIn(saved["username"], json.dumps(body))
+            self.assertNotIn(saved["password"], json.dumps(body))
+            asyncio.run(daraAPI.dara_uc(None, channel))
+            sign_in.assert_awaited_once_with(driver, saved["username"], saved["password"])
+            self.assertEqual(os.getenv("DARA"), "startup:password")
+            self.assertEqual(self.request("POST", "/api/credentials", {"id": "dara", "action": "clear"})[0], 200)
+            asyncio.run(daraAPI.dara_uc(None, channel))
+            browser.assert_called_once()
+            self.assertEqual(read_login("DARA", "DARACASINO"), "")
+
+    def test_split_site_uses_atomic_pair_and_clears_without_restart(self):
+        keys = ("CHANCED_USERNAME", "CHANCED_PASSWORD")
+        saved = {"id": "chanced", "username": "fresh@example.test", "password": "p:a:ss"}
+        with patch.dict(os.environ, dict(zip(keys, ("startup", "old")))):
+            self.assertEqual(self.request("POST", "/api/credentials", saved)[0], 200)
+            self.assertEqual(read_login_pair(keys), (saved["username"], saved["password"]))
+            self.assertEqual(read_login("CHANCED", split=(keys,)), "fresh@example.test:p:a:ss")
+            self.assertEqual(self.request("POST", "/api/credentials", {"id": "chanced", "action": "clear"})[0], 200)
+            self.assertEqual(read_login_pair(keys), ("", ""))
+            self.assertEqual(read_login("CHANCED", split=(keys,)), "")
+
+    def test_catalog_only_credentials_are_reference_only(self):
+        payload = {"id": "old", "username": "reference@example.test", "password": "reference-only"}
+        self.assertEqual(self.request("POST", "/api/credentials", payload)[0], 200)
+        site = next(site for site in self.state()["sites"] if site["id"] == "old")
+        self.assertFalse(site["credentials_used_by_bot"])
+        self.assertTrue(site["credentials_configured"])
+        self.assertEqual(read_login(site["credential_key"]), "reference@example.test:reference-only")
+        self.assertNotIn(payload["password"], json.dumps(site))
 
     def test_auth_and_origin_are_required(self):
         for path in ("/", "/app.js", "/api/state"):
@@ -344,8 +393,8 @@ class DashboardTests(unittest.TestCase):
         path = "/api/sites"
         for wrong in (["zula", "zula", "old"], ["zula"], ["zula", "chanced", {}], ["old", "zula", "unknown"]):
             self.assertEqual(self.request("POST", path, {"action": "reorder", "ids": wrong})[0], 400)
-        self.assertEqual([s["id"] for s in self.state()["sites"]], ["zula", "chanced", "old"])
-        order = ["old", "zula", "chanced"]
+        self.assertEqual([s["id"] for s in self.state()["sites"]], ["zula", "chanced", "dara", "old"])
+        order = ["old", "zula", "dara", "chanced"]
         code, _, state = self.request("POST", path, {"action": "reorder", "ids": order})
         self.assertEqual(code, 200)
         self.assertEqual([s["id"] for s in state["sites"]], order)

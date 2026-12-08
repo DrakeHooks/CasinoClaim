@@ -11,6 +11,7 @@ import discord
 from typing import Iterable, Optional
 
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -21,7 +22,6 @@ from selenium.common.exceptions import TimeoutException, ElementClickIntercepted
 # Config & Constants
 # ───────────────────────────────────────────────────────────
 load_dotenv()
-NOLIMITCOINS_CRED = os.getenv("NOLIMITCOINS")  # "username:password"
 STORE_URL  = "https://nolimitcoins.com/promotions"
 SIGNIN_URL = "https://nolimitcoins.com/signin/"
 
@@ -208,7 +208,7 @@ async def auth_nolimit_env(driver, channel, ctx):
         driver.get(SIGNIN_URL)
         await asyncio.sleep(2)
 
-        creds = os.getenv("NOLIMITCOINS")
+        creds = read_login("NOLIMITCOINS")
         if not creds:
             await channel.send("NoLimitCoins credentials not found in environment variables.")
             return

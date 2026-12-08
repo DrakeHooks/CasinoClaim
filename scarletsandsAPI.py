@@ -10,6 +10,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -22,7 +23,6 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException,
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-SCARLETSANDS_CRED = os.getenv("SCARLETSANDS")  # format "username:password"
 
 SITE_URL = "https://scarletsands.com"
 LOGIN_URL = "https://scarletsands.com/signin"
@@ -59,11 +59,12 @@ def _is_logged_in(driver) -> bool:
 # ───────────────────────────────────────────────────────────
 
 async def scarletsands_casino(ctx, driver, channel):
-    if not SCARLETSANDS_CRED:
+    credentials = read_login("SCARLETSANDS")
+    if not credentials:
         await channel.send("❌ Missing `SCARLETSANDS` as 'email:password' in your .env.")
         return
 
-    username, password = SCARLETSANDS_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[Scarlet Sands] Navigating to lobby...")
     driver.get(LOBBY_URL)

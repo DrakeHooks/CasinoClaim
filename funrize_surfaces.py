@@ -19,9 +19,9 @@ if(location.protocol!=='https:' || (location.port && location.port!=='443') ||
    !['funrize.com','www.funrize.com'].includes(location.hostname)) return {state:'protected'};
 const loginRoute=/^\/(?:login|log-in|sign-in)$/.test(path);
 if (!loginRoute && !['/','/promotions'].includes(path)) {
-    if (req==='wallet' && /^\/(?:rewards?|bonuses|lobby|games|casino)(?:\/[a-z0-9_-]+)?$/i.test(path))
-        return {state:'fallback'}; // The shared account-wallet recovery owns these routes.
-    return {state:'protected'};
+    const safeWalletRoute=req==='wallet' &&
+        /^\/(?:rewards?|bonuses|lobby|games|casino)(?:\/[a-z0-9_-]+)?$/i.test(path);
+    if(!safeWalletRoute) return {state:'protected'};
 }
 const clicks='button,[role="button"]';
 const popupSel='dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],.modal,.popup,'+
@@ -44,13 +44,14 @@ const sentry='input[autocomplete="one-time-code"],input[autocomplete^="cc-" i],'
     'input[type="file"],iframe[title*="captcha" i],iframe[title*="challenge" i],iframe[title*="payment" i],'+
     'iframe[src*="challenges.cloudflare.com" i],#challenge-form';
 const restricted=/\b(?:access denied|you have been blocked|verify (?:that )?you are human|captcha|security (?:check|verification)|(?:age|identity|location|account|phone|email) verification|verify (?:your )?(?:identity|account|age|location|email|phone)|verification (?:code|required)|confirm (?:your )?(?:age|identity|location)|(?:allow|enable) (?:location access|location services|geolocation)|responsible (?:gaming|play)|self.exclusion|reality check|updated terms|session (?:has )?expired|order summary|payment (?:method|details)|billing address|confirm (?:your )?(?:purchase|redemption)|checkout)\b/i;
-const safetyShown = e => req==='wallet' ? rendered(e) : visible(e);
-const safetyPanels = req==='wallet' ? [...new Set([...surfaces,...query(document,popupSel).filter(rendered)])].slice(0,50) : surfaces;
+const passive=['wallet','page','modal'].includes(req);
+const safetyShown = e => passive ? rendered(e) : visible(e);
+const safetyPanels = passive ? [...new Set([...surfaces,...query(document,popupSel).filter(rendered)])].slice(0,50) : surfaces;
 if (query(document,sentry).some(safetyShown) ||
     /^(?:just a moment|attention required|access denied|request blocked|security verification)/i.test(document.title) ||
     all(document,'h1,h2,[role="alert"]').slice(0,50).some(e=>restricted.test(text(e).slice(0,350))) ||
     safetyPanels.some(e=>restricted.test((name(e)+' '+text(e)).slice(0,2300))) ||
-    req==='wallet' && (query(document,'[data-testid*="checkout" i]:not(button,a,[role="button"]),[data-testid*="verification" i],input[name="cardNumber" i]').some(rendered) ||
+    passive && (query(document,'[data-testid*="checkout" i]:not(button,a,[role="button"]),[data-testid*="verification" i],input[name="cardNumber" i]').some(rendered) ||
         /^\s*(?:please verify|checking your browser|performing security verification|sorry, you have been blocked|you are unable to access)\b/i.test(text(document.body).slice(0,230)))) return {state:'protected'};
 if(loginRoute || query(document,'input[type="password"]').some(safetyShown)) return {state:'login'};
 const samples=e=>{
@@ -71,8 +72,12 @@ const dailyImage=e=>all(e,'img').slice(0,16).some(img=>/daily[-_]?login/i.test((
 const heading=e=>all(e,'h1,h2,h3,h4,[role="heading"],.title').slice(0,20).some(h=>title.test(text(h)));
 const isDaily=e=>e.matches(dailySelector) || (title.test(clean(e.getAttribute('aria-label'))) || heading(e) || dailyImage(e)) &&
     !/\b(?:scratch mania|adventure map|invite friends|spin & win)\b/i.test(text(e).slice(0,900));
+const knownPublicPanel=e=>isDaily(e) || promo.test(promoCopy(e)) ||
+    /\b(?:cookie (?:consent|preferences|settings)|we use cookies)\b/i.test(promoCopy(e));
+const layers=safetyPanels.filter(e=>samples(e).length);
+const harmlessOverlay=layers.length>0 && layers.every(knownPublicPanel);
 if(req==='wallet'){
-    const top='header,[role="banner"],section.top-fixed,[data-testid="top-bar"],[class*="site-header" i]';
+    const top='header,[role="banner"],.top-fixed,[data-testid="top-bar"],[class*="site-header" i]';
     const walletScope='.balance-tabs,.balance-tab,.sweeps-stakes,[class*="wallet" i],[data-testid*="balance" i],[data-currency]';
     const walletRoot=top+',.balance-tabs';
     const exactSelector='[data-tid="entries-coins"],[data-testid="entries-coins"]';
@@ -80,13 +85,13 @@ if(req==='wallet'){
     const entries=/^(?:entries|sweeps(?:takes)?(?: coins?)?|sc)$/i;
     const semantics=/^(?:sweepstakes|sweeps|sc|entries)(?: (?:coins?|entries))? (?:balance|wallet)$/i;
     const amount=/^(?:(?:SC|entries)\s+)?((?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2})?)(?:\s+(?:SC|entries))?$/i;
-    const forbidden='article,footer,form,main,'+popupSel+', [class*="promo-card" i],[data-testid*="offer-card" i]';
-    const layers=safetyPanels.filter(e=>samples(e).length);
-    const knownPublicPanel=e=>isDaily(e) || promo.test(promoCopy(e)) ||
-        /\b(?:cookie (?:consent|preferences|settings)|we use cookies)\b/i.test(promoCopy(e));
-    const harmlessOverlay=layers.length>0 && layers.every(knownPublicPanel);
+    const forbidden='article,footer,form,'+popupSel+', [class*="promo-card" i],[data-testid*="offer-card" i]';
+    const shell='.top-fixed,[data-testid="top-bar"],[class*="site-header" i]';
+    // A header in the SPA's main wrapper is valid when it has a dedicated site chrome marker.
+    // An arbitrary card's own <header> is not a wallet, even with an identical amount marker.
+    const inChrome=e=>!e.closest(forbidden) && (!e.closest('main') || !!e.closest(shell));
     const canShow=e=>visible(e) || (harmlessOverlay && rendered(e));
-    const headers=query(document,walletRoot).filter(e=>canShow(e) && !e.closest(forbidden));
+    const headers=query(document,walletRoot).filter(e=>canShow(e) && inChrome(e));
     const guest=headers.some(root=>query(root,'a,button,[role="button"]').some(e=>rendered(e) &&
         /^(?:log in|login|sign in|sign up)$/i.test(name(e))));
     if(guest) return {state:'no-session'};
@@ -104,14 +109,14 @@ if(req==='wallet'){
         const value=Number(raw[1].replace(/,/g,''));
         if(Number.isFinite(value) && value>=0 && value<=100000000) values.push({value,rank});
     };
-    const icon=e=>query(e,'img[alt],svg[aria-label]').slice(0,8).some(i=>canShow(i) &&
-        entries.test(clean(i.alt || i.getAttribute('aria-label'))));
+    const validIcon=i=>canShow(i) && entries.test(clean(i.alt || i.getAttribute('aria-label')));
+    const icon=e=>query(e,'img[alt],svg[aria-label]').slice(0,8).some(validIcon);
     const reached=e=>!layers.length || harmlessOverlay || hit(e);
 
     // The exact rendered marker from the user's header takes precedence.
     // Find it directly, not by walking a capped list of generic header controls.
     for(const e of query(document,exactSelector).slice(0,40)){
-        if(!canShow(e) || e.closest(forbidden) || !reached(e)) continue;
+        if(!canShow(e) || !inChrome(e) || !reached(e)) continue;
         const area=e.closest(walletRoot);
         const nearby=e.closest('.sweeps-stakes,.balance-tab,.balance-tabs') || e.parentElement;
         if((!area || !headers.includes(area)) && !(nearby && icon(nearby))) continue;
@@ -122,7 +127,7 @@ if(req==='wallet'){
     for(const root of headers){
         for(const e of query(root,marker).filter(canShow).slice(0,180)){
             const scope=e.closest(walletScope) || e.parentElement;
-            if(!scope || !root.contains(scope) || e.closest(forbidden) || !reached(e)) continue;
+            if(!scope || !root.contains(scope) || !inChrome(e) || !reached(e)) continue;
             const explicit=entries.test(clean(e.getAttribute('data-currency'))) ||
                 semantics.test(clean(e.getAttribute('aria-label')||e.title));
             if(!explicit) continue;
@@ -130,10 +135,22 @@ if(req==='wallet'){
             add(e,3);
         }
         for(const tab of query(root,'.sweeps-stakes,.balance-tab,[role="tab"],[data-currency]').filter(canShow).slice(0,50)){
-            if(tab.closest(forbidden) || !reached(tab)) continue;
+            if(!inChrome(tab) || !reached(tab)) continue;
             if(!entries.test(clean(tab.getAttribute('data-currency'))) && !icon(tab)) continue;
             saw=true;
             add(tab,2);
+        }
+        // If class names change, a visible Entries icon and its adjacent amount
+        // still establish currency. Stop before a parent that includes both counters.
+        for(const img of query(root,'img[alt],svg[aria-label]').filter(validIcon).slice(0,24)){
+            for(let e=img.parentElement,i=0;e && e!==root && i<3;e=e.parentElement,i++){
+                if(!inChrome(e) || !reached(e) ||
+                   e.querySelectorAll('img[alt],svg[aria-label]').length!==1 ||
+                   /\b(?:buy|play|collect|add|get|gold|gc)\b/i.test(text(e))) break;
+                const length=values.length;
+                add(e,2);
+                if(values.length!==length){saw=true;break;}
+            }
         }
     }
     if (!values.length && layers.length && !harmlessOverlay) return {state:'overlay'};
@@ -171,13 +188,17 @@ if(req==='popup'){
     const top=closers.filter(row=>row.rank===best);
     return {state:'promotion',element:top.length===1?top[0].element:null};
 }
-if(unrecognized || popup && !isDaily(popup)) return {state:'overlay'};
+if(req==='modal' && (unrecognized || popup && !isDaily(popup))) return {state:'overlay'};
+if(req!=='modal' && (unrecognized || popup && !isDaily(popup)) && !harmlessOverlay)
+    return {state:'overlay'};
+const inDailyView=e=>visible(e) || (req==='page' && harmlessOverlay && rendered(e));
+const dailyView=(root,selector)=>query(root,selector).filter(inDailyView);
 const roots=new Map();
 if(req==='modal' && popup && isDaily(popup)) roots.set(popup,5);
 if(req!=='modal' && path==='/promotions') {
-    for(const root of all(document,dailySelector).filter(e=>!e.closest(popupSel))) roots.set(root,6);
-    for(const h of all(document,'main h1,main h2,main h3,main h4,main [role="heading"],main .title,main span').slice(0,190)){
-        if(!title.test(text(h))) continue;
+    for(const root of dailyView(document,dailySelector).filter(e=>!e.closest(popupSel))) roots.set(root,6);
+    for(const h of dailyView(document,'main h1,main h2,main h3,main h4,main [role="heading"],main .title,main span')
+            .filter(e=>title.test(text(e))).slice(0,20)){
         for(let p=h.parentElement,i=0; p && p!==document.body && i<6; p=p.parentElement,i++){
             if(p.matches('main,header,nav') || text(p).length>650 || p.closest(popupSel)) break;
             if(!/\b(?:next\s+(?:reward\s+)?in|available\s+(?:again\s+)?in|try again in)\b/i.test(text(p))) continue;
@@ -186,24 +207,33 @@ if(req!=='modal' && path==='/promotions') {
         }
     }
 }
+const next=/^(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in)\b/i;
+const labels=e=>[...(e?.children || [])].map(text);
 const timers=[];
 for(const [root,rank] of roots){
-    const possible=all(root,'.promo-timer,[role="timer"],time,[data-testid*="countdown" i],'+
-        '[data-tid*="countdown" i],.date-text,[class*="countdown" i]').slice(0,35);
+    const timerSelector='.promo-timer,[role="timer"],time,[data-testid*="countdown" i],'+
+        '[data-tid*="countdown" i],.date-text,[class*="countdown" i]';
+    const possible=dailyView(root,timerSelector).slice(0,60);
     for(const e of possible){
-        const t=e.children.length ? clean([...e.children].map(text).join(' ')) || text(e) : text(e);
+        const t=text(e);
         if(!t || t.length>92) continue;
         const local=text(e.parentElement);
-        const next=/^(?:next (?:reward )?in|available (?:again )?in|try again in|next login reward in)\b/i;
-        if(next.test(t) || next.test(local) || (e.matches('[role="timer"],time') && !/ends in/i.test(local)))
-            timers.push({text:t,rank:rank+(next.test(t)?2:1)});
-    }
-    {
-        for(const e of all(root,'div,span,p,output').slice(0,85)){
-            const t=text(e);
-            if(t.length<=92 && /^(?:next (?:reward )?in|available (?:again )?in|try again in)\b/i.test(t))
-                timers.push({text:t,rank});
+        // The countdown value may have several parts, with CSS flex/grid spacing only.
+        const spaced=clean(labels(e).join(' '));
+        const timer=e.closest('.promo-timer');
+        const exact=!!timer && e.matches('.date-text');
+        const labelled=next.test(t) || next.test(local) || next.test(spaced) ||
+            next.test(text(timer)) || labels(timer || e.parentElement).some(label=>next.test(label));
+        if(labelled || (e.matches('[role="timer"],time') && !/ends in/i.test(local))){
+            if(spaced && spaced!==t) timers.push({text:spaced,rank:rank+(exact?5:2)});
+            // Trust the exact daily card value above its wrapper. A badge in the
+            // wrapper can contain another number and make the wrapper unparseable.
+            timers.push({text:t,rank:rank+(exact?5:next.test(t)?3:1)});
         }
+    }
+    for(const e of dailyView(root,'div,span,p,output').filter(e=>next.test(text(e))).slice(0,40)){
+        const t=text(e);
+        if(t.length<=92) timers.push({text:t,rank});
     }
 }
 return {state:'ready',timers};

@@ -12,6 +12,7 @@ import json
 import discord
 from datetime import timedelta
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
@@ -72,7 +73,7 @@ async def auth_crown_env(driver, bot, ctx, channel):
             login_btn.click()
 
             # If found, proceed with login
-            creds = os.getenv("CROWNCOINS")
+            creds = read_login("CROWNCOINS")
             if not creds:
                 await channel.send("CROWNCOINS credentials not found in environment variables.")
                 return

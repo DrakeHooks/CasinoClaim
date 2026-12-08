@@ -10,6 +10,7 @@ import asyncio
 from urllib.parse import urlsplit
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -24,7 +25,6 @@ from site_access import observe_site_access
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-JUMBO_CRED = os.getenv("JUMBO")  # format "username:password"
 
 SITE_URL = "https://www.jumbo88.com"
 LOGIN_URL = "https://www.jumbo88.com/login"
@@ -315,11 +315,12 @@ async def _claim_and_report_streak(ctx, driver, channel):
 # ───────────────────────────────────────────────────────────
 
 async def jumbo_casino(ctx, driver, channel):
-    if not JUMBO_CRED:
+    credentials = read_login("JUMBO")
+    if not credentials:
         await channel.send("❌ Missing `JUMBO` as 'email:password' in your .env.")
         return
 
-    username, password = JUMBO_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[Jumbo] Navigating to site...")
     driver.get(SITE_URL)

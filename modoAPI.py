@@ -20,13 +20,13 @@ from typing import Tuple, List, Optional
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from seleniumbase import SB
 from balance_gatherer import balance_browser, checkpoint_wallet
 from urllib.parse import urlparse
 
 load_dotenv()
 
-MODO_CRED = os.getenv("MODO", "")  # "email:password"
 
 LOGIN_URL = "https://login.modo.us/login"
 LOBBY_URL = "https://modo.us/lobby/"
@@ -170,14 +170,15 @@ def _sb_session_flow(perform: str) -> Tuple[bool, str, Optional[str], str]:
     perform: 'claim' or 'countdown'
     returns: (ok, final_url, detail_text_or_none, post_login_screenshot_path)
     """
-    if ":" not in (MODO_CRED or ""):
+    credentials = read_login("MODO")
+    if ":" not in (credentials or ""):
         shot = _shot_path()
         with balance_browser(SB(uc=True, test=True), "modo") as sb:
             sb.set_window_size(1920, 1080)
             sb.save_screenshot(shot)
         return False, "", None, shot
 
-    email, password = MODO_CRED.split(":", 1)
+    email, password = credentials.split(":", 1)
     sb_kwargs = dict(uc=True, test=True)
     if SB_USER_DATA_DIR:
         sb_kwargs["uc_user_data_dir"] = SB_USER_DATA_DIR

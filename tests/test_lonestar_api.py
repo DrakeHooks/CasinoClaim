@@ -366,14 +366,14 @@ class LoneStarFlowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_saved_session_works_without_configured_credentials(self):
         driver = Driver({"loggedIn": True, "unavailable": True})
-        with patch.dict(os.environ, {"LONESTAR": ""}), patch.object(api, "LONESTAR_CRED", None):
+        with patch.object(api, "read_login", return_value=""):
             self.assertEqual(await self.run_api(driver), (api.UNAVAILABLE, "lonestar_unavailable.png"))
         self.assertEqual(driver.visits, [api.SITE_URL])
 
     async def test_missing_credentials_only_checks_homepage(self):
         entry = Element()
         driver = Driver({"loginEntry": entry})
-        with patch.dict(os.environ, {"LONESTAR": ""}), patch.object(api, "LONESTAR_CRED", None):
+        with patch.object(api, "read_login", return_value=""):
             self.assertEqual(await self.run_api(driver), (api.LOGIN_FAILED, None))
         self.assertEqual(driver.visits, [api.SITE_URL])
         self.assertEqual(entry.clicks, 0)

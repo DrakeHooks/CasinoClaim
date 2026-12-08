@@ -7,6 +7,7 @@ import asyncio
 from typing import Optional, List
 
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -136,7 +137,7 @@ async def send_screenshot(channel: discord.abc.Messageable, driver, name="jefe.p
 # Main JefeBet Flow
 # ────────────────────────────────────────────────────────────
 async def jefebet_casino(ctx, driver, channel):
-    creds = os.getenv("JEFEBET")
+    creds = read_login("JEFEBET")
     if not creds:
         await channel.send("JefeBet credentials not found in environment variables.")
         return

@@ -28,6 +28,7 @@ from typing import List, Optional
 
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from seleniumbase import SB
 from balance_gatherer import balance_browser, checkpoint_wallet
 from claim_state import accept_cookie_banner, reward_success_signatures, wait_for_daily_confirmation
@@ -1136,7 +1137,7 @@ async def americanluck_uc(
 ) -> None:
     await channel.send("Launching **American Luck (UC)**…")
 
-    creds = os.getenv("AMERICANLUCK")
+    creds = read_login("AMERICANLUCK")
 
     if not creds or ":" not in creds:
         print(

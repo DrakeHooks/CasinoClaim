@@ -4,7 +4,6 @@
 # Simple login, intelligent Progressive Daily Bonus candidacy, and verified claiming.
 
 import io
-import os
 import re
 import tempfile
 from contextlib import asynccontextmanager
@@ -15,15 +14,14 @@ from uuid import uuid4
 
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from seleniumbase import SB
-from balance_gatherer import balance_browser, checkpoint_wallet
-from claim_state import reward_success_signatures
+from balance_gatherer import balance_browser, checkpoint_wallet, emit_casino_event
 from sportzino_rewards import REWARDS_DOM
 
 load_dotenv()
 
 # Expect "email:password" in SPORTZINO
-SPORTZINO_CRED = os.getenv("SPORTZINO", "")
 
 LOGIN_URL = "https://sportzino.com/login"
 HOME_URL = "https://sportzino.com/"
@@ -95,16 +93,6 @@ CLAIMED_MARKERS: Tuple[str, ...] = (
     "ALREADY CLAIMED",
     "COME BACK TOMORROW",
     "SEE YOU TOMORROW",
-)
-
-SUCCESS_MARKERS: Tuple[str, ...] = (
-    "CONGRATULATIONS",
-    "DAILY BONUS CLAIMED",
-    "TODAY'S BONUS IS CLAIMED",
-    "TODAYS BONUS IS CLAIMED",
-    "START PLAYING",
-    "REWARD CLAIMED",
-    "BONUS CLAIMED",
 )
 
 LOGIN_ERROR_MARKERS: Tuple[str, ...] = (
@@ -443,6 +431,12 @@ class _StatusEvidence:
 
     async def send(self, *args, **kwargs):
         await _send_screenshot(self.sb, self.channel, *args, last_safe=self.last_safe, **kwargs)
+        event = {
+            "Sportzino Daily Bonus Claimed!": "sport_rewards_claimed",
+            "Sportzino Daily Bonus Unavailable.": "sport_rewards_unavailable",
+        }.get(kwargs.get("discord_message"))
+        if event:
+            emit_casino_event(event, "sportzino")
 
 
 # ───────────────────────────────────────────────────────────
@@ -1087,6 +1081,31 @@ def _rewards_stage(sb):
     return row.get("stage", "loading") if isinstance(row, dict) else "loading"
 
 
+def _log_rewards_stage(sb, stage, previous):
+    if stage != previous:
+        info = _safe_js(sb, REWARDS_DOM, "observe", default={})
+        if not isinstance(info, dict):
+            info = {}
+        # No query strings, account routes, rendered page dumps, or form values.
+        path = info.get("path", "")
+        route = path if re.fullmatch(r"/(?:(?:en/)?(?:lobby|casino|coinstore|coin-store|free-rewards)/?)?", path) else "other"
+        kind = info.get("kind", "") if stage == "promo" else ""
+        count = info.get("closeCount") if stage in {"promo", "inbox"} else info.get("storeCount")
+        print(f"[Sportzino] Rewards stage={stage} route={route} popup={kind or '-'} candidates={count}")
+        event = {
+            "lobby": "sport_rewards_lobby", "promo": "sport_rewards_promo",
+            "rewards": "sport_rewards_store", "protected": "sport_rewards_blocked",
+        }.get(stage)
+        if event:
+            emit_casino_event(event, "sportzino")
+    return stage
+
+
+def _daily_receipts(sb):
+    receipts = _safe_js(sb, REWARDS_DOM, "receipts", default=[])
+    return set(receipts) if isinstance(receipts, list) else set()
+
+
 def _click_rewards_control(sb, action):
     target = _safe_js(sb, REWARDS_DOM, action)
     if target is None or isinstance(target, dict):
@@ -1118,8 +1137,10 @@ def _open_rewards(sb: SB) -> bool:
     """Wait for the real store and its daily panel, not just a header button."""
     sent = False
     opened_for = 0
-    for _ in range(38):
+    previous = None
+    for _ in range(42):
         state = _rewards_stage(sb)
+        previous = _log_rewards_stage(sb, state, previous)
         if state == "protected":
             return False
         if state == "rewards":
@@ -1137,6 +1158,8 @@ def _open_rewards(sb: SB) -> bool:
                 break
         elif state == "lobby":
             sent = _click_rewards_control(sb, "store")
+            if sent:
+                print("[Sportzino] Opened the verified header Coin Store control.")
         sb.wait(0.45)
     print(f"[Sportzino] Coin Store did not finish opening (last stage: {state}).")
     return False
@@ -1147,9 +1170,12 @@ def _rewards_dialog_open(sb: SB) -> bool:
 
 
 def _wait_for_daily_surface(sb: SB):
-    """Recover from late promos and wait for the daily card to hydrate."""
-    for _ in range(22):
+    """Wait for hydration; recover one lobby reset without reloading."""
+    previous = None
+    revisited = False
+    for _ in range(24):
         state = _rewards_stage(sb)
+        previous = _log_rewards_stage(sb, state, previous)
         if state == "protected":
             return
         if state in {"promo", "inbox"}:
@@ -1157,11 +1183,13 @@ def _wait_for_daily_surface(sb: SB):
                 print(f"[Sportzino] Dismissed {state} over the Daily Bonus view.")
         elif state == "rewards":
             pending = _daily_claim_observation(sb)
-            if pending.get("enabledCollectCount") or _contains_any(pending.get("dailyText", ""), CLAIMED_MARKERS):
+            if _daily_unavailable(pending) or (pending.get("dailyRootCount") == 1 and
+                    not pending.get("busy") and pending.get("enabledCollectCount")):
                 return
-        elif state == "lobby":
-            # Don't operate an unrelated lobby control after opening the store.
-            return
+        elif state == "lobby" and not revisited:
+            revisited = True
+            if not _open_rewards(sb):
+                return
         sb.wait(0.45)
 
 
@@ -1239,25 +1267,27 @@ def _daily_claim_candidates(sb: SB) -> list[Dict[str, Any]]:
     Absolute XPath is included as a candidate source but never bypasses
     contextual scoring. Header/inbox/checkout controls are always rejected.
     """
-    if not _rewards_dialog_open(sb) or _inbox_panel_open(sb):
-        print('[Sportzino] Claim scan blocked: Coin Store not confirmed or inbox open.')
+    store_root = _safe_js(sb, REWARDS_DOM, "root")
+    if store_root is None or isinstance(store_root, dict):
+        print('[Sportzino] Claim scan blocked: active Coin Store not confirmed.')
         return []
 
     result = _safe_js(sb, r"""
-        const xpath = arguments[0];
+        const xpath = arguments[0], coinRoot = arguments[1];
         const visible = el => {
-            if (!el) return false;
+            if (!el || el.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
             const s = getComputedStyle(el), r = el.getBoundingClientRect();
-            return s.display !== 'none' && s.visibility !== 'hidden' &&
-                r.width > 0 && r.height > 0;
+            return s.display !== 'none' && s.visibility === 'visible' &&
+                Number(s.opacity)>0 && r.width > 0 && r.height > 0;
         };
         const norm = x => (x || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        const controls = new Set([...document.querySelectorAll('button, [role="button"]')]);
+        const controls = new Set([...coinRoot.querySelectorAll('button, [role="button"]')]);
         let inspected = null;
         try { inspected = document.evaluate(xpath, document, null,
             XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; }
         catch (_) { /* changed DOM; dynamic candidate discovery still works */ }
-        if (inspected && inspected.matches('button, [role="button"]')) controls.add(inspected);
+        if (inspected && coinRoot.contains(inspected) &&
+            inspected.matches('button, [role="button"]')) controls.add(inspected);
         const candidates = [];
         for (const button of controls) {
             if (!visible(button)) continue;
@@ -1265,14 +1295,11 @@ def _daily_claim_candidates(sb: SB) -> list[Dict[str, Any]]:
                 '[class*="checkout" i], [class*="payment" i]')) continue;
             const own = norm(button.innerText || button.textContent ||
                 button.getAttribute('aria-label') || button.getAttribute('title') || '');
-            if (!/^(collect|claim)(\s|$)/.test(own)) continue;
-            const disabled = Boolean(button.disabled ||
-                button.getAttribute('aria-disabled') === 'true' ||
+            if (!/^(collect|claim)(?: now| (?:daily )?(?:bonus|reward))?$/.test(own)) continue;
+            const disabled = Boolean(button.disabled || button.closest('form,a') ||
+                button.closest('[disabled],[aria-disabled="true"],[aria-busy="true"]') ||
+                getComputedStyle(button).pointerEvents === 'none' ||
                 norm(button.className).includes('disabled'));
-            const coinRoot = button.closest('.coin-store, .coin-store-content, ' +
-                '[class*="coin-store-section" i], [class*="coin-store-free-rewards" i], ' +
-                '[role="dialog"], .dialog-modal');
-            if (!coinRoot) continue;
             const dailyRoot = button.closest(
                 '.coin-store-free-rewards-row-item.daily-bonus, [class~="daily-bonus"], ' +
                 '[class*="serial-daily-bonus" i], [class*="progressive-daily" i], .daily-bonus-box-wrap, ' +
@@ -1286,8 +1313,8 @@ def _daily_claim_candidates(sb: SB) -> list[Dict[str, Any]]:
             for (let node = button.parentElement, depth = 0;
                  node && depth < 10 && node !== coinRoot; node = node.parentElement, depth++) {
                 const t = norm(node.innerText || node.textContent || '');
-                const heading = [...node.querySelectorAll('h2,h3,h4,[role="heading"]')].some(el=>
-                    visible(el) && /^(?:progressive )?daily bonus$/.test(norm(el.innerText)));
+                const heading = [...node.querySelectorAll('h1,h2,h3,h4,[role="heading"],span,p,div')].some(el=>
+                    visible(el) && /^(?:(?:progressive|serial) )?daily (?:bonus|reward)$/.test(norm(el.innerText)));
                 const localClaims = [...node.querySelectorAll('button,[role="button"]')].filter(el=>
                     visible(el) && /^(?:collect|claim)(?:\s|$)/.test(norm(el.innerText || el.getAttribute('aria-label'))));
                 if (t.length <= 800 && heading && localClaims.length===1 && localClaims[0]===button) {
@@ -1296,6 +1323,9 @@ def _daily_claim_candidates(sb: SB) -> list[Dict[str, Any]]:
             }
             const root = dailyRoot || contextual || rewardCard || button.parentElement;
             const local = norm(root?.innerText || root?.textContent || '');
+            const art = [...root.querySelectorAll('img[alt], [role="img"][aria-label]')]
+                .slice(0,16).map(el=>el.getAttribute('alt') || el.getAttribute('aria-label')).join(' ');
+            const unrelated = /facebook|extra coins|connect (?:with|account)|link (?:your )?account|google grab|purchase|checkout|pay using|buy now|\$\s*\d/i.test(local+' '+art);
             const cls = norm(button.className);
             const component = norm(button.getAttribute('data-sentry-component'));
             const hasDaily = Boolean(dailyRoot || contextual);
@@ -1317,7 +1347,7 @@ def _daily_claim_candidates(sb: SB) -> list[Dict[str, Any]]:
             }
             if (inspectedPath) { score += 80; reasons.push('user-inspected XPath match'); }
             if (/\bday [1-7]\b/.test(local)) { score += 60; reasons.push('daily progression'); }
-            if (/facebook|google grab|connect with google|purchase|checkout|pay using|buy now|\$\s*\d/.test(local)) {
+            if (unrelated) {
                 score -= 1500; reasons.push('unrelated/purchase context');
             }
             if (disabled) { score -= 2000; reasons.push('disabled'); }
@@ -1325,13 +1355,16 @@ def _daily_claim_candidates(sb: SB) -> list[Dict[str, Any]]:
             button.setAttribute('data-sportzino-daily-claim-id', id);
             candidates.push({ id, score, text:own, localText:local.slice(0,260),
                 className:cls, component, disabled, hasDailyRoot:Boolean(dailyRoot),
-                hasDailyContext:hasDaily, inspectedPath, reasons });
+                hasDailyContext:hasDaily, inspectedPath, unrelated, reasons });
         }
         return candidates.sort((a,b) => b.score - a.score);
-    """, CURRENT_DAILY_CLAIM_XPATH, default=[])
+    """, CURRENT_DAILY_CLAIM_XPATH, store_root, default=[])
     return result if isinstance(result, list) else []
 
 def _select_daily_claim_candidate(sb: SB) -> Optional[Dict[str, Any]]:
+    if _daily_claim_observation(sb).get("dailyRootCount") != 1:
+        print("[Sportzino] No single verified Coin Store Daily Bonus card to rank.")
+        return None
     candidates = _daily_claim_candidates(sb)
     if not candidates:
         print('[Sportzino] No eligible visible Daily Bonus claim candidates.')
@@ -1339,12 +1372,12 @@ def _select_daily_claim_candidate(sb: SB) -> Optional[Dict[str, Any]]:
     print('[Sportzino] Daily claim candidate ranking:')
     for index, candidate in enumerate(candidates[:8], 1):
         print(f"  #{index} score={candidate.get('score')} "
-              f"text={candidate.get('text')!r} "
-              f"context={_short(candidate.get('localText', ''), 130)!r} "
+              f"disabled={bool(candidate.get('disabled'))} "
               f"reasons={candidate.get('reasons')}")
 
     best = candidates[0]
-    if int(best.get('score', 0)) < 800 or not best.get('hasDailyContext'):
+    if (int(best.get('score', 0)) < 800 or not best.get('hasDailyContext')
+            or best.get('unrelated') or best.get('disabled')):
         print('[Sportzino] Rejected candidate without strong local daily evidence.')
         return None
     if len(candidates) > 1:
@@ -1370,142 +1403,84 @@ def _click_daily_collect(sb: SB) -> Optional[Dict[str, Any]]:
         print(f'[Sportzino] Daily Bonus click was not confirmed: {type(error).__name__}. Not retrying.')
         return None
     print('[Sportzino] Clicked the verified Progressive Daily Bonus candidate.')
+    emit_casino_event("sport_rewards_clicked", "sportzino")
     return candidate
 
 def _daily_claim_observation(sb: SB) -> Dict[str, Any]:
-    """Visible daily card metrics, never inferred from unrelated body text."""
-    data = _safe_js(sb, r"""
-        const visible = el => {
-            const s = getComputedStyle(el), r = el.getBoundingClientRect();
-            return s.display !== 'none' && s.visibility !== 'hidden' &&
-                r.width > 0 && r.height > 0;
-        };
-        const norm = x => (x || '').replace(/\s+/g, ' ').trim();
-        const containers = [...document.querySelectorAll(
-            '.coin-store-free-rewards-row-item.daily-bonus, [class~="daily-bonus"], ' +
-            '[class*="serial-daily-bonus" i], [class*="progressive-daily" i], .daily-bonus-box-wrap, ' +
-            '[data-testid="new-daily-bonus"], [data-sentry-component="DailyBonusBox"]'
-        )].filter(visible);
-        const outerRoots = containers.filter(el => !containers.some(
-            parent => parent !== el && parent.contains(el)));
-        // React can rename the daily-bonus wrapper. Recover a compact card
-        // containing 'Daily Bonus' and an action button, without ever using
-        // the whole Coin Store or the page body as the daily card.
-        const fallbacks = [...document.querySelectorAll(
-            '.coin-store-free-rewards-row-item, .coin-store-free-rewards-card, ' +
-            '[class*="free-rewards-card" i], [class*="daily" i]'
-        )].filter(visible).filter(el => {
-            const t = norm(el.innerText || el.textContent || '');
-            return t.length <= 800 && /daily bonus/i.test(t) &&
-                el.querySelector('button, [role="button"]');
-        });
-        const roots = outerRoots.length ? outerRoots : fallbacks.filter(
-            el => !fallbacks.some(parent => parent !== el && parent.contains(el)));
-        const txt = roots.map(el => norm(el.innerText || el.textContent || '')).join(' | ');
-        const buttons = roots.flatMap(root => [...root.querySelectorAll('button, [role="button"]')])
-            .filter(visible).filter(el => /^(collect|claim)(\s|$)/i.test(
-                norm(el.innerText || el.getAttribute('aria-label') || '')));
-        const enabled = buttons.filter(b => !b.disabled &&
-            b.getAttribute('aria-disabled') !== 'true');
-        const notices = [...document.querySelectorAll(
-            '[role="status"], [role="alert"], [class*="toast" i], ' +
-            '[class*="notification" i]'
-        )].filter(visible).map(e => norm(e.innerText || e.textContent || '')).join(' | ');
-        return { dailyRootCount:roots.length, dailyText:txt, collectCount:buttons.length,
-            enabledCollectCount:enabled.length, disabledCollectCount:buttons.length-enabled.length,
-            visibleMessageText:notices };
-    """, default={})
-    if not isinstance(data, dict):
-        return { 'dailyRootCount': 0, 'dailyText': '', 'collectCount': 0,
-                 'enabledCollectCount': 0, 'disabledCollectCount': 0,
-                 'visibleMessageText': '' }
+    data = _safe_js(sb, REWARDS_DOM, "daily", default={})
+    if not isinstance(data, dict) or "dailyRootCount" not in data:
+        return {}
     return data
 
+
+def _daily_unavailable(observation) -> bool:
+    if observation.get("busy") or observation.get("enabledCollectCount"):
+        return False
+    if observation.get("empty"):
+        return True
+    if observation.get("dailyRootCount") != 1:
+        return False
+    daily = observation.get("dailyText", "")
+    return _contains_any(daily, CLAIMED_MARKERS + ("DAILY BONUS UNAVAILABLE", "REWARD UNAVAILABLE")) or bool(
+        re.search(r"(?:available (?:again )?in|next (?:daily )?(?:bonus|reward)(?: in)?)[ :]+"
+                  r"(?:\d{1,2}:\d{2}(?::\d{2})?|\d+\s*[hms]\b)", daily, re.I)
+    )
+
+
 def _current_state(sb: SB) -> Dict[str, str]:
-    snapshot = _page_snapshot(sb)
     if _is_login_page(sb):
-        return { 'status':'login', 'reason':'Login page still visible',
-                 'evidence':snapshot['url'] }
+        return {"status":"login", "reason":"Login page still visible"}
     stage = _rewards_stage(sb)
     if stage == "protected":
-        return {"status":"protected", "reason":"Browser is on a protected or unexpected page", "evidence":""}
-    if stage == "inbox":
-        return { 'status':'inbox', 'reason':'New inbox panel is open, not Coin Store',
-                 'evidence':snapshot['url'] }
-    if stage in {"promo", "overlay"}:
-        return {"status":stage, "reason":"A popup is still covering the rewards flow", "evidence":""}
+        return {"status":"protected", "reason":"Browser is on a protected or unexpected page"}
+    if stage in {"promo", "overlay", "inbox"}:
+        return {"status":stage, "reason":"A popup is still covering the rewards flow"}
     if _visible_checkout_detected(sb):
-        return { 'status':'checkout', 'reason':'Visible checkout/payment dialog',
-                 'evidence':'VISIBLE CHECKOUT DIALOG' }
-
-    observation = _daily_claim_observation(sb)
-    daily = observation.get('dailyText', '')
-    notices = observation.get('visibleMessageText', '')
-    claimed = _first_marker(daily, CLAIMED_MARKERS)
-    if claimed:
-        return {'status':'claimed', 'reason':'Daily Bonus card says claimed',
-                'evidence':claimed}
-    # Only accept a claim success notification explicitly linked to a bonus.
-    notice_upper = _up(notices)
-    if ('BONUS' in notice_upper or 'REWARD' in notice_upper) and _contains_any(
-        notices, ('CLAIMED', 'COLLECTED', 'SUCCESSFULLY CLAIMED')):
-        return {'status':'success', 'reason':'Visible bonus claim notification',
-                'evidence':_short(notices, 140)}
-    if _contains_any(daily, ('UNAVAILABLE', 'COME BACK TOMORROW', 'ALREADY CLAIMED')):
-        return {'status':'unavailable', 'reason':'Daily Bonus card says unavailable',
-                'evidence':_short(daily, 140)}
+        return {"status":"checkout", "reason":"Visible checkout/payment dialog"}
     if stage == "rewards":
-        return {'status':'rewards', 'reason':'Coin Store rewards view is open',
-                'evidence':_short(daily, 140)}
-    return {'status':'unknown', 'reason':'No recognizable rewards interface open',
-            'evidence':snapshot['url']}
+        observation = _daily_claim_observation(sb)
+        if _daily_unavailable(observation):
+            return {"status":"unavailable", "reason":"Coin Store Daily Bonus card is explicitly locked"}
+        return {"status":"rewards", "reason":"Coin Store rewards view is open"}
+    return {"status":stage, "reason":"No recognizable rewards interface open"}
+
 
 def _wait_for_claim_result(
     sb: SB, before: Dict[str, Any], timeout: float = 18
 ) -> Dict[str, str]:
-    """Conservative one-shot verification. Never resend a possible claim."""
+    """Verify one native click; overlays and generic toasts are not success."""
     step = 0.5
     loops = max(1, int(timeout / step))
-    stable_disabled = 0
-    before_enabled = int(before.get('enabledCollectCount', 0))
-    before_roots = int(before.get('dailyRootCount', 0))
+    stable_locked = 0
+    previous = None
     for _ in range(loops):
         state = _current_state(sb)
-        obs = _daily_claim_observation(sb)
-        if state['status'] not in ('login', 'checkout', 'inbox', 'protected') and (
-            reward_success_signatures(sb) - before.get('successSignatures', set())
-        ):
-            return {'status':'success', 'reason':'New visible reward receipt',
-                    'evidence':'Scoped post-click confirmation'}
-        if state['status'] == 'success' and state.get('evidence') == before.get('preSuccessEvidence'):
-            state = {'status':'rewards', 'reason':'Pre-existing notification ignored', 'evidence':''}
-        if state['status'] in ('claimed', 'success', 'login', 'checkout', 'inbox', 'protected'):
+        status = state["status"]
+        if status in {"login", "checkout", "protected"}:
             return state
-        after_enabled = int(obs.get('enabledCollectCount', 0))
-        after_roots = int(obs.get('dailyRootCount', 0))
-        # Require both before/after daily card presence. An inbox/closed Coin
-        # Store also makes Collect disappear, but does NOT prove a claim.
-        if (before_enabled > 0 and before_roots > 0 and after_roots > 0 and
-                after_enabled == 0 and state['status'] == 'rewards' and
-                 int(obs.get('disabledCollectCount', 0)) > 0):
-            stable_disabled += 1
+        if status in {"promo", "inbox"}:
+            if _click_rewards_control(sb, "dismiss"):
+                print(f"[Sportzino] Dismissed {status} while verifying the one-shot claim.")
+            stable_locked = 0
         else:
-            stable_disabled = 0
-        print('[Sportzino] Claim verification:', state['status'],
-              'daily_roots=', after_roots, 'enabled=', after_enabled,
-              'stable_disabled=', stable_disabled)
-        if stable_disabled >= 3:
-            return {'status':'success',
-                    'reason':'Daily Bonus card remained visible with Collect disabled',
-                    'evidence':f'before_enabled={before_enabled} after_enabled={after_enabled}'}
-        if state['status'] == 'unavailable':
-            # Give a delayed receipt time to render; no second click.
-            sb.wait(step)
-            continue
+            fresh_receipts = _daily_receipts(sb) - before.get("successSignatures", set())
+            if fresh_receipts:
+                return {"status":"success", "reason":"New scoped Daily Bonus receipt after Coin Store click"}
+            obs = _daily_claim_observation(sb) if status in {"rewards", "unavailable"} else {}
+            if (status == "unavailable" and before.get("dailyRootCount") == 1 and
+                    before.get("enabledCollectCount") == 1 and
+                    obs.get("dailyRootCount") == 1 and _daily_unavailable(obs)):
+                stable_locked += 1
+                if stable_locked >= 3:
+                    return {"status":"success", "reason":"Coin Store daily card changed from available to explicitly claimed or locked"}
+            else:
+                stable_locked = 0
+        if status != previous or stable_locked:
+            print(f"[Sportzino] Verifying claim: state={status} stable_locked={stable_locked}")
+        previous = status
         sb.wait(step)
-    return {'status':'unverified',
-            'reason':'Claim clicked, but no reliable confirmation was observed',
-            'evidence':'No automatic second click was performed'}
+    return {"status":"unverified", "reason":"No confirmed Daily Bonus receipt or lock after the one-shot click"}
+
 
 @asynccontextmanager
 async def _report_browser_errors(channel):
@@ -1542,7 +1517,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
     """
     del ctx, driver
 
-    username, separator, password = (SPORTZINO_CRED or "").partition(":")
+    username, separator, password = read_login("SPORTZINO").partition(":")
     if not (separator and username.strip() and password):
         print(
             "[Sportzino][ERROR] SPORTZINO is missing from .env. "
@@ -1639,14 +1614,12 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             _wait_for_daily_surface(sb)
             pre_state = _current_state(sb)
             before = _daily_claim_observation(sb)
-            before['successSignatures'] = reward_success_signatures(sb)
-            before['preSuccessEvidence'] = pre_state.get('evidence') if pre_state['status'] == 'success' else None
-
-            print(f"[Sportzino] Pre-claim state: {pre_state}")
-            print(
-                "[Sportzino] Pre-claim daily observation: "
-                f"{before}"
-            )
+            before['successSignatures'] = _daily_receipts(sb)
+            print(f"[Sportzino] Pre-claim state={pre_state['status']} "
+                  f"daily_cards={before.get('dailyRootCount', 0)} "
+                  f"enabled_collect={before.get('enabledCollectCount', 0)} "
+                  f"disabled_collect={before.get('disabledCollectCount', 0)} "
+                  f"busy={bool(before.get('busy'))}")
 
             if pre_state["status"] == "login":
                 await evidence.send(
@@ -1671,19 +1644,20 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                     'sportzino_rewards_popup')
                 return
 
-            if pre_state["status"] in ("claimed", "unavailable") and not before.get("enabledCollectCount"):
+            # Keep a masked Coin Store checkpoint before reporting or clicking.
+            if _rewards_dialog_open(sb):
+                evidence.checkpoint()
+            if pre_state["status"] == "unavailable" and _daily_unavailable(before):
                 await evidence.send(
                                         "Sportzino Daily Bonus Unavailable.",
                     "sportzino_already_claimed",
                     discord_message="Sportzino Daily Bonus Unavailable.",
+                    capture_current=_rewards_dialog_open(sb),
                 )
                 return
 
             # ── Step 4: candidate scoring and guarded click ──
 
-            # Keep the verified rewards view before the click can replace it
-            # or invalidate the driver. Never attach it as the current screen.
-            evidence.checkpoint()
             clicked_candidate = _click_daily_collect(sb)
 
             if clicked_candidate is None:
@@ -1693,20 +1667,16 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                     "[Sportzino] No safe Progressive Daily Bonus Collect "
                     "candidate was available."
                 )
-                print(
-                    "[Sportzino] Daily observation after failed scan: "
-                    f"{after_scan}"
-                )
+                print(f"[Sportzino] After scan daily_cards={after_scan.get('dailyRootCount', 0)} "
+                      f"enabled_collect={after_scan.get('enabledCollectCount', 0)} "
+                      f"busy={bool(after_scan.get('busy'))}")
 
                 status = _current_state(sb)
-                if status['status'] in ('claimed', 'unavailable') or (
-                    after_scan.get('dailyRootCount', 0) > 0 and
-                    after_scan.get('collectCount', 0) > 0 and
-                    after_scan.get('enabledCollectCount', 0) == 0
-                ):
+                if status["status"] == "unavailable" and _daily_unavailable(after_scan):
                     await evidence.send('Sportzino Daily Bonus Unavailable.',
                         'sportzino_no_safe_claim',
-                        discord_message='Sportzino Daily Bonus Unavailable.')
+                        discord_message='Sportzino Daily Bonus Unavailable.',
+                        capture_current=_rewards_dialog_open(sb))
                 else:
                     await evidence.send('[Sportzino] No verified daily bonus button found; check screenshot.',
                         'sportzino_no_verified_claim')
@@ -1727,6 +1697,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                                         "Sportzino Daily Bonus Claimed!",
                     "sportzino_claimed",
                     discord_message="Sportzino Daily Bonus Claimed!",
+                    capture_current=_rewards_dialog_open(sb),
                 )
                 return
 

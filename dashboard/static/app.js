@@ -346,8 +346,7 @@ function siteHandle(site) {
   });
 }
 function editCredentials(site) {
-  const custom = site.id.startsWith('custom-');
-  const scope = custom ? 'Stored for reference only; the bot never submits credentials for a custom site.' : 'Stored in the bot’s .env file. Follow the server setup notes to reload saved credentials.';
+  const scope = site.credentials_used_by_bot ? 'Stored in the bot’s .env file. Used the next time the bot needs to sign in. No restart required.' : 'Stored in .env for reference only. The bot never submits these credentials.';
   const fields = [
     field('username', 'Username or email', { required: true, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }),
     field('password', 'Password', { type: 'password', required: true, autocomplete: 'new-password' }),

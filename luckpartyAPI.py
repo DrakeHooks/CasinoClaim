@@ -10,6 +10,7 @@ from typing import Optional, Tuple, List
 
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from seleniumbase import SB
 from balance_gatherer import balance_browser, checkpoint_wallet
 from selenium.webdriver.common.by import By
@@ -30,55 +31,20 @@ SCREENSHOT_DIR.mkdir(exist_ok=True)
 # ENV
 # ───────────────────────────────────────────────────────────
 
-def first_env(*names: str) -> str:
-    for name in names:
-        value = os.getenv(name, "").strip()
-        if value:
-            return value
-    return ""
-
-
 def get_luckparty_credentials() -> Tuple[str, str]:
-    """
-    Supports:
-      LUCKPARTY_LOGIN=email:password
-
-    Also accepts:
-      LUCKPARTY_EMAIL=email
-      LUCKPARTY_PASSWORD=password
-
-    And LUCKYPARTY_* variants for compatibility.
-    """
-    combined = first_env(
-        "LUCKPARTY_LOGIN",
-        "LUCK_PARTY_LOGIN",
-        "LUCKYPARTY_LOGIN",
-        "LUCKY_PARTY_LOGIN",
+    combined = read_login(
+        "LUCKPARTY_LOGIN", "LUCK_PARTY_LOGIN", "LUCKYPARTY_LOGIN", "LUCKY_PARTY_LOGIN",
+        split=(
+            ("LUCKPARTY_EMAIL", "LUCKPARTY_PASSWORD"),
+            ("LUCK_PARTY_EMAIL", "LUCK_PARTY_PASSWORD"),
+            ("LUCKYPARTY_EMAIL", "LUCKYPARTY_PASSWORD"),
+            ("LUCKY_PARTY_EMAIL", "LUCKY_PARTY_PASSWORD"),
+            ("LUCKPARTYEMAIL", "LUCKPARTYPASSWORD"),
+            ("LUCKYPARTYEMAIL", "LUCKYPARTYPASSWORD"),
+        ),
     )
-
-    if combined and ":" in combined:
-        email, password = combined.split(":", 1)
-        return email.strip(), password.strip()
-
-    email = first_env(
-        "LUCKPARTY_EMAIL",
-        "LUCK_PARTY_EMAIL",
-        "LUCKYPARTY_EMAIL",
-        "LUCKY_PARTY_EMAIL",
-        "LUCKPARTYEMAIL",
-        "LUCKYPARTYEMAIL",
-    )
-
-    password = first_env(
-        "LUCKPARTY_PASSWORD",
-        "LUCK_PARTY_PASSWORD",
-        "LUCKYPARTY_PASSWORD",
-        "LUCKY_PARTY_PASSWORD",
-        "LUCKPARTYPASSWORD",
-        "LUCKYPARTYPASSWORD",
-    )
-
-    return email, password
+    username, _, password = combined.partition(":")
+    return username.strip(), password
 
 
 # ───────────────────────────────────────────────────────────

@@ -9,6 +9,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -22,7 +23,6 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException,
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-SWEEPJUNGLE_CRED = os.getenv("SWEEPJUNGLE")  # format "username:password"
 
 SITE_URL = "https://sweepjungle.com"
 LOGIN_URL = "https://sweepjungle.com/?modal=login"
@@ -118,11 +118,12 @@ async def _send_screenshot(channel, driver, message, filename):
 # ───────────────────────────────────────────────────────────
 
 async def sweepjungle_casino(ctx, driver, channel):
-    if not SWEEPJUNGLE_CRED:
+    credentials = read_login("SWEEPJUNGLE")
+    if not credentials:
         await channel.send("❌ Missing `SWEEPJUNGLE` as 'email:password' in your .env.")
         return
 
-    username, password = SWEEPJUNGLE_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[SweepJungle] Navigating to site...")
     driver.get(SITE_URL)

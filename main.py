@@ -3668,18 +3668,10 @@ async def chumba_cmd(ctx):
 async def chanced_cmd(ctx):
     await ctx.send("Checking Chanced.com for bonus…")
 
-    creds = os.getenv("CHANCED")
-
-    if creds:
-        u, p = creds.split(":", 1)
-        pair = (u, p)
-    else:
-        pair = (None, None)
-
     await _run_manual_casino_command(
         ctx,
         "Chanced",
-        lambda pctx, channel: chanced_casino(pctx, driver, channel, pair),
+        lambda pctx, channel: chanced_casino(pctx, driver, channel, (None, None)),
     )
 
 

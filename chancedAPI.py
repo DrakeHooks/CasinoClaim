@@ -5,9 +5,9 @@
 
 from balance_gatherer import checkpoint_wallet
 import re
-import os
 import asyncio
 from dotenv import load_dotenv  # Import load_dotenv to load environment variables
+from casino_credentials import read_login
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -76,8 +76,9 @@ async def chanced_casino(ctx, driver, channel, credentials):
             if credentials and all(credentials):
                 username, password = credentials
             else:
-                username = os.getenv("CHANCED_USERNAME")
-                password = os.getenv("CHANCED_PASSWORD")
+                username, _, password = read_login(
+                    "CHANCED", split=(("CHANCED_USERNAME", "CHANCED_PASSWORD"),),
+                ).partition(":")
             
             if username and password:
                 # Notify about logging in

@@ -6,6 +6,7 @@
 import os
 import asyncio
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
@@ -27,7 +28,7 @@ async def authenticate_dingdingding(driver, bot, ctx, channel):
         email_field = WebDriverWait(driver, 30).until(
             EC.presence_of_element_located((By.XPATH, "/html/body/div[1]/div/div/div[1]/div[1]/div/div/div[2]/form/input[1]"))
         )
-        creds = os.getenv("DINGDINGDING")
+        creds = read_login("DINGDINGDING")
         if not creds:
             await channel.send("DINGDINGDING credentials not found in environment variables.")
             return False

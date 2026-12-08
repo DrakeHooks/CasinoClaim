@@ -44,7 +44,7 @@ class RewardsFlowTests(unittest.TestCase):
         sb = Mock()
         with patch.object(api, "_rewards_stage", side_effect=["promo", "overlay", "rewards", "rewards"]), \
              patch.object(api, "_click_rewards_control", return_value=True) as click, \
-             patch.object(api, "_daily_claim_observation", side_effect=[{}, {"enabledCollectCount": 1}]) as scan:
+             patch.object(api, "_daily_claim_observation", side_effect=[{}, {"dailyRootCount": 1, "enabledCollectCount": 1}]) as scan:
             api._wait_for_daily_surface(sb)
         click.assert_called_once_with(sb, "dismiss")
         self.assertEqual(scan.call_count, 2)
@@ -58,6 +58,40 @@ class RewardsFlowTests(unittest.TestCase):
             api._wait_for_daily_surface(sb)
         click.assert_not_called()
         scan.assert_not_called()
+
+    def test_social_popup_during_confirmation_can_never_report_claimed(self):
+        sb = Mock()
+        with patch.object(api, "_current_state", return_value={"status": "promo"}), \
+             patch.object(api, "_click_rewards_control", return_value=True) as click, \
+             patch.object(api, "_daily_receipts") as scan:
+            result = api._wait_for_claim_result(sb, {}, timeout=0.5)
+        click.assert_called_once_with(sb, "dismiss")
+        self.assertEqual(result["status"], "unverified")
+        scan.assert_not_called()
+
+    def test_disabled_collect_is_not_enough_without_daily_lock(self):
+        observed = {"dailyRootCount": 1, "disabledCollectCount": 1,
+                    "dailyText": "Progressive Daily Bonus Collect"}
+        self.assertFalse(api._daily_unavailable(observed))
+        self.assertFalse(api._daily_unavailable(dict(observed, busy=True, dailyText="Already claimed")))
+        self.assertTrue(api._daily_unavailable(dict(observed, dailyText="Next reward in 17:42:55")))
+        with patch.object(api, "_current_state", return_value={"status": "rewards"}), \
+             patch.object(api, "_daily_receipts", return_value=set()), \
+             patch.object(api, "_daily_claim_observation", return_value=observed):
+            result = api._wait_for_claim_result(Mock(), {"dailyRootCount": 1, "enabledCollectCount": 1}, timeout=1.5)
+        self.assertEqual(result["status"], "unverified")
+
+    def test_explicit_daily_card_transition_confirms_one_shot_claim(self):
+        with patch.object(api, "_current_state", return_value={"status": "unavailable"}), \
+             patch.object(api, "_daily_receipts", return_value={"pre-existing receipt"}), \
+             patch.object(api, "_daily_claim_observation", return_value={
+                 "dailyRootCount": 1, "enabledCollectCount": 0,
+                 "dailyText": "Progressive Daily Bonus Today's bonus is claimed",
+             }):
+            outcome = api._wait_for_claim_result(Mock(), {
+                "dailyRootCount": 1, "enabledCollectCount": 1, "successSignatures": {"pre-existing receipt"},
+            }, timeout=1.5)
+        self.assertEqual(outcome["status"], "success")
 
     def test_claim_attempt_is_native_and_not_retried(self):
         sb = Mock()
@@ -89,6 +123,8 @@ const stage=(html,act='observe',host='sportzino.com',path='/')=>{
     root.innerHTML=html;
     const fn=new Function('location','return function(){'+FORM+'};');
     const value=fn({hostname:host,protocol:'https:',port:'',pathname:path}).call({},act);
+    if(act==='daily') return value?.dailyText || null;
+    if(act==='receipts') return Array.isArray(value) ? value : [];
     return value?.id || value?.stage || null;
 };
 // Screenshot recreation: artwork contains the offer heading; the X is a
@@ -105,18 +141,54 @@ const ambiguous=deal.replace('</button></div>', '</button>'+
     '<button aria-label="Close" style="position:absolute;top:95px;left:170px">×</button></div>');
 const blocking=deal+'<div role="dialog" style="position:fixed;inset:0;z-index:4">Please verify that you are human</div>';
 root.innerHTML=header+deal;
-document.addEventListener('click', e=>{
+const openDealFixture=e=>{
     if(e.target.id==='deal-x') e.target.parentElement.remove();
     if(e.target.id==='store') root.innerHTML=header+store;
-});
+};
+document.addEventListener('click',openDealFixture);
 const evalActive=act=>new Function('location','return function(){'+FORM+'};')(
     {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'}).call({},act);
 evalActive('dismiss')?.click();
 const afterDismiss=evalActive('observe').stage;
 evalActive('store')?.click();
 const afterStore=evalActive('observe').stage;
+document.removeEventListener('click',openDealFixture);
+// Social promo art: exact screenshot CTA, both currencies, and corner X.
+const social='<div style="position:fixed;inset:0;background:#0008;z-index:2">'+
+    '<section style="position:absolute;top:145px;left:185px;width:430px;height:330px;background:#226;color:white">'+
+    '<img alt="Facebook"><h2>Want some extra coins?</h2>'+
+    '<p>Connect with account to get GC 20000 + SC 1.00 right away!</p>'+
+    '<button id="link-fb">Connect Account Now</button></section>'+
+    '<button id="social-x" style="position:absolute;top:126px;left:606px">×</button></div>';
+const receipt='<section role="dialog" style="position:fixed;top:160px;left:180px;z-index:4">'+
+    "Congratulations! You have received free GC and SC! <button>Start Playing</button></section>";
+const socialReceipt='<section role="status">Facebook connected: Daily Bonus successfully claimed</section>';
+let storeClicks=0, socialClicks=0, dismissals=0;
+root.innerHTML=header+social;
+root.addEventListener('click',e=>{
+    if(e.target.id==='link-fb') socialClicks++;
+    if(e.target.id==='social-x') {
+        dismissals++;
+        e.target.parentElement.remove();
+    }
+    if(e.target.id==='store') {
+        storeClicks++;
+        root.innerHTML=header+store+social;
+    }
+});
+evalActive('dismiss')?.click();
+evalActive('store')?.click();
+const reappeared=evalActive('observe').stage;
+evalActive('dismiss')?.click();
+const afterSocial=evalActive('observe').stage;
 const cases=[
     afterDismiss,afterStore,
+    reappeared,afterSocial,[storeClicks,socialClicks,dismissals],
+    stage(header+social),stage(header+social,'dismiss'),stage(header+social,'store'),stage(header+social,'receipts'),
+    stage(header+store.replace('</section></div>', '</section>'+social+'</div>'),'dismiss'),
+    stage(header+store+receipt,'receipts'),stage(header+store+socialReceipt,'receipts'),
+    stage(header+store,'daily'),stage(header+'<div role="dialog"><h2>Daily Bonus</h2><button>Collect</button></div>','daily'),
+    stage(header+social+'<div role="alert">Please verify that you are human</div>','dismiss'),
     stage(header+deal),stage(header+deal,'dismiss'),stage(header+deal,'store'),
     stage(header+store+deal),stage(header+store+deal,'dismiss'),
     stage(header+noWords,'dismiss'),stage(header+icon,'dismiss'),
@@ -145,6 +217,11 @@ document.querySelector('pre').textContent=JSON.stringify(cases);
         self.assertTrue(results and results[1], proc.stderr)
         self.assertEqual(json.loads(results[1]), [
             "lobby", "rewards",
+            "promo", "rewards", [1, 0, 2],
+            "promo", "social-x", None, [],
+            "social-x",
+            ["Congratulations! You have received free GC and SC! Start Playing"], [],
+            "Progressive Daily Bonus Collect", None, "protected",
             "promo", "deal-x", None, "promo", "deal-x", "deal-x", "deal-x",
             None, "protected", None, None,
             "lobby", "store", "promo", "close", None, "close-mail", None,

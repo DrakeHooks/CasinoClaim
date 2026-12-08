@@ -10,6 +10,7 @@ import asyncio
 import discord
 from balance_gatherer import checkpoint_wallet
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -22,7 +23,6 @@ from selenium.webdriver.common.action_chains import ActionChains
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-CASHOOMO_CRED = os.getenv("CASHOOMO")  # format "username:password"
 
 SITE_URL = "https://cashoomo.com"
 MAIN_URL = "https://cashoomo.com/main"
@@ -57,11 +57,12 @@ def _is_logged_in(driver) -> bool:
 # ───────────────────────────────────────────────────────────
 
 async def cashoomo_casino(ctx, driver, channel):
-    if not CASHOOMO_CRED:
+    credentials = read_login("CASHOOMO")
+    if not credentials:
         await channel.send("❌ Missing `CASHOOMO` as 'email:password' in your .env.")
         return
 
-    username, password = CASHOOMO_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[Cashoomo] Navigating to site...")
     try:

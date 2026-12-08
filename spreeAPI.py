@@ -9,6 +9,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from seleniumbase import SB
 from balance_gatherer import balance_browser, checkpoint_wallet
 
@@ -17,7 +18,6 @@ from balance_gatherer import balance_browser, checkpoint_wallet
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-SPREE_CRED = os.getenv("SPREE")  # format "username:password"
 
 SITE_URL = "https://spree.com"
 LOBBY_URL = "https://spree.com/slots"
@@ -57,11 +57,12 @@ async def spree_uc(ctx, channel: discord.abc.Messageable):
 
     await channel.send("Launching **Spree** (UC)...")
 
-    if ":" not in SPREE_CRED:
+    credentials = read_login("SPREE")
+    if ":" not in credentials:
         await channel.send("❌ Missing `SPREE` as 'email:password' in your .env.")
         return
 
-    username, password = SPREE_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     try:
         with balance_browser(SB(uc=True, headed=True), "spree") as sb:

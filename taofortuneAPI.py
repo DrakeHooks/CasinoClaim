@@ -9,6 +9,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -22,7 +23,6 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException,
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-TAOFORTUNE_CRED = os.getenv("TAOFORTUNE")  # format "username:password"
 
 SITE_URL = "https://taofortune.com"
 LOGIN_URL = "https://taofortune.com/signin"
@@ -116,11 +116,12 @@ async def _send_screenshot(channel, driver, message, filename):
 # ───────────────────────────────────────────────────────────
 
 async def taofortune_casino(ctx, driver, channel):
-    if not TAOFORTUNE_CRED:
+    credentials = read_login("TAOFORTUNE")
+    if not credentials:
         await channel.send("❌ Missing `TAOFORTUNE` as 'email:password' in your .env.")
         return
 
-    username, password = TAOFORTUNE_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[TaoFortune] Navigating to site...")
     driver.get(SITE_URL)

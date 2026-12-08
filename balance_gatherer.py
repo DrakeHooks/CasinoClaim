@@ -564,30 +564,30 @@ def _read_dara_wallet(driver, *, pause=time.sleep):
 
 
 def _read_funrize_wallet(driver, *, pause=time.sleep):
-    """Two matching entries-tab samples; never turn an uncertain read into zero."""
+    """Wait for header hydration; require two consecutive matching Entries samples."""
     previous = None
-    for attempt in range(5):
+    state = "fallback"
+    saw_candidate = False
+    for attempt in range(10):
         if attempt:
-            pause(0.22)
+            pause(0.3)
         row = driver.execute_script(FUNRIZE_SURFACE, "funrize.com", "wallet")
         if not isinstance(row, dict):
             return None, "fallback"
         state = row.get("state")
-        if state in {"protected", "overlay"}:
-            return None, state
-        if state == "login":
+        if state in {"protected", "login"}:
             return None, "protected"
-        if state == "no-session":
+        if state == "fallback":
             return None, "fallback"
-        if state != "ready":
-            return None, "fallback"
-        value = _valid_amounts({"balance": row.get("value")}).get("balance")
-        if not row.get("conflict") and value is not None and value == previous:
+        value = (_valid_amounts({"balance": row.get("value")}).get("balance")
+                 if state == "ready" and not row.get("conflict") else None)
+        if value is not None and value == previous:
             return value, "ready"
-        if not row.get("saw") and not row.get("conflict") and previous is None and attempt >= 2:
-            return None, "fallback"
-        previous = value if not row.get("conflict") else None
-    return None, "conflict"
+        saw_candidate |= value is not None or bool(row.get("conflict"))
+        previous = value  # A transient overlay or guest skeleton breaks the streak.
+    if state == "overlay":
+        return None, "overlay"
+    return None, "conflict" if saw_candidate and state == "ready" else "fallback"
 
 
 def _read_realprize_wallet(driver, lobby_url, *, pause=time.sleep):
@@ -737,6 +737,8 @@ return options.length===1 ? options[0] : null;
 def _coin_header_snapshot(driver, host):
     try:
         row = driver.execute_script(_COIN_HEADER_SNAPSHOT, host)
+        if row is None and host == "yaycasino.com":
+            row = driver.execute_script(_YAY_COIN_HEADER_SNAPSHOT, host)
     except Exception:
         return None
     return row if isinstance(row, dict) and row.get("selected") in {"gc", "sc"} else None
@@ -809,6 +811,84 @@ def _read_coin_header(site, driver, lobby, *, allow_switch=True, pause=time.slee
                 except Exception:
                     LOG.debug("[Balances] Coin display could not be restored for %s", host)
 
+
+# A known local currency pair can authenticate the compact Yay header even
+# when the Casino header has no accessible Profile or Account control.
+_YAY_PAIR = r"""
+if (expected !== 'yaycasino.com') return null;
+const header = 'header,nav,[role="banner"],[class~="header-auth"],[data-sentry-component="HeaderAuth"]';
+const excluded = 'form,a,article,footer,' + modalSelector +
+    ',[class*="promo" i],[class*="package" i],[class*="jackpot" i],[data-testid*="offer" i]';
+const selector = 'button,[role="button"],[role="tab"],[role="radio"],[role="switch"]';
+const labels = el => [el.getAttribute('data-currency'),el.getAttribute('aria-label'),el.getAttribute('title'),text(el),
+    ...nodes(el,'img[alt],svg[aria-label],[role="img"][aria-label]').slice(0,8).filter(visible)
+        .map(icon=>icon.getAttribute('alt') || icon.getAttribute('aria-label'))].map(clean);
+const sc = /^(?:SC|sweep(?:s|stakes)? coins?)$/i, gc = /^(?:GC|gold(?:en)? coins?)$/i;
+const unit = el => {
+    const values = labels(el);
+    const sweep = values.some(value=>sc.test(value)), gold = values.some(value=>gc.test(value));
+    return sweep===gold ? '' : sweep ? 'sc' : 'gc';
+};
+const selected = (button, item) => {
+    for (let el = button; el && item.contains(el); el = el.parentElement) {
+        for (const attr of ['aria-pressed','aria-checked','aria-selected','data-selected']) {
+            const value=el.getAttribute(attr);
+            if (value === 'true' || value === 'false') return value === 'true';
+        }
+        if (el.matches('.inactive,[data-state="inactive"]')) return false;
+        if (el.matches('.active,.selected,.is-active,[data-state="active"],[data-state="checked"]')) return true;
+    }
+    return null;
+};
+const number = '(?:[0-9]{1,3}(?:[, ][0-9]{3})+|[0-9]{1,9})(?:\\.[0-9]{1,2})?';
+const money=new RegExp('^(?:SC\\s*)?('+number+')(?:\\s*SC)?$','i');
+const read = btn => {
+    // Only the SC control's rendered subtree, never elsewhere on the page.
+    const raw=text(btn).replace(/([0-9])\s*\.\s*([0-9])/g,'$1.$2');
+    const match=money.exec(raw);
+    if (!match) return null;
+    const value=Number(match[1].replace(/[, ]/g,''));
+    return Number.isFinite(value) && value>=0 && value<=100000000 ? value : null;
+};
+const knownItem = '.FCButtonItem,.FCoins,.GCoins';
+const knownGroup = '.FCButtonSection,[data-sentry-component*="CoinSwitch" i]';
+const stateGroup = '[role="tablist"],[role="radiogroup"],[data-testid*="currency-switch" i]';
+const records = new Map();
+for (const root of nodes(document,header).slice(0,36).filter(visible)) {
+    const landmark=nodes(root,'button,a,[role="button"]').slice(0,140).some(el=>visible(el) &&
+        /^(?:coin store|free coins|daily rewards|my account|open account|inbox)$/i.test(name(el)));
+    const eligible=nodes(root,selector).slice(0,160).filter(btn=>visible(btn) && !btn.closest(excluded) &&
+        !btn.hasAttribute('formaction') && !btn.hasAttribute('data-href') &&
+        (!btn.hasAttribute('type') || btn.getAttribute('type')==='button') &&
+        !labels(btn).some(value=>/\b(?:buy|purchase|checkout|deposit|withdraw|redeem|claim|reward|offer|jackpot|wager|spin)\b/i.test(value)));
+    const sweeps=eligible.filter(btn=>unit(btn)==='sc'), gold=eligible.filter(btn=>unit(btn)==='gc');
+    for (const sweep of sweeps) for (const g of gold) {
+        let group=sweep.parentElement;
+        for (let n=0; group && !group.contains(g) && n<5; ++n) group=group.parentElement;
+        if (!group || !root.contains(group) || group===root || group.children.length>8 ||
+            eligible.filter(btn=>group.contains(btn)).length!==2) continue;
+        const item = btn => {
+            let node=btn;
+            while (node.parentElement!==group) node=node.parentElement;
+            return node;
+        };
+        const sweepsItem=item(sweep), goldItem=item(g);
+        const known=group.matches(knownGroup) || (sweepsItem.matches(knownItem) && goldItem.matches(knownItem));
+        if (!known && !landmark && !signedIn && !group.matches(stateGroup)) continue;
+        const scState=selected(sweep,sweepsItem), gcState=selected(g,goldItem);
+        if (scState===gcState) continue;
+        const mode=scState===true ? 'sc' : gcState===true ? 'gc' : '';
+        if (!mode) continue;
+        records.set(sweep,{mode,amount:mode==='sc' ? read(sweep) : null,sweep,gold:g});
+    }
+}
+const pairs=[...records.values()];
+if (!pairs.length) return null;
+const modes=[...new Set(pairs.map(pair=>pair.mode))];
+const amounts=[...new Set(pairs.filter(pair=>pair.amount!==null).map(pair=>pair.amount))];
+if (modes.length!==1 || amounts.length>1) return {conflicting:true,session:true};
+return {balance:amounts[0],session:true,mode:modes[0],pair:pairs.length===1 ? pairs[0] : null};
+"""
 
 # Yay's wallet shows a header total and separate redeemable/unplayed rows.
 # All evidence is visible account UI on the existing authenticated origin.
@@ -909,14 +989,35 @@ const linked = candidates.filter(entry=>entry.linked);
 const walletControls = linked.length ? linked : candidates;
 """
 
-_YAY_PASSIVE = _YAY_WALLET_SCOPE + r"""
+# Pair fallback for display-only switching; never use passive discovery
+# behind overlays as permission to click. Restore the original view after read.
+_YAY_COIN_HEADER_SNAPSHOT = _PAGE_GUARD + r"""
+if (signedOut || !/^\/(?:lobby\/?)?$/i.test(location.pathname) ||
+    visibleOne(modalSelector + ',[data-sentry-component="CoinStoreDialog"],[class*="CoinStoreModal" i],[class*="coin-store-modal" i]'))
+    return null;
+const result = (()=>{ __YAY_PAIR__ })();
+if (!result?.mode || result.conflicting || !result.pair) return null;
+const control=el => {
+    if (!el.matches('button,[role="tab"],[role="radio"],[role="switch"]') || el.disabled ||
+        el.getAttribute('aria-disabled')==='true') return null;
+    const rect=el.getBoundingClientRect();
+    const hit=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+    return hit && el.contains(hit) ? el : null;
+};
+return {selected:result.mode,balance:result.balance ?? null,sc:control(result.pair.sweep),gc:control(result.pair.gold)};
+""".replace("__YAY_PAIR__", _YAY_PAIR)
+
+
+_YAY_PASSIVE = (_YAY_WALLET_SCOPE + r"""
+if (signedOut || !/^\/(?:lobby\/?|rewards\/?|daily-bonus\/?)?$/i.test(location.pathname)) return null;
+const paired = (()=>{ __YAY_PAIR__ })();
+if (paired) return paired;
 const values = [...new Set(walletControls.map(entry=>entry.value).filter(value=>value!==null))];
 // Only a compact currency-identified control with a corroborating label,
 // nearby paired GC control, or known wallet dropdown can establish a read.
-if (signedOut || !/^\/(?:lobby\/?|rewards\/?|daily-bonus\/?)?$/i.test(location.pathname)) return null;
 return values.length===1 ? {balance:values[0],session:true} :
     values.length>1 ? {conflicting:true,session:true} : null;
-"""
+""").replace("__YAY_PAIR__", _YAY_PAIR)
 
 _YAY_WALLET = _PAGE_GUARD + _YAY_WALLET_SCOPE + r"""
 const open = panels.filter(visible);
@@ -1052,7 +1153,8 @@ def configure_balance_gatherer(catalog, sink, event_sink=None):
     _event_sink = event_sink
 
 
-def _emit_wallet_event(event, site):
+def emit_casino_event(event, site):
+    """Publish a fixed event code, never arbitrary browser text."""
     if _event_sink is not None:
         try:
             _event_sink(event, site)
@@ -1061,16 +1163,19 @@ def _emit_wallet_event(event, site):
             pass
 
 
+_emit_wallet_event = emit_casino_event
+
+
 def configure_claim_countdown_sink(sink):
     """Register the private dashboard's trusted post-claim timer sink."""
     global _claim_countdown_sink
     _claim_countdown_sink = sink
 
 
-def record_yay_claim_countdown(value):
-    # Accept normalized known-site timers, never a Discord message or DOM URL.
+def record_claim_countdown(site, value):
+    """Save a normalized timer from an explicitly supported casino module."""
     sink = _claim_countdown_sink
-    if not sink or not isinstance(value, str):
+    if not sink or site not in {"yaycasino", "funrize"} or not isinstance(value, str):
         return
     digits = value.split(":")
     if (len(digits) != 3 or not 2 <= len(digits[0]) <= 3 or
@@ -1083,9 +1188,13 @@ def record_yay_claim_countdown(value):
     remaining = hours * 3600 + minutes * 60 + seconds
     if remaining:
         try:
-            sink("yaycasino", int(time.time()) + remaining)
+            sink(site, int(time.time()) + remaining)
         except Exception as error:
-            LOG.warning("[Balances] Yay countdown observation skipped (%s)", type(error).__name__)
+            LOG.warning("[Countdowns] %s observation skipped (%s)", site, type(error).__name__)
+
+
+def record_yay_claim_countdown(value):
+    record_claim_countdown("yaycasino", value)
 
 
 def manual_balance_site(command):
@@ -1115,6 +1224,7 @@ const prior = arguments[3] === true;
 if (signedOut || typeof lobby !== 'string' ||
     !/^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/.test(lobby)) return null;
 const path = location.pathname.replace(/\/+$/, '') || '/';
+const isLobby = path===lobby || (expected==='yaycasino.com' && [path,lobby].every(p=>p==='/' || p==='/lobby'));
 const layers = nodes(document, modalSelector +
     ',[data-sentry-component="CoinStoreDialog"],[data-testid="coin-store-modal"],.new-coin-store-dialog,.coin-store-modal')
     .slice(0,45).filter(visible);
@@ -1139,7 +1249,8 @@ const storeLayer = el => expected==='winbonanza.com' &&
         .some(value=>/^(?:coin store|free coins|daily rewards)$/i.test(value));
 const terminal = /(?:^|\/)(?:daily[-_](?:bonus|rewards?)|promotions?|rewards?|coin[-_]store|bonuses|bonus)(?:\/[a-z0-9_-]+)?$/i.test(path);
 const memberHeader = 'header,nav,[role="banner"],[data-sentry-component="HeaderAuth"],[class*="headerAuth" i],[class*="navbar" i]';
-const account = signedIn || nodes(document, memberHeader).slice(0,28).some(root=>visible(root) &&
+const yayPair = (()=>{ __YAY_PAIR__ })();
+const account = signedIn || yayPair?.session || nodes(document, memberHeader).slice(0,28).some(root=>visible(root) &&
     nodes(root,'button,a,[role="button"]').slice(0,130).some(el=>visible(el) && /^(?:inbox|my profile|my account)$/i.test(name(el)))) ||
     (expected==='winbonanza.com' && path===lobby &&
         visibleOne('button[data-testid="coin-store-entry"],button.coin-store-button') &&
@@ -1150,15 +1261,15 @@ const gameplay = /\/(?:game|games|play|sportsbook|bet)(?:\/|$)/i.test(path);
 // Lone Star can leave a reward receipt over its still-rendered SC header.
 const mayStay = !unsafeModal && ((expected==='lonestarcasino.com' && path===lobby && rewardView) ||
     (expected==='funrize.com' && path==='/promotions') || (expected==='daracasino.com' && path===lobby));
-const move = !gameplay && !mayStay && (account || prior) && (rewardView || (path!==lobby && terminal && layers.length===0));
+const move = !gameplay && !mayStay && (account || prior) && (rewardView || (!isLobby && terminal && layers.length===0));
 if (action==='return') {
     if (!move) return false;
     setTimeout(()=>location.assign(lobby),0);
     return true;
 }
-return {account:!!account, move:!!move, lobby:path===lobby, rewards:rewardView,
+return {account:!!account, move:!!move, lobby:isLobby, rewards:rewardView,
     ready:document.readyState!=='loading', documentEpoch:performance.timeOrigin};
-"""
+""".replace("__YAY_PAIR__", _YAY_PAIR)
 _CHECKPOINT_MAX_AGE = 180.0
 _STABLE_DOM_HOSTS = frozenset({"sportzino.com", "zulacasino.com", "americanluck.com", "spree.com", "fortunewheelz.com", "taofortune.com"})
 
@@ -1324,7 +1435,8 @@ const prior = arguments[3] === true;
 if (typeof path !== 'string' || !/^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/.test(path) || signedOut ||
     /\/(?:game|play|bet|sportsbook)(?:\/|$)/i.test(location.pathname)) return null;
 const cleanPath = p=>p.replace(/\/+$/, '') || '/';
-const isLobby = cleanPath(location.pathname) === path;
+const isLobby = cleanPath(location.pathname) === path || (expected==='yaycasino.com' &&
+    [cleanPath(location.pathname),path].every(p=>p==='/' || p==='/lobby'));
 const signed = signedIn || (expected==='yaycasino.com' && visibleOne('.FCDropDown .FCDropDownContainer'));
 const promoSelector = modalSelector + ',[data-testid*="promotion-modal" i],[data-testid*="offer-popup" i],' +
     '[class*="promo-modal" i],[class*="promotion-modal" i],[class*="promo-popup" i],[class*="popup-overlay" i]';
@@ -1573,7 +1685,15 @@ def _recover_lobby_wallet(site, driver, lobby, values, *, checkpoint=None, pause
     if site in {"yaycasino", "realprize", "lonestar", "fortunecoins"} and moved:
         if site == "yaycasino":
             specific, conflict = _read_yay_wallet(driver, lobby), False
-        elif site in {"realprize", "lonestar"}:
+        elif site == "lonestar":
+            from lonestarAPI import read_wallet
+            specific, status = read_wallet(driver, pause=pause)
+            if status in {"protected", "overlay"}:
+                return {}, False
+            conflict = status == "conflict"
+            if status == "fallback":
+                specific, conflict = _read_realprize_wallet(driver, lobby)
+        elif site == "realprize":
             specific, conflict = _read_realprize_wallet(driver, lobby)
         else:
             specific, conflict = _read_fortune_wins_wallet(driver, lobby)
@@ -1680,6 +1800,19 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
             if state in {"protected", "overlay", "conflict"}:
                 _emit_wallet_event({"protected": "wallet_protected", "overlay": "wallet_funrize_overlay",
                                     "conflict": "wallet_conflicting"}[state], site)
+                return
+        # The Prize-style lobby can render both GC and SC under one
+        # shared button. Inspect its selected display before navigation.
+        if site == "lonestar":
+            from lonestarAPI import read_wallet
+            amounts, state = read_wallet(driver)
+            if state in {"protected", "overlay", "conflict"}:
+                _emit_wallet_event({"protected": "wallet_protected", "overlay": "wallet_no_read",
+                                    "conflict": "wallet_conflicting"}[state], site)
+                return
+            if "balance" in amounts:
+                event = "wallet_both" if len(amounts) == 2 else "wallet_account"
+                _emit_wallet_event("wallet_not_tracked" if sink(site, **amounts) is False else event, site)
                 return
         if checkpoint is not None and checkpoint.post_claim:
             prepared = _prepare_post_claim_wallet(site, driver, lobby, checkpoint)

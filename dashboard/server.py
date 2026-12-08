@@ -26,6 +26,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv.parser import parse_stream
 
+from casino_credentials import MAX_ENV_BYTES, credential_env_path
+
 from .live_log import LiveLog
 from .update_api import UpdateRequestError, queue_update, update_status
 
@@ -70,7 +72,7 @@ LEDGER_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 LEDGER_AMOUNT = re.compile(r"[0-9]{1,8}(?:\.[0-9]{1,2})?\Z")
 COUNTDOWNS_CHART = {"id": "countdowns", "type": "countdowns", "zone": "bottom",
                     "pinned": False, "include_overrides": False}
-MAX_ENV = 256 * 1024
+MAX_ENV = MAX_ENV_BYTES
 MAX_BALANCE = Decimal("100000000.00")
 BALANCE_PRECISION = Decimal("0.01")
 MOVEMENT_PERIODS = {"day": 1, "week": 7, "month": 30}
@@ -419,7 +421,7 @@ class Dashboard:
         self._origin, self._expected_host = _origin_and_host(
             os.getenv("DASHBOARD_ORIGIN", f"http://127.0.0.1:{self._port}")
         )
-        self._env_path = Path(os.getenv("DASHBOARD_ENV_PATH", ".env"))
+        self._env_path = credential_env_path()
         self._state_path = Path(os.getenv("DASHBOARD_STATE_PATH", "dashboard-state.json"))
         self._name = os.getenv("DASHBOARD_NAME", "Drake").strip()[:80] or "Drake"
         invite = os.getenv("DASHBOARD_DISCORD_INVITE", "").strip()
@@ -654,7 +656,13 @@ class Dashboard:
     def _keys_for(self, site):
         key = site["id"]
         if key in self._credential_keys:
-            return self._credential_keys[key]
+            keys = self._credential_keys[key]
+            if keys:
+                return keys
+            # Catalog-only entries may store notes privately, but no integration
+            # reads these credentials or signs into an unsupported site.
+            digest = hashlib.sha256(key.encode()).hexdigest()[:24].upper()
+            return (f"CC_REFERENCE_{digest}_LOGIN",)
         if key.startswith("custom-") and re.fullmatch(r"custom-[a-f0-9]{16}", key):
             return ("CC_CUSTOM_" + key.removeprefix("custom-").upper() + "_LOGIN",)
         return ()
@@ -672,6 +680,7 @@ class Dashboard:
                     **{name: site.get(name) for name in ("id", "name", "url", "mode", "note", *DATA_FIELDS)},
                     "supported": site["id"] in self._catalog and site.get("supported", True),
                     "credential_key": keys[0] if keys else None,
+                    "credentials_used_by_bot": bool(self._credential_keys.get(site["id"])),
                     "credentials_configured": bool(keys) and all(configured.get(key, False) for key in keys),
                 })
             return {

@@ -5,6 +5,7 @@
 
 
 from balance_gatherer import checkpoint_wallet
+from casino_credentials import read_login
 import os
 import asyncio
 import discord
@@ -25,7 +26,7 @@ async def authenticate_chumba(driver, bot, channel):
     try:
         driver.maximize_window()
         # Load environment variables for login
-        creds = os.getenv("CHUMBA")
+        creds = read_login("CHUMBA")
         if not creds:
             await channel.send("CHUMBA credentials not found in environment variables.")
             return False

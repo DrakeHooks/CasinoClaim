@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import balance_gatherer as wallet
+import lonestarAPI as lonestar
 from dashboard.catalog import CATALOG
 
 CHROMIUM = os.getenv("BALANCE_CHROMIUM") or shutil.which("chromium")
@@ -36,8 +37,15 @@ class SemanticRuntimeTests(unittest.TestCase):
                     on_lobby = False
                     visits = []
 
-                    def execute(script, hostname, *args):
+                    def execute(script, *parameters):
                         nonlocal on_lobby
+                        if site == "lonestar":
+                            if script == lonestar._STATE_SCRIPT:
+                                self.assertEqual(parameters, ("wallet",))
+                                return {"state": "fallback"}
+                            if not parameters:  # same-origin, signed-in access observation
+                                return {"title": "Lone Star Casino", "body": "Lobby"}
+                        hostname, *args = parameters
                         self.assertEqual(hostname, host)
                         if script != wallet._RECOVERY_SNAPSHOT:
                             return {}
@@ -47,6 +55,7 @@ class SemanticRuntimeTests(unittest.TestCase):
                             self.assertTrue(prior)
                             visits.append(expected_path)
                             on_lobby = True
+                            driver.current_url = url
                             return True
                         if action != "read":
                             return None
@@ -54,7 +63,7 @@ class SemanticRuntimeTests(unittest.TestCase):
                                 "path": path if on_lobby else "/rewards",
                                 "values": {"balance": 8.12, "redeemable": 1.75} if on_lobby else {}}
 
-                    driver = Mock()
+                    driver = Mock(current_url=f"https://{host}/rewards")
                     driver.execute_script.side_effect = execute
                     wallet.capture_balance(site, driver)
                     self.sink.assert_called_once_with(site, balance=8.12, redeemable=1.75)

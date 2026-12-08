@@ -79,7 +79,7 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
             return PNG
         self.sb.driver.get_screenshot_as_png.side_effect = capture
         with patch.multiple(
-            api, SB=MagicMock(return_value=self.sb), SPORTZINO_CRED="test@example.test:fixture",
+            api, SB=MagicMock(return_value=self.sb), read_login=lambda _: "test@example.test:fixture",
             _login=MagicMock(side_effect=RuntimeError("fixture crash")),
         ):
             await api.Sportzino(None, None, self.channel)
@@ -94,7 +94,7 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(outcome=outcome):
                 self.messages.clear()
                 with patch.multiple(
-                    api, SB=MagicMock(return_value=self.sb), SPORTZINO_CRED="person@example.test:fixture",
+                    api, SB=MagicMock(return_value=self.sb), read_login=lambda _: "person@example.test:fixture",
                     _login=MagicMock(return_value={"status": outcome, "reason": "fixture"}),
                 ):
                     await api.Sportzino(None, None, self.channel)
@@ -110,7 +110,7 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
             return {"status": "login_pending", "reason": "fixture"}
 
         with patch.multiple(
-            api, SB=MagicMock(return_value=self.sb), SPORTZINO_CRED="person@example.test:fixture",
+            api, SB=MagicMock(return_value=self.sb), read_login=lambda _: "person@example.test:fixture",
             _login=MagicMock(side_effect=lose_origin),
         ):
             await api.Sportzino(None, None, self.channel)
@@ -138,7 +138,7 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
         ])
 
     async def test_missing_credentials_gives_status_instead_of_silence(self):
-        with patch.multiple(api, SB=MagicMock(), SPORTZINO_CRED=""):
+        with patch.multiple(api, SB=MagicMock(), read_login=lambda _: ""):
             await api.Sportzino(None, None, self.channel)
             api.SB.assert_not_called()
         self.assertEqual(self.messages, [
@@ -157,7 +157,7 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
 
     def ready_worker(self, result):
         return patch.multiple(
-            api, SB=MagicMock(return_value=self.sb), SPORTZINO_CRED="test@example.test:fixture",
+            api, SB=MagicMock(return_value=self.sb), read_login=lambda _: "test@example.test:fixture",
             _login=MagicMock(return_value={"status": "authenticated"}),
             _page_snapshot=MagicMock(return_value={"url": "https://sportzino.com/"}),
             _handle_cookie_consent=MagicMock(), _close_popups_before_rewards=MagicMock(),
@@ -165,7 +165,7 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
             _rewards_dialog_open=MagicMock(return_value=True),
             _current_state=MagicMock(return_value={"status": "ready"}),
             _daily_claim_observation=MagicMock(return_value={}),
-            reward_success_signatures=MagicMock(return_value=set()),
+            _daily_receipts=MagicMock(return_value=set()),
             _click_daily_collect=MagicMock(return_value={"score": 99}),
             _wait_for_claim_result=MagicMock(side_effect=result),
         )

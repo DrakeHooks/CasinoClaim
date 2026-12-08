@@ -2,13 +2,15 @@
 # Casino Claim 2
 # Funrize API (always open modal; try Collect first; then report countdown; no false “claimed”)
 
-from balance_gatherer import checkpoint_wallet
+from balance_gatherer import checkpoint_wallet, record_claim_countdown
 import os
 import io
 import asyncio
+import time
 import discord
 from urllib.parse import urlsplit
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from typing import Optional, Iterable
 
 from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
@@ -24,7 +26,6 @@ from selenium.common.exceptions import TimeoutException, ElementClickIntercepted
 # Config & Constants
 # ───────────────────────────────────────────────────────────
 load_dotenv()
-FUNRIZE_CRED = os.getenv("FUNRIZE")  # "username:password"
 
 SITE_URL  = "https://funrize.com"
 STORE_URL = "https://funrize.com/promotions"
@@ -129,6 +130,42 @@ def read_funrize_modal_countdown(driver) -> Optional[str]:
     return pick_funrize_timer(_surface(driver, "modal").get("timers"))
 
 
+async def _send_countdown(channel, timer):
+    # Do not depend on the configured Discord channel echo to fill the dashboard.
+    record_claim_countdown("funrize", timer)
+    print("[Funrize] Observed the daily reward countdown.")
+    await channel.send(f"Next Funrize Bonus Available in: {timer}")
+
+
+async def _report_countdown(driver, channel, *, tries=1, prior=None, page_first=False):
+    """Report a scoped daily timer only after the claim attempt has been handled."""
+    readers = (read_funrize_page_countdown, read_funrize_modal_countdown) if page_first else (
+        read_funrize_modal_countdown, read_funrize_page_countdown)
+    timer = None
+    for i in range(tries):
+        if i:
+            await asyncio.sleep(0.3)
+        if _surface(driver, "popup").get("state") in {"protected", "login"}:
+            return False
+        timer = next((value for read in readers if (value := read(driver))), None)
+        if timer:
+            break
+    if not timer and prior is not None:
+        # The modal can replace the card when the card timer is already known.
+        # Account for the time spent waiting for its Collect control.
+        observation, observed_at = prior
+        hours, minutes, seconds = map(int, observation.split(":"))
+        remaining = hours * 3600 + minutes * 60 + seconds - int(time.monotonic() - observed_at)
+        if remaining > 0:
+            hours, rest = divmod(remaining, 3600)
+            minutes, seconds = divmod(rest, 60)
+            timer = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+    if not timer:
+        return False
+    await _send_countdown(channel, timer)
+    return True
+
+
 async def _settle_promotions(driver):
     """Dismiss only unique, frontmost non-claim offers, once per visible control."""
     clicked = set()
@@ -150,10 +187,13 @@ async def _settle_promotions(driver):
     return _surface(driver, "popup").get("state") not in {"protected", "login", "promotion", "overlay"}
 
 
-async def _after_popup_check(driver, channel):
+async def _after_popup_check(driver, channel, *, report_timer=False):
     if await _settle_promotions(driver):
         return True
     if not await _report_access_stop(driver, channel):
+        # Reading a rendered daily card is distinct from attempting Collect.
+        if report_timer:
+            await _report_countdown(driver, channel)
         await _send_unverified(driver, channel)
     return False
 
@@ -281,9 +321,11 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
     if _surface(driver, "popup").get("state") == "login":
         await _fall_back_to_login(ctx, driver, channel, _allow_login)
         return
-    if not await _after_popup_check(driver, channel):
+    if not await _after_popup_check(driver, channel, report_timer=True):
         return
 
+    page_cd = read_funrize_page_countdown(driver)
+    prior = (page_cd, time.monotonic()) if page_cd else None
     # 1) Open the verified daily card, even if it already shows a timer.
     opened = False
     try:
@@ -294,19 +336,21 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             return
         # Record session context only. Scan after the final Discord result.
         checkpoint_wallet("funrize", driver)
-        if not await _after_popup_check(driver, channel):
+        if not await _after_popup_check(driver, channel, report_timer=True):
             return
         safe_click(driver, card)
         opened = True
         await asyncio.sleep(1.0)
     except TimeoutException:
-        # If card isn't found, we might be logged out. Fall back to login flow.
+        # A missing click target does not erase a positively identified daily timer.
+        if await _report_access_stop(driver, channel) or await _report_countdown(driver, channel, tries=4, prior=prior):
+            return
         await _fall_back_to_login(ctx, driver, channel, _allow_login)
         return
 
     # 2) Try to click a Collect button in the modal first (primary goal)
     if opened:
-        if await _report_access_stop(driver, channel) or not await _after_popup_check(driver, channel):
+        if await _report_access_stop(driver, channel) or not await _after_popup_check(driver, channel, report_timer=True):
             return
         clicked = try_click_any_xpath(driver, COLLECT_XPATHS, timeout_each=5)
         if clicked:
@@ -316,37 +360,26 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
                 # If modal didn't close, give it a moment and proceed
                 await asyncio.sleep(0.7)
 
-            if await _report_access_stop(driver, channel) or not await _after_popup_check(driver, channel):
+            if await _report_access_stop(driver, channel) or not await _after_popup_check(driver, channel, report_timer=True):
                 return
 
             # Light sanity check: if modal countdown is *still* visible, assume not claimable
             modal_cd = read_funrize_modal_countdown(driver)
             if modal_cd:
-                await channel.send(f"Next Funrize Bonus Available in: {modal_cd}")
+                await _send_countdown(channel, modal_cd)
                 return
 
             # Otherwise, treat as claimed
             await channel.send("Funrize Daily Bonus Claimed!")
             await send_screenshot(channel, driver)
             # The card timer can still be useful after a successful collect.
-            for _ in range(4):
-                if page_cd := read_funrize_page_countdown(driver):
-                    await channel.send(f"Next Funrize Bonus Available in: {page_cd}")
-                    break
-                await asyncio.sleep(0.25)
+            await _report_countdown(driver, channel, tries=8, page_first=True)
             return
 
     # 3) No Collect found/clickable → report the most specific countdown we can see
     if await _report_access_stop(driver, channel):
         return
-    modal_cd = read_funrize_modal_countdown(driver)
-    if modal_cd:
-        await channel.send(f"Next Funrize Bonus Available in: {modal_cd}")
-        return
-
-    page_cd = read_funrize_page_countdown(driver)
-    if page_cd:
-        await channel.send(f"Next Funrize Bonus Available in: {page_cd}")
+    if await _report_countdown(driver, channel, tries=8, prior=prior):
         return
 
     # 4) Try the login fallback at most once per run.
@@ -356,11 +389,12 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
 # Login then retry flow
 # ───────────────────────────────────────────────────────────
 async def funrize_casino(ctx, driver, channel):
-    if not FUNRIZE_CRED:
+    credentials = read_login("FUNRIZE")
+    if not credentials:
         await channel.send("Funrize credentials not found in environment variables.")
         return
 
-    username, password = FUNRIZE_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     if await _report_access_stop(driver, channel, before_navigation=True):
         return
@@ -420,13 +454,9 @@ async def check_funrize_countdown(ctx, driver, channel):
     await asyncio.sleep(2)
     if await _report_access_stop(driver, channel):
         return
-    if not await _after_popup_check(driver, channel):
+    if not await _after_popup_check(driver, channel, report_timer=True):
         return
-    for _ in range(5):
-        timer = read_funrize_page_countdown(driver) or read_funrize_modal_countdown(driver)
-        if timer:
-            await channel.send(f"Next Funrize Bonus Available in: {timer}")
-            return
-        await asyncio.sleep(0.3)
+    if await _report_countdown(driver, channel, tries=8, page_first=True):
+        return
     await channel.send("Funrize: No countdown found.")
     await send_screenshot(channel, driver)

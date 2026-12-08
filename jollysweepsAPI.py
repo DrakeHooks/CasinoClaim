@@ -9,6 +9,7 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -22,7 +23,6 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException,
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-JOLLYSWEEPS_CRED = os.getenv("JOLLYSWEEPS")  # format "username:password"
 
 SITE_URL = "https://jollysweeps.com"
 LOGIN_URL = "https://jollysweeps.com/login"
@@ -115,11 +115,12 @@ async def _send_screenshot(channel, driver, message, filename):
 # ───────────────────────────────────────────────────────────
 
 async def jollysweeps_casino(ctx, driver, channel):
-    if not JOLLYSWEEPS_CRED:
+    credentials = read_login("JOLLYSWEEPS")
+    if not credentials:
         await channel.send("❌ Missing `JOLLYSWEEPS` as 'email:password' in your .env.")
         return
 
-    username, password = JOLLYSWEEPS_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[Jolly Sweeps] Navigating to site...")
     driver.get(SITE_URL)

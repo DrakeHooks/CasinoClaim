@@ -84,11 +84,12 @@ volume. Run the commands on the bot host, not on your laptop.
 
 - **Credentials** are write-only in the dashboard. Managed site logins write
   only their catalogued keys to dashboard-secrets/.env, the overlay's
-  authoritative .env. For changes to take effect, recreate **casino-bot** with
-  both Compose files; restarting an existing container does not reload
-  env_file. No credentials are copied into dashboard-state.json or returned
-  to the browser. Custom site credentials can be stored for reference but
-  are never used by the bot to sign in or submit anything.
+  authoritative .env. Each integration reads new values on its next run,
+  with no restart. An existing signed-in browser session may still be reused;
+  sign out of that session before switching accounts. No credentials are
+  copied into dashboard-state.json or returned
+  to the browser. Credentials for sites without a managed login can be stored for reference;
+  the bot never submits them.
 - **Settings** is where you edit the scheduler configuration. It writes
   existing settings to /config/config.toml. The bot reloads
   it from disk; it does not accept raw TOML or arbitrary environment variables
