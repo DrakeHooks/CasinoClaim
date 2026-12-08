@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/workbench.css">
   <link rel="stylesheet" href="/appearance.css">
+  <link rel="stylesheet" href="/rain-glass.css">
+  <script defer src="/rain-glass.js"></script>
   <link rel="stylesheet" href="/performance-widgets.css">
   <script defer src="/performance-widgets.js"></script>
   <script defer src="/settings.js"></script>
@@ -18,7 +20,7 @@
   <header class="shell mast ledger-mast">
   <a class="brand" href="/" aria-label="CasinoClaim dashboard">CasinoClaim</a>
   <nav class="section-nav" aria-label="Primary"><a href="/">Dashboard</a><a href="/redemptions">Redemptions</a><a href="/settings" aria-current="page">Settings</a></nav>
-  <div class="mast-tools"><div class="repo-link"><span class="release">v0.6.14</span><a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.11 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg></a></div></div>
+  <div class="mast-tools"><div class="repo-link"><span class="release">v0.6.15</span><a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.11 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg></a></div></div>
 </header>
   <main id="main" class="shell settings-page" tabindex="-1">
     <header class="dashboard-head"><div><h1>Settings</h1><p>Appearance, dashboard behavior, and bot controls.</p></div></header>
@@ -59,6 +61,7 @@
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="cloud-study"><span class="appearance-card"><span class="appearance-preview" data-palette="cloud-study" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Cloud Study</span><small class="appearance-palette-detail">Chalk · blue-gray</small></span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="moss-station"><span class="appearance-card"><span class="appearance-preview" data-palette="moss-station" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Moss Station</span><small class="appearance-palette-detail">Olive · pale brass</small></span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="rain-on-glass"><span class="appearance-card"><span class="appearance-preview" data-palette="rain-on-glass" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Rain on Glass</span><small class="appearance-palette-detail">Deep teal · mist</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="rain-glass-live"><span class="appearance-card"><span class="appearance-preview" data-palette="rain-glass-live" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Rain on Glass Live</span><small class="appearance-palette-detail">Graphite · moving rain</small></span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="dusk-film"><span class="appearance-card"><span class="appearance-preview" data-palette="dusk-film" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Dusk Film</span><small class="appearance-palette-detail">Damson · gold</small></span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="oat-ink"><span class="appearance-card"><span class="appearance-preview" data-palette="oat-ink" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Oat &amp; Ink</span><small class="appearance-palette-detail">Ivory · navy</small></span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="mint-console"><span class="appearance-card"><span class="appearance-preview" data-palette="mint-console" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Mint Console</span><small class="appearance-palette-detail">Mint · cobalt</small></span></label>
@@ -101,6 +104,10 @@
           </label>
           <p class="appearance-sample" aria-hidden="true"><span>Balance overview</span><br><b>1,284.50 SC</b></p>
           <button type="button" id="appearance-reset" class="layout-button">Restore defaults</button>
+        </div>
+        <div id="rain-motion" class="rain-motion" hidden>
+          <label><input id="rain-pause" type="checkbox" aria-describedby="rain-motion-hint"> Pause rain animation</label>
+          <p id="rain-motion-hint">Keeps the glass and still droplets. Device Reduce Motion always takes precedence.</p>
         </div>
         <p id="appearance-note" class="appearance-caption" role="status">Saved in this browser.</p>
       </div>

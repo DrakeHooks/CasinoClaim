@@ -119,6 +119,19 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(binary[:4], b"wOF2")
         self.assertEqual(self.request("GET", "/appearance.js", header=False)[0], 401)
 
+    def test_rain_glass_assets_are_local_and_authenticated(self):
+        for resource, mime in (("/rain-glass.js", "text/javascript"), ("/rain-glass.css", "text/css")):
+            with self.subTest(resource=resource):
+                self.assertEqual(self.request("GET", resource, header=False)[0], 401)
+                status, headers, body = self.request("GET", resource)
+                self.assertEqual(status, 200)
+                self.assertTrue(headers["Content-Type"].startswith(mime))
+                self.assertTrue(body)
+        for route in ("/", "/settings", "/redemptions"):
+            html = self.request("GET", route)[2]
+            self.assertIn(b'/rain-glass.js', html)
+            self.assertIn(b'/rain-glass.css', html)
+
     def test_public_feeds_require_dashboard_auth_and_origin(self):
         fixture = {"updated_at": None, "refreshing": True, "news": [], "freebies": [], "sources": []}
         with patch("dashboard.server.public_feed_state", return_value=fixture) as snapshot:

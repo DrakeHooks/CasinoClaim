@@ -211,3 +211,8 @@ Sources are curated public feeds. Readers only visit a publisher if they
 click its article. The bot does not log in to check, buy, or claim offers
 from either panel. A public post does not prove a reward is still available,
 eligible for your account, or offered in your region.
+
+**Rain on Glass Live** is an opt-in gray palette in Settings → Appearance.
+The rain is rendered in the browser without downloaded imagery or a weather
+connection. Pause the animation to keep the still droplets. The theme also
+honors the device's Reduce Motion setting and stops animating in hidden tabs.

@@ -1,0 +1,49 @@
+/* Rain is an opt-in window behind the dashboard, never an interactive layer. */
+:root[data-theme="rain-glass-live"] .workspace-page {
+  position: relative;
+  isolation: isolate;
+  background:
+    radial-gradient(ellipse at 28% 0%, #4d5155 0%, #424549 42%, transparent 71%),
+    radial-gradient(ellipse at 86% 42%, #484c50 0%, transparent 61%),
+    linear-gradient(166deg, #3f4246 0%, #2c2e32 50%, #242629 100%);
+  background-attachment: fixed;
+}
+:root[data-theme="rain-glass-live"] .rain-glass {
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.rain-glass canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+:root[data-theme="rain-glass-live"] .workspace-page :is(.widget, .settings-panel) {
+  background: linear-gradient(155deg, #303337fa 0%, #2b2e32fa 45%, #272a2efc 100%);
+  border-color: #55595e;
+  box-shadow: inset 0 1px 0 #ffffff16, inset 0 -1px 0 #0004, 0 4px 12px #12131528;
+}
+:root[data-theme="rain-glass-live"] .workspace-page :is(.widget, .settings-panel):focus-within { border-color:#72777d; }
+:root[data-theme="rain-glass-live"] :is(.mast, .dashboard-head, .ledger-intro, .settings-jumps) {
+  text-shadow: 0 1px 4px #131516aa;
+}
+:root[data-theme="rain-glass-live"] :is(.dashboard-head, .ledger-intro) :is(button, a),
+:root[data-theme="rain-glass-live"] .settings-jumps a:focus-visible { text-shadow: none; }
+:root[data-theme="rain-glass-live"] .section-nav a[aria-current] { color: var(--ink); }
+:root[data-theme="rain-glass-live"] .workbench.is-editing .widget { border-style: dashed; }
+:root[data-theme="rain-glass-live"] .workbench.is-editing .widget[data-locked="true"] { border-style: solid; }
+[data-palette="rain-glass-live"] {
+  background:
+    radial-gradient(ellipse at 78% 28%, #ecedf1a0 0 .7px, #16191c 1.5px, transparent 2.3px),
+    radial-gradient(ellipse at 62% 63%, #e9eef2a0 0 .5px, #171a1d70 1.4px, transparent 1.9px),
+    radial-gradient(ellipse at 48% 20%, #edf3faa0 0 .6px, #12141799 1.2px, transparent 2px),
+    linear-gradient(150deg,#5c6065,#2c2e32);
+}
+.rain-motion { margin-top:12px; padding:8px 10px; border:1px solid var(--line); border-radius:7px; background:var(--wash); }
+.rain-motion label { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; }
+.rain-motion input { accent-color:var(--accent); }
+.rain-motion p { margin-top:3px; color:var(--muted); font-size:11px; }
+@media (prefers-reduced-motion: reduce) {
+  .rain-glass [data-rain-moving] { display: none; }
+}
+@media print {
+  .rain-glass, .rain-motion { display: none !important; }
+}

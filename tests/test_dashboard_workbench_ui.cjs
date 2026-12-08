@@ -344,7 +344,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
 
     await page.waitForSelector('.appearance-panel:not([hidden])');
     assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');
-    assert.equal((await page.$$('[name=dashboard-theme]')).length, 29);
+    assert.equal((await page.$$('[name=dashboard-theme]')).length, 30);
     assert.equal((await page.$$('#dashboard-font option')).length, 10);
     const paletteIssues = await page.evaluate(() => {
       function luminance(hex) {
@@ -413,9 +413,65 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.equal(await page.$eval('#dashboard-preferences [name=clock]',e=>e.value),'12');
     await page.click('#dashboard-preferences button');
     assert.equal(await page.$eval('#dashboard-preferences [name=refresh]',e=>e.value),'standard');
+    // Hand-painted rain must stay behind controls, stop on demand, and leave
+    // the existing static Rain on Glass theme untouched.
+    await page.click('label:has([value=rain-on-glass])');
+    assert.equal(await page.$('.rain-glass'),null);
+    await page.click('label:has([value=rain-glass-live])');
+    await page.waitForSelector('.rain-glass[data-motion=playing] [data-rain-moving]');
+    await page.waitForSelector('[data-rain-moving][data-rain-visible=true]');
+    const renderedRain = await page.evaluate(() => {
+      const pane = document.querySelector('.rain-glass');
+      const canvas = pane.querySelector('[data-rain-still]');
+      const pixels = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+      return {painted:pixels.some((alpha,i)=>i%4===3 && alpha>0),
+        budget:canvas.width*canvas.height, pointer:getComputedStyle(pane).pointerEvents,
+        hidden:pane.getAttribute('aria-hidden')};
+    });
+    assert.equal(renderedRain.painted,true);
+    assert(renderedRain.budget <= 1700000);
+    assert.equal(renderedRain.pointer,'none');
+    assert.equal(renderedRain.hidden,'true');
+    await page.click('#rain-pause');
+    await page.waitForSelector('.rain-glass[data-motion=paused]');
+    assert.equal(await page.$eval('[data-rain-moving]',e=>e.dataset.rainVisible),'false');
+    await page.goto(origin + '/', {waitUntil:'networkidle0'});
+    await page.waitForSelector('.rain-glass[data-motion=paused]');
+    assert.equal(await page.$eval('html',e=>e.dataset.theme),'rain-glass-live');
+    assert.equal(await page.$eval('html',e=>e.dataset.rainPaused),'true');
+    if (process.env.RAIN_SCREENSHOT) await page.screenshot({path:process.env.RAIN_SCREENSHOT});
+    await page.goto(origin + '/redemptions', {waitUntil:'networkidle0'});
+    await page.waitForSelector('.rain-glass[data-motion=paused]');
+    await page.goto(origin + '/settings', {waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('#rain-pause',e=>e.checked),true);
+    await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}]);
+    await page.click('#rain-pause');
+    assert.equal(await page.$eval('.rain-glass',e=>e.dataset.motion),'paused');
+    await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'no-preference'}]);
+    await page.waitForSelector('.rain-glass[data-motion=playing]');
+    await page.evaluate(() => {
+      Object.defineProperty(document,'hidden',{value:true,configurable:true});
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal(await page.$eval('.rain-glass',e=>e.dataset.motion),'paused');
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForSelector('.rain-glass[data-motion=playing]');
+    await page.setViewport({width:350,height:790,isMobile:true,hasTouch:true,deviceScaleFactor:3});
+    await page.goto(origin + '/', {waitUntil:'networkidle0'});
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.waitForSelector('.rain-glass[data-motion=playing]');
+    const viewport = await page.$eval('[data-rain-still]', canvas=>canvas.width/canvas.clientWidth);
+    assert(viewport > 0 && viewport <= 1.55);
+    if (process.env.RAIN_MOBILE_SCREENSHOT) await page.screenshot({path:process.env.RAIN_MOBILE_SCREENSHOT});
+    await page.goto(origin + '/settings', {waitUntil:'networkidle0'});
+    await page.waitForSelector('#appearance-reset', {visible:true});
     await page.click('#appearance-reset');
     assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');
     assert.equal(await page.$eval('#dashboard-font', input => input.value), 'original');
+    assert.equal(await page.$('.rain-glass'),null);
     await page.evaluate(() => localStorage.setItem('casinoclaim.appearance.v1', '{"theme":"invalid","font":"unknown"}'));
     await page.reload({waitUntil:'networkidle0'});
     assert.equal(await page.$eval('html', e => e.dataset.theme), 'original');

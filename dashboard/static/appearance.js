@@ -7,7 +7,7 @@
     'gruvbox', 'tokyo-night', 'catppuccin', 'one-dark', 'solarized-dark', 'github-dark',
     'rose', 'latte', 'solarized-light', 'paper', 'ocean', 'lavender', 'high-contrast',
     'hot-pink', 'pink-terminal', 'strawberry-milk', 'cloud-study', 'moss-station',
-    'rain-on-glass', 'dusk-film', 'oat-ink', 'mint-console', 'after-hours']);
+    'rain-on-glass', 'rain-glass-live', 'dusk-film', 'oat-ink', 'mint-console', 'after-hours']);
   const fonts = new Set(['original', 'inter', 'plex-sans', 'manrope', 'work-sans',
     'source-serif', 'jetbrains', 'plex-mono', 'system', 'georgia']);
   const system = window.matchMedia('(prefers-color-scheme: dark)');
@@ -18,6 +18,7 @@
     return {
       theme: themes.has(raw?.theme) ? raw.theme : 'original',
       font: fonts.has(raw?.font) ? raw.font : 'original',
+      rainPaused: raw?.rainPaused === true,
     };
   }
 
@@ -29,7 +30,9 @@
     document.documentElement.dataset.theme =
       state.theme === 'system' ? (system.matches ? 'dark' : 'original') : state.theme;
     document.documentElement.dataset.dashboardFont = state.font;
+    document.documentElement.dataset.rainPaused = String(state.rainPaused);
     renderControls();
+    document.dispatchEvent(new Event('cc:appearance'));
   }
 
   function select(patch) {
@@ -59,17 +62,22 @@
     const panel = document.querySelector('.appearance-panel');
     if (!panel) return;
     const font = panel.querySelector('#dashboard-font');
+    const motion = panel.querySelector('#rain-motion');
+    const pause = panel.querySelector('#rain-pause');
     const choices = [...panel.querySelectorAll('input[name="dashboard-theme"]')];
     renderControls = () => {
       font.value = state.font;
+      motion.hidden = state.theme !== 'rain-glass-live';
+      pause.checked = state.rainPaused;
       for (const choice of choices) choice.checked = choice.value === state.theme;
     };
     for (const choice of choices) choice.addEventListener('change', () => {
       if (choice.checked) select({theme: choice.value});
     });
     font.addEventListener('change', () => select({font: font.value}));
+    pause.addEventListener('change', () => select({rainPaused: pause.checked}));
     panel.querySelector('#appearance-reset').addEventListener('click', () => {
-      select({theme: 'original', font: 'original'});
+      select({theme: 'original', font: 'original', rainPaused: false});
     });
     panel.hidden = false;
     renderControls();
