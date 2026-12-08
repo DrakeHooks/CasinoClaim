@@ -515,11 +515,13 @@ function render(full = false) {
   }
   $('add-site').disabled = false;
   $('add-chart').disabled = false;
+  $('choose-widgets').disabled = false;
   const nextRedemptions = JSON.stringify(state.redemption_summary);
   if (full || render.redemptions !== nextRedemptions) {
     renderRedemptions(state.redemption_summary);
     render.redemptions = nextRedemptions;
   }
+  window.CCWidgets.setSites(state.sites || []);
   workbench.sync(state.workspace);
   updateWidgetPins();
   tick();
@@ -540,6 +542,24 @@ $('controls').querySelectorAll('button').forEach(btn => {
 });
 $('add-site').addEventListener('click', addSite);
 $('add-chart').addEventListener('click', addChart);
+$('choose-widgets').addEventListener('click', () => {
+  if (!state || !workbench.editing || workbench.busy || mutating || activeDialog()) return;
+  const fields = workbench.tiles().filter(tile => tile.hasAttribute('data-optional')).map(tile => {
+    const selected = workbench.rows.find(row => row.id === tile.dataset.widget);
+    return el('label',{class:'widget-choice'},
+      el('input',{type:'checkbox',name:'widget',value:tile.dataset.widget,checked:!!selected,disabled:!!selected?.pinned}),
+      el('span',{},el('strong',{},tile.dataset.label),
+        el('small',{},selected?.pinned ? 'Pinned. Unpin it from the dashboard to remove it.' : tile.dataset.description)));
+  });
+  dialogForm('Choose widgets', 'Add or remove optional panels. Save the layout to keep your changes.',
+    fields, 'Apply selection', async data => {
+      workbench.selectOptional(new Set(data.getAll('widget')));
+      updateWidgetPins();
+      $('dialog').close();
+      return true;
+    });
+});
+
 $('open-all').addEventListener('click', () => openAll(false));
 $('open-manual').addEventListener('click', () => openAll(true));
 document.addEventListener('pointerdown', event => {
@@ -553,11 +573,14 @@ $('site-filter').addEventListener('input', () => { if (state) { renderSites(); t
 $('balance-filter').addEventListener('input', () => { if (state) renderBalances(); });
 
 const workbench = new CCWorkbench('home',{
-  onSaved:data=>{ if(state) state.workspace=data.workspace; },
+  onSaved:data=>{ if(state) state={...state,workspace:data.workspace}; },
 });
 const widgetPins = [
   {button: $('logs-pin'), id: 'logs', label: 'live logs'},
   {button: $('movement-pin'), id: 'balance-movement', label: 'observed balance change'},
+  ...['system-performance','next-claims','balance-coverage','social-news','public-freebies'].map(id => ({
+    button:$(id + '-pin'), id, label:$(id + '-title').textContent.toLowerCase(),
+  })),
 ];
 function updateWidgetPins() {
   for (const pin of widgetPins) {
@@ -572,7 +595,7 @@ function updateWidgetPins() {
 for (const pin of widgetPins) {
   pin.button.append(pinIcon());
   pin.button.addEventListener('click', () => {
-    if (!state || mutating || workbench.editing || workbench.busy) return;
+    if (!state || mutating || workbench.editing || workbench.busy || !workbench.rows.some(row => row.id === pin.id)) return;
     const widgets = workbench.rows.map(row => row.id === pin.id ? {...row, pinned: !row.pinned} : row);
     void save('/api/workspace', {page:'home', widgets});
   });

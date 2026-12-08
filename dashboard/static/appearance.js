@@ -5,7 +5,9 @@
   const key = 'casinoclaim.appearance.v1';
   const themes = new Set(['original', 'system', 'dark', 'graphite', 'dracula', 'nord',
     'gruvbox', 'tokyo-night', 'catppuccin', 'one-dark', 'solarized-dark', 'github-dark',
-    'rose', 'latte', 'solarized-light', 'paper', 'ocean', 'lavender', 'high-contrast']);
+    'rose', 'latte', 'solarized-light', 'paper', 'ocean', 'lavender', 'high-contrast',
+    'hot-pink', 'pink-terminal', 'strawberry-milk', 'cloud-study', 'moss-station',
+    'rain-on-glass', 'dusk-film', 'oat-ink', 'mint-console', 'after-hours']);
   const fonts = new Set(['original', 'inter', 'plex-sans', 'manrope', 'work-sans',
     'source-serif', 'jetbrains', 'plex-mono', 'system', 'georgia']);
   const system = window.matchMedia('(prefers-color-scheme: dark)');

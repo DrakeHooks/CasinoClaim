@@ -42,6 +42,13 @@ const attack = '<img src="/must-not-load" onerror="window.injected=1">';
 test('dashboard live activity, migrated layout, restart, search and Settings', async () => {
   const state = structuredClone(initial);
   const mutations = [];
+  const nowSeconds = Math.floor(Date.now()/1000);
+  state.sites[0].available_at = nowSeconds + 3600;
+  state.sites[0].balance_recorded_at = nowSeconds - 600;
+  state.sites[1].available_at = nowSeconds + 1800;
+  state.sites[1].balance_source = 'auto';
+  state.sites[1].balance_recorded_at = nowSeconds - 48*3600;
+  let performancePolls = 0, feedPolls = 0;
   let rows = [log(1, 'INFO', 'Bot ready'), log(2, 'WARNING', attack)];
   let stream = 'first';
   const seenPolls = [];
@@ -52,6 +59,23 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       res.writeHead(code, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'});
       res.end(JSON.stringify(data));
     };
+    if (route === '/api/public-feeds') {
+      feedPolls++;
+      return json({updated_at:nowSeconds,refreshing:false,
+        sources:[{name:'Fixture Publisher',state:'stale'}],
+        news:[{title:'Public updates',url:'https://example.com/news',source:'Fixture Publisher',published_at:nowSeconds}],
+        freebies:[{title:'Free virtual rewards',url:'https://example.com/bonus',source:'Fixture Publisher',published_at:null},
+          {title:'Untrusted link',url:'javascript:alert(1)',source:'Bad Feed',published_at:null}]});
+    }
+    if (route === '/api/performance') {
+      performancePolls++;
+      return json({sampled_at:nowSeconds,dashboard_uptime_seconds:3800,
+        cpu:{usage_percent:37.5,capacity_cores:2,scope:'cgroup'},
+        memory:{used_bytes:1073741824,limit_bytes:2147483648,scope:'cgroup'},
+        io:{some_avg10:48.9,full_avg10:12,scope:'visible-kernel'},
+        filesystem:{used_bytes:2147483648,total_bytes:10737418240,free_bytes:8589934592,
+          sampled_at:nowSeconds-60,scope:'dashboard-state-filesystem'}});
+    }
     if (route === '/api/logs') {
       const after = Number(url.searchParams.get('after'));
       const previousStream = url.searchParams.get('stream');
@@ -98,7 +122,8 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       const body = await fs.readFile(path.join(staticPath, file));
       res.writeHead(200, {'Content-Type': ({
         '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2',
-      })[path.extname(file)] || 'application/octet-stream'});
+      })[path.extname(file)] || 'application/octet-stream',
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"});
       res.end(body);
     } catch (_) { res.writeHead(404).end(); }
   });
@@ -150,7 +175,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.deepEqual(await page.$$eval('#workbench > .widget', all =>
       all.slice(0, 3).map(x => [x.dataset.widget, x.dataset.span, x.dataset.rows])),
     [['sites','6','4'], ['logs','6','4'], ['balances','12','3']]);
-    assert.equal(await page.$eval('#workbench > :last-child', e => e.dataset.widget), 'config');
+    assert.equal(await page.$$eval('#workbench > :not([hidden])', nodes => nodes.at(-1).dataset.widget), 'config');
     assert.equal(await page.$eval('[data-widget="redemptions-summary"]', widget => widget.nextElementSibling.dataset.widget), 'config');
     assert.deepEqual(await page.$$eval('.redemptions-totals dd', entries =>
       entries.map(entry => entry.textContent)), ['$123.45', '$90.10', '-$13.95']);
@@ -248,6 +273,53 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.ok(state.workspace.home.some(widget => widget.id === 'chart:' + state.layout[0].id));
     assert.equal(await page.$eval('#add-chart', button => button.getClientRects().length), 0);
 
+    assert.equal(await page.$$eval('[data-optional]:not([hidden])', nodes=>nodes.length), 0);
+    assert.equal(performancePolls, 0);
+    assert.equal(feedPolls, 0);
+    const chooseWidgets = async (ids) => {
+      await page.click('#choose-widgets');
+      await page.waitForSelector('#dialog[open] input[name=widget]');
+      for (const id of ids) await page.click('label:has(input[value="' + id + '"])');
+      await page.click('#dialog [type=submit]');
+      await page.waitForFunction(() => !document.querySelector('#dialog').open);
+    };
+    await page.click('#layout-edit');
+    const beforeOptionals = JSON.stringify(state.workspace);
+    await chooseWidgets(['system-performance','next-claims','balance-coverage','social-news','public-freebies']);
+    await page.waitForFunction(() => document.querySelector('#system-performance-body').textContent.includes('37.5%'));
+    assert.match(await page.$eval('#system-performance-body', e=>e.textContent), /48.9%.*8 GiB.*stale/);
+    assert.deepEqual(await page.$$eval('.unlock-queue li span', e=>e.map(n=>n.textContent)), ['Zula Casino','Yay Casino']);
+    assert.match(await page.$eval('#balance-coverage-body', e=>e.textContent), /Zula CasinoOlder/);
+    await page.waitForSelector('#social-news-body a');
+    assert.equal(await page.$eval('#social-news-body a', e=>e.href),'https://example.com/news');
+    assert.equal(await page.$eval('#public-freebies-body a', e=>e.textContent),'Free virtual rewards');
+    assert.equal(await page.$$eval('#public-freebies-body a', e=>e.length),1);
+    assert.match(await page.$eval('#public-freebies-body', e=>e.textContent),/stale.*eligibility are not verified/);
+    assert.equal(JSON.stringify(state.workspace), beforeOptionals);
+    await page.click('#layout-cancel');
+    assert.equal(await page.$$eval('[data-optional]:not([hidden])',e=>e.length),0);
+    await page.click('#layout-edit');
+    await chooseWidgets(['system-performance','next-claims','balance-coverage','social-news','public-freebies']);
+    await page.click('#layout-save');
+    await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
+    for (const id of ['system-performance','next-claims','balance-coverage','social-news','public-freebies']) {
+      assert(state.workspace.home.some(row => row.id === id));
+    }
+    await page.reload({waitUntil:'networkidle0'});
+    await page.waitForSelector('#system-performance-body progress');
+    assert.equal(await page.$$eval('[data-optional]:not([hidden])',e=>e.length),5);
+    await page.click('#system-performance-pin');
+    await page.waitForSelector('#system-performance-pin[aria-pressed=true]');
+    await page.click('#layout-edit');
+    await page.click('#choose-widgets');
+    assert.equal(await page.$eval('#dialog [value=system-performance]', e=>e.disabled),true);
+    await page.click('#dialog [aria-label="Close dialog"]');
+    await chooseWidgets(['next-claims']);
+    await page.click('#layout-save');
+    await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
+    assert.equal(await page.$eval('[data-widget=next-claims]',e=>e.hidden),true);
+    assert.equal(state.workspace.home.some(row=>row.id==='next-claims'),false);
+
     await page.click('[data-control="restart"]');
     await page.waitForSelector('#dialog[open]');
     assert.equal(mutations.filter(row => row.route === '/api/control').length, 0);
@@ -261,6 +333,9 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.waitForSelector('#discord-light.online');
     assert.equal(await page.$eval('#discord-link', e => e.textContent), 'discord');
     assert.ok(await page.$('#update-action'));
+    await page.type('#schedule-search','not a site');
+    assert.equal(await page.$eval('.casino-config',e=>e.hidden),true);
+    assert.equal(await page.$eval('.schedule-count',e=>e.textContent),'0 of 1 site');
     await page.$eval('[name="bot:loop_stagger_seconds"]', input => { input.value = '47'; });
     await page.click('#config-form [type="submit"]');
     await page.waitForFunction(() => document.getElementById('notice').textContent === 'Settings saved to TOML.');
@@ -269,7 +344,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
 
     await page.waitForSelector('.appearance-panel:not([hidden])');
     assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');
-    assert.equal((await page.$$('[name=dashboard-theme]')).length, 19);
+    assert.equal((await page.$$('[name=dashboard-theme]')).length, 29);
     assert.equal((await page.$$('#dashboard-font option')).length, 10);
     const paletteIssues = await page.evaluate(() => {
       function luminance(hex) {
@@ -320,6 +395,24 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'original');
     await page.click('label:has([value=rose])');
     assert.equal(await page.$eval('body', e => getComputedStyle(e).backgroundColor), 'rgb(253, 243, 247)');
+    await page.click('label:has([value=hot-pink])');
+    assert.equal(await page.$eval('html',e=>e.dataset.theme),'hot-pink');
+    await page.click('label:has([value=pink-terminal])');
+    assert.equal(await page.$eval('html',e=>getComputedStyle(e).colorScheme),'dark');
+    await page.select('#dashboard-preferences [name=clock]', '12');
+    await page.select('#dashboard-preferences [name=logLevel]', '30');
+    await page.select('#dashboard-preferences [name=refresh]', 'quiet');
+    rows = [log(77,'WARNING','Preference test warning')];
+    stream = 'preference-test';
+    await page.goto(origin, {waitUntil:'networkidle0'});
+    await page.waitForSelector('#logs-list [data-level=warning]');
+    assert.equal(await page.$eval('#log-severity',e=>e.value),'30');
+    assert.match(await page.$eval('#logs-list .log-time',e=>e.textContent), /(?:AM|PM)/i);
+    assert.equal(await page.evaluate(()=>window.CCDashboardPrefs.get().refresh),'quiet');
+    await page.goto(origin + '/settings', {waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('#dashboard-preferences [name=clock]',e=>e.value),'12');
+    await page.click('#dashboard-preferences button');
+    assert.equal(await page.$eval('#dashboard-preferences [name=refresh]',e=>e.value),'standard');
     await page.click('#appearance-reset');
     assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');
     assert.equal(await page.$eval('#dashboard-font', input => input.value), 'original');

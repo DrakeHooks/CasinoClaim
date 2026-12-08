@@ -182,3 +182,32 @@ arrangement independently. Pinned charts stay put until unpinned. **Reset**
 previews the defaults without changing site data or ledger entries.
 
 For optional in-dashboard updates on an Alpine host, see the [host updater setup](../docs/dashboard-updater.md).
+
+### Optional widgets and refresh
+
+On the Dashboard select **Edit layout → Widgets** to add System performance,
+Next recorded unlocks, Balance scan coverage, Social casino news, or Public freebies. New widgets are off by
+default. Changes are previews until you save the layout; removing a widget
+doesn't delete its underlying data. Pin a widget to keep its layout position,
+then unpin before removing it.
+
+System performance shows CPU, memory, I/O pressure and free space from sources
+available to the bot. A container reading is scoped to the available cgroup;
+a visible-kernel reading is not necessarily the Proxmox host. Storage reports
+the filesystem that holds dashboard state, not ZFS pool health. Unsupported
+readings stay blank. The widget only polls while it is added and the tab is
+visible. Quiet refresh in Settings slows widget and log polling without
+changing scheduled runs. It is not a substitute for host monitoring.
+
+### Persistence and backups
+
+Back up the bot's mounted config directory, including dashboard-state.json and
+the scheduler TOML, to separate storage. Keep the runtime .env backup separate
+and encrypted, and don't include it in support logs. Appearance and dashboard
+behavior live in browser storage; saved widget layouts live in dashboard state.
+
+**Social casino news** and **Public freebies** are optional RSS panels.
+Sources are curated public feeds. Readers only visit a publisher if they
+click its article. The bot does not log in to check, buy, or claim offers
+from either panel. A public post does not prove a reward is still available,
+eligible for your account, or offered in your region.

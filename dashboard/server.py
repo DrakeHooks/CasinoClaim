@@ -29,6 +29,8 @@ from dotenv.parser import parse_stream
 from casino_credentials import MAX_ENV_BYTES, credential_env_path
 
 from .live_log import LiveLog
+from .performance import PerformanceMonitor
+from .public_feeds import public_feed_state
 from .update_api import UpdateRequestError, queue_update, update_status
 
 
@@ -53,6 +55,8 @@ STATIC = {
     "/workspace.js": ("workspace.js", "text/javascript; charset=utf-8"),
     "/visuals.js": ("visuals.js", "text/javascript; charset=utf-8"),
     "/workbench.css": ("workbench.css", "text/css; charset=utf-8"),
+    "/performance-widgets.js": ("performance-widgets.js", "text/javascript; charset=utf-8"),
+    "/performance-widgets.css": ("performance-widgets.css", "text/css; charset=utf-8"),
     "/fonts/inter-latin-wght-normal.woff2": ("fonts/inter-latin-wght-normal.woff2", "font/woff2"),
     "/fonts/ibm-plex-sans-latin-wght-normal.woff2": ("fonts/ibm-plex-sans-latin-wght-normal.woff2", "font/woff2"),
     "/fonts/manrope-latin-wght-normal.woff2": ("fonts/manrope-latin-wght-normal.woff2", "font/woff2"),
@@ -69,9 +73,12 @@ MAX_BODY = 65536
 MAX_SITES = 160
 MAX_HISTORY = 366
 MAX_CHARTS = 24
-MAX_WORKSPACE_WIDGETS = 32
+MAX_WORKSPACE_WIDGETS = 40
 WORKSPACE_WIDGETS = {
-    "home": frozenset(("summary", "scheduler", "sites", "balances", "config", "projection", "logs", "balance-movement", "redemptions-summary")),
+    "home": frozenset((
+        "summary", "scheduler", "sites", "balances", "config", "projection", "logs", "balance-movement",
+        "redemptions-summary", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies",
+    )),
     "redemptions": frozenset(("metrics", "trend", "entries", "filters")),
 }
 MAX_LEDGER = 3000
@@ -228,7 +235,8 @@ def _workspace_widgets(page, widgets, layout):
     seen = set()
     for widget in widgets:
         expected = {"id", "width", "height"}
-        if (isinstance(widget, dict) and page == "home" and widget.get("id") in ("logs", "balance-movement")
+        pinnable = ("logs", "balance-movement", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies")
+        if (isinstance(widget, dict) and page == "home" and widget.get("id") in pinnable
                 and "pinned" in widget and type(widget["pinned"]) is bool):
             expected.add("pinned")
         if not isinstance(widget, dict) or set(widget) != expected:
@@ -450,6 +458,7 @@ class Dashboard:
         )
         self._env_path = credential_env_path()
         self._state_path = Path(os.getenv("DASHBOARD_STATE_PATH", "dashboard-state.json"))
+        self._performance = PerformanceMonitor(self._state_path.parent)
         self._name = os.getenv("DASHBOARD_NAME", "Drake").strip()[:80] or "Drake"
         invite = os.getenv("DASHBOARD_DISCORD_INVITE", "").strip()
         self._invite = self._validated_invite(invite)
@@ -1125,6 +1134,13 @@ class Dashboard:
                         return
                     if self.path == "/api/state":
                         self._json(200, dashboard.snapshot())
+                    elif self.path in ("/api/performance", "/api/public-feeds"):
+                        if (self.headers.get("Origin", dashboard._origin) != dashboard._origin or
+                                self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")):
+                            self._json(403, {"error": "Request did not originate from this dashboard."})
+                        else:
+                            sample = dashboard._performance.snapshot() if self.path == "/api/performance" else public_feed_state()
+                            self._json(200, sample)
                     elif self.path == "/api/logs" or self.path.startswith("/api/logs?"):
                         try:
                             self._json(200, dashboard.log_snapshot(self.path.partition("?")[2]))

@@ -8,7 +8,7 @@
     return node;
   };
   const limit = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
-  const pinnable = id => id === 'logs' || id === 'balance-movement';
+  const pinnable = id => ['logs','balance-movement','system-performance','next-claims','balance-coverage','social-news','public-freebies'].includes(id);
   const tidy = (rows) => Array.isArray(rows) ? rows.filter(x => x && typeof x.id === 'string' &&
     Number.isInteger(x.width) && Number.isInteger(x.height)).map(({id,width,height,pinned}) => ({
       id, width:limit(width,3,12), height:limit(height,1,8), ...(pinnable(id) && pinned === true ? {pinned:true} : {}),
@@ -45,8 +45,8 @@
 
     tiles() { return [...this.board.querySelectorAll(':scope > [data-widget]')]; }
 
-    defaults() {
-      return this.tiles().sort((a,b) => Number(a.dataset.rank)-Number(b.dataset.rank))
+    defaults(includeOptional = false) {
+      return this.tiles().filter(tile => includeOptional || !tile.hasAttribute('data-optional')).sort((a,b) => Number(a.dataset.rank)-Number(b.dataset.rank))
         .map(tile => ({id:tile.dataset.widget, width:limit(Number(tile.dataset.width)||4,3,12),
           height:limit(Number(matchMedia('(max-width: 720px)').matches && tile.dataset.mobileHeight || tile.dataset.height)||3,1,8)}));
     }
@@ -58,7 +58,8 @@
 
     arrange(rows) {
       const defaults = this.defaults();
-      const current = new Map(defaults.map(item => [item.id,item]));
+      const base = new Set(defaults.map(item => item.id));
+      const current = new Map(this.defaults(true).map(item => [item.id,item]));
       const result = [];
       // Upgrade a saved dashboard without reshuffling its sites or charts. Live
       // logs take the old configuration tile's slot and size; its shortcut goes below.
@@ -71,7 +72,7 @@
         result.push(item);
         current.delete(item.id);
       }
-      const arranged = [...result,...current.values()];
+      const arranged = [...result,...[...current.values()].filter(item => base.has(item.id))];
       if (this.page === 'home' && current.has('redemptions-summary')) {
         // Place the new tile above Configuration on upgrade. Once the owner
         // saves the tile in another position, respect their layout.
@@ -86,6 +87,10 @@
     apply() {
       this.rows = this.arrange(this.editing ? this.rows : this.saved);
       const tiles = new Map(this.tiles().map(tile => [tile.dataset.widget,tile]));
+      const shown = new Set(this.rows.map(row => row.id));
+      for (const tile of tiles.values()) {
+        if (tile.hasAttribute('data-optional')) tile.hidden = !shown.has(tile.dataset.widget);
+      }
       let next = this.board.firstElementChild;
       for (const item of this.rows) {
         const tile = tiles.get(item.id);
@@ -95,6 +100,20 @@
         this.size(tile,item);
         this.install(tile);
       }
+      this.board.dispatchEvent(new Event('cc:layout'));
+    }
+
+    selectOptional(ids) {
+      if (!this.editing || this.busy) return;
+      const optional = new Set(this.tiles().filter(tile => tile.hasAttribute('data-optional'))
+        .map(tile => tile.dataset.widget));
+      this.rows = this.rows.filter(row => !optional.has(row.id) || row.pinned || ids.has(row.id));
+      const shown = new Set(this.rows.map(row => row.id));
+      for (const row of this.defaults(true)) {
+        if (optional.has(row.id) && ids.has(row.id) && !shown.has(row.id)) this.rows.push(row);
+      }
+      this.apply();
+      this.announce('Widget selection updated. Save layout to keep it.');
     }
 
     size(tile,item) {

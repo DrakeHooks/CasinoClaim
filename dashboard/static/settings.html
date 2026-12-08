@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/workbench.css">
   <link rel="stylesheet" href="/appearance.css">
+  <link rel="stylesheet" href="/performance-widgets.css">
+  <script defer src="/performance-widgets.js"></script>
   <script defer src="/settings.js"></script>
   <script defer src="/updater.js"></script>
 </head>
@@ -16,38 +18,71 @@
   <header class="shell mast ledger-mast">
   <a class="brand" href="/" aria-label="CasinoClaim dashboard">CasinoClaim</a>
   <nav class="section-nav" aria-label="Primary"><a href="/">Dashboard</a><a href="/redemptions">Redemptions</a><a href="/settings" aria-current="page">Settings</a></nav>
-  <div class="mast-tools"><div class="repo-link"><span class="release">v0.6.13</span><a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.11 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg></a></div></div>
+  <div class="mast-tools"><div class="repo-link"><span class="release">v0.6.14</span><a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.11 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg></a></div></div>
 </header>
   <main id="main" class="shell settings-page" tabindex="-1">
-    <header class="dashboard-head"><div><h1>Settings</h1><p>Bot preferences, browser cleanup and casino schedules.</p></div></header>
+    <header class="dashboard-head"><div><h1>Settings</h1><p>Appearance, dashboard behavior, and bot controls.</p></div></header>
     <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
-    <section class="settings-panel appearance-panel" aria-labelledby="appearance-title" hidden>
+    <nav class="settings-jumps" aria-label="Settings sections">
+      <a href="#appearance">Appearance</a><a href="#dashboard-preferences">Dashboard behavior</a>
+      <a href="#maintenance">Status &amp; updates</a><a href="#bot-settings">Bot settings</a>
+      <a href="#data-storage">Data &amp; backups</a>
+    </nav>
+    <section id="appearance" class="settings-panel appearance-panel" aria-labelledby="appearance-title" hidden>
       <div class="widget-heading"><h2 id="appearance-title">Appearance</h2></div>
       <div class="appearance-body">
         <p class="appearance-intro">Make the dashboard yours. Changes apply as you choose.</p>
         <fieldset>
           <legend>Theme</legend>
-          <div class="appearance-themes">
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="original" checked><span class="appearance-card"><span class="appearance-preview" data-palette="original" aria-hidden="true"><i></i><b></b></span>Original (default)</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="system"><span class="appearance-card"><span class="appearance-preview" data-palette="system" aria-hidden="true"><i></i><b></b></span>Match device</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="dark"><span class="appearance-card"><span class="appearance-preview" data-palette="dark" aria-hidden="true"><i></i><b></b></span>Dark</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="graphite"><span class="appearance-card"><span class="appearance-preview" data-palette="graphite" aria-hidden="true"><i></i><b></b></span>Graphite</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="dracula"><span class="appearance-card"><span class="appearance-preview" data-palette="dracula" aria-hidden="true"><i></i><b></b></span>Dracula</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="nord"><span class="appearance-card"><span class="appearance-preview" data-palette="nord" aria-hidden="true"><i></i><b></b></span>Nord</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="gruvbox"><span class="appearance-card"><span class="appearance-preview" data-palette="gruvbox" aria-hidden="true"><i></i><b></b></span>Gruvbox</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="tokyo-night"><span class="appearance-card"><span class="appearance-preview" data-palette="tokyo-night" aria-hidden="true"><i></i><b></b></span>Tokyo Night</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="catppuccin"><span class="appearance-card"><span class="appearance-preview" data-palette="catppuccin" aria-hidden="true"><i></i><b></b></span>Catppuccin Mocha</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="one-dark"><span class="appearance-card"><span class="appearance-preview" data-palette="one-dark" aria-hidden="true"><i></i><b></b></span>One Dark</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="solarized-dark"><span class="appearance-card"><span class="appearance-preview" data-palette="solarized-dark" aria-hidden="true"><i></i><b></b></span>Solarized Dark</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="github-dark"><span class="appearance-card"><span class="appearance-preview" data-palette="github-dark" aria-hidden="true"><i></i><b></b></span>GitHub Dark</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="rose"><span class="appearance-card"><span class="appearance-preview" data-palette="rose" aria-hidden="true"><i></i><b></b></span>Rose Quartz</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="latte"><span class="appearance-card"><span class="appearance-preview" data-palette="latte" aria-hidden="true"><i></i><b></b></span>Catppuccin Latte</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="solarized-light"><span class="appearance-card"><span class="appearance-preview" data-palette="solarized-light" aria-hidden="true"><i></i><b></b></span>Solarized Light</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="paper"><span class="appearance-card"><span class="appearance-preview" data-palette="paper" aria-hidden="true"><i></i><b></b></span>Paper</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="ocean"><span class="appearance-card"><span class="appearance-preview" data-palette="ocean" aria-hidden="true"><i></i><b></b></span>Ocean</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="lavender"><span class="appearance-card"><span class="appearance-preview" data-palette="lavender" aria-hidden="true"><i></i><b></b></span>Lavender</span></label>
-          <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="high-contrast"><span class="appearance-card"><span class="appearance-preview" data-palette="high-contrast" aria-hidden="true"><i></i><b></b></span>High Contrast</span></label>
-          </div>
+          <section class="appearance-collection" aria-labelledby="appearance-essentials">
+            <div class="appearance-collection-head"><h3 id="appearance-essentials">Essentials</h3><p>Default, adaptive and high-contrast options.</p></div>
+            <div class="appearance-themes">
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="original" checked><span class="appearance-card"><span class="appearance-preview" data-palette="original" aria-hidden="true"><i></i><b></b></span>Original (default)</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="system"><span class="appearance-card"><span class="appearance-preview" data-palette="system" aria-hidden="true"><i></i><b></b></span>Match device</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="dark"><span class="appearance-card"><span class="appearance-preview" data-palette="dark" aria-hidden="true"><i></i><b></b></span>Dark</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="graphite"><span class="appearance-card"><span class="appearance-preview" data-palette="graphite" aria-hidden="true"><i></i><b></b></span>Graphite</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="high-contrast"><span class="appearance-card"><span class="appearance-preview" data-palette="high-contrast" aria-hidden="true"><i></i><b></b></span>High Contrast</span></label>
+            </div>
+          </section>
+          <section class="appearance-collection" aria-labelledby="appearance-pink">
+            <div class="appearance-collection-head"><h3 id="appearance-pink">Pink studio</h3><p>Soft pinks and brighter accents.</p></div>
+            <div class="appearance-themes">
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="hot-pink"><span class="appearance-card"><span class="appearance-preview" data-palette="hot-pink" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Hot Pink</span><small class="appearance-palette-detail">Magenta · cream</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="pink-terminal"><span class="appearance-card"><span class="appearance-preview" data-palette="pink-terminal" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Pink Terminal</span><small class="appearance-palette-detail">Hot pink · ice blue</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="strawberry-milk"><span class="appearance-card"><span class="appearance-preview" data-palette="strawberry-milk" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Strawberry Milk</span><small class="appearance-palette-detail">Cream · soft cherry</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="rose"><span class="appearance-card"><span class="appearance-preview" data-palette="rose" aria-hidden="true"><i></i><b></b></span>Rose Quartz</span></label>
+            </div>
+          </section>
+          <section class="appearance-collection" aria-labelledby="appearance-chill">
+            <div class="appearance-collection-head"><h3 id="appearance-chill">Chill computing</h3><p>Muted palettes for early mornings and late nights.</p></div>
+            <div class="appearance-themes">
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="cloud-study"><span class="appearance-card"><span class="appearance-preview" data-palette="cloud-study" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Cloud Study</span><small class="appearance-palette-detail">Chalk · blue-gray</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="moss-station"><span class="appearance-card"><span class="appearance-preview" data-palette="moss-station" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Moss Station</span><small class="appearance-palette-detail">Olive · pale brass</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="rain-on-glass"><span class="appearance-card"><span class="appearance-preview" data-palette="rain-on-glass" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Rain on Glass</span><small class="appearance-palette-detail">Deep teal · mist</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="dusk-film"><span class="appearance-card"><span class="appearance-preview" data-palette="dusk-film" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Dusk Film</span><small class="appearance-palette-detail">Damson · gold</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="oat-ink"><span class="appearance-card"><span class="appearance-preview" data-palette="oat-ink" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Oat &amp; Ink</span><small class="appearance-palette-detail">Ivory · navy</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="mint-console"><span class="appearance-card"><span class="appearance-preview" data-palette="mint-console" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Mint Console</span><small class="appearance-palette-detail">Mint · cobalt</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="after-hours"><span class="appearance-card"><span class="appearance-preview" data-palette="after-hours" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">After Hours</span><small class="appearance-palette-detail">Espresso · peach</small></span></label>
+            </div>
+          </section>
+          <section class="appearance-collection" aria-labelledby="appearance-classics">
+            <div class="appearance-collection-head"><h3 id="appearance-classics">Classics</h3><p>Familiar editor palettes and soft light themes.</p></div>
+            <div class="appearance-themes">
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="dracula"><span class="appearance-card"><span class="appearance-preview" data-palette="dracula" aria-hidden="true"><i></i><b></b></span>Dracula</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="nord"><span class="appearance-card"><span class="appearance-preview" data-palette="nord" aria-hidden="true"><i></i><b></b></span>Nord</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="gruvbox"><span class="appearance-card"><span class="appearance-preview" data-palette="gruvbox" aria-hidden="true"><i></i><b></b></span>Gruvbox</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="tokyo-night"><span class="appearance-card"><span class="appearance-preview" data-palette="tokyo-night" aria-hidden="true"><i></i><b></b></span>Tokyo Night</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="catppuccin"><span class="appearance-card"><span class="appearance-preview" data-palette="catppuccin" aria-hidden="true"><i></i><b></b></span>Catppuccin Mocha</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="one-dark"><span class="appearance-card"><span class="appearance-preview" data-palette="one-dark" aria-hidden="true"><i></i><b></b></span>One Dark</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="solarized-dark"><span class="appearance-card"><span class="appearance-preview" data-palette="solarized-dark" aria-hidden="true"><i></i><b></b></span>Solarized Dark</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="github-dark"><span class="appearance-card"><span class="appearance-preview" data-palette="github-dark" aria-hidden="true"><i></i><b></b></span>GitHub Dark</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="latte"><span class="appearance-card"><span class="appearance-preview" data-palette="latte" aria-hidden="true"><i></i><b></b></span>Catppuccin Latte</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="solarized-light"><span class="appearance-card"><span class="appearance-preview" data-palette="solarized-light" aria-hidden="true"><i></i><b></b></span>Solarized Light</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="paper"><span class="appearance-card"><span class="appearance-preview" data-palette="paper" aria-hidden="true"><i></i><b></b></span>Paper</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="ocean"><span class="appearance-card"><span class="appearance-preview" data-palette="ocean" aria-hidden="true"><i></i><b></b></span>Ocean</span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="lavender"><span class="appearance-card"><span class="appearance-preview" data-palette="lavender" aria-hidden="true"><i></i><b></b></span>Lavender</span></label>
+            </div>
+          </section>
         </fieldset>
         <div class="appearance-type">
           <label for="dashboard-font">Interface font
@@ -70,7 +105,31 @@
         <p id="appearance-note" class="appearance-caption" role="status">Saved in this browser.</p>
       </div>
     </section>
-    <section class="settings-panel settings-maintenance" aria-labelledby="maintenance-title">
+    <section id="dashboard-preferences" class="settings-panel" aria-labelledby="preferences-title" hidden>
+      <div class="widget-heading"><h2 id="preferences-title">Dashboard behavior</h2><span>This browser</span></div>
+      <div class="preference-grid">
+        <label>Clock
+          <select name="clock"><option value="24">24-hour</option><option value="12">12-hour</option></select>
+          <small>Used in live logs and recorded unlock times.</small>
+        </label>
+        <label>Default log filter
+          <select name="logLevel">
+            <option value="10">All levels</option><option value="20">Info and above</option>
+            <option value="30">Warning and above</option><option value="40">Error and above</option>
+            <option value="50">Critical only</option>
+          </select>
+          <small>You can still change the filter on the dashboard.</small>
+        </label>
+        <label>Live refresh
+          <select name="refresh"><option value="standard">Standard</option><option value="quiet">Quiet</option></select>
+          <small>Quiet checks logs and system performance less often. It does not change the bot’s schedule.</small>
+        </label>
+      </div>
+      <div class="preferences-foot">
+        <p role="status">Saved in this browser.</p><button type="button">Restore behavior defaults</button>
+      </div>
+    </section>
+    <section id="maintenance" class="settings-panel settings-maintenance" aria-labelledby="maintenance-title">
       <div class="widget-heading"><h2 id="maintenance-title">Status &amp; updates</h2></div>
       <div class="settings-service">
         <div class="settings-service-heading">
@@ -90,9 +149,15 @@
         <p id="update-status" class="update-note" role="status" aria-live="polite" hidden></p>
       </div>
     </section>
-    <section class="settings-panel" aria-labelledby="bot-settings-title">
+    <section id="bot-settings" class="settings-panel" aria-labelledby="bot-settings-title">
       <div class="widget-heading"><h2 id="bot-settings-title">Bot settings</h2><span>TOML</span></div>
       <form id="config-form" class="settings-form"><p class="empty">Loading settings…</p></form>
+    </section>
+    <section id="data-storage" class="settings-panel" aria-labelledby="storage-title">
+      <div class="widget-heading"><h2 id="storage-title">Data &amp; backups</h2></div>
+      <p class="settings-service-description">Appearance and dashboard behavior are saved in this browser. Layout, balances, and redemptions are stored with the dashboard on the bot host.</p>
+      <p class="settings-service-description storage-backup">Before changing disks or updating the bot, back up its mounted config and dashboard state. Keep any credential backup encrypted. Nothing in this panel exports secrets.</p>
+      <a class="settings-link" href="https://github.com/DrakeHooks/CasinoClaim/blob/testing/dashboard/DEPLOY.md#persistence-and-backups" target="_blank" rel="noopener noreferrer">Dashboard backup guide <span aria-hidden="true">↗</span></a>
     </section>
   </main>
 </body>

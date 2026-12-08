@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/workbench.css">
   <link rel="stylesheet" href="/appearance.css">
+  <link rel="stylesheet" href="/performance-widgets.css">
+  <script defer src="/performance-widgets.js"></script>
   <script defer src="/workspace.js"></script>
   <script defer src="/visuals.js"></script>
   <script defer src="/app.js"></script>
@@ -24,7 +26,7 @@
     </nav>
     <div class="mast-tools">
       <div class="repo-link">
-        <span class="release" aria-label="Dashboard version 0.6.13">v0.6.13</span>
+        <span class="release" aria-label="Dashboard version 0.6.14">v0.6.14</span>
         <a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.12 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg>
         </a>
@@ -37,6 +39,7 @@
       <div class="workbench-actions">
         <button id="layout-edit" class="layout-button">Edit layout</button>
         <div id="layout-actions" hidden>
+          <button id="choose-widgets" type="button" class="layout-button" disabled>Widgets <span aria-hidden="true">+</span></button>
           <button id="add-chart" type="button" class="layout-button" disabled>Add chart <span aria-hidden="true">+</span></button>
           <button id="layout-reset" class="plain-button">Reset</button>
           <button id="layout-cancel" class="plain-button">Cancel</button>
@@ -140,6 +143,41 @@
           </dl>
           <p class="redemptions-note">Profit = cleared payouts + refunds − purchases and fees.</p>
         </div>
+      </section>
+      <section class="widget widget-optional" data-widget="system-performance" data-label="System performance" data-description="CPU, memory, storage and I/O pressure on the bot system." data-rank="10" data-width="5" data-height="4" data-optional aria-labelledby="system-performance-title" hidden>
+        <div class="widget-heading">
+          <h2 id="system-performance-title">System performance</h2>
+          <button id="system-performance-pin" type="button" class="chart-button pin-button" aria-label="Pin system performance" aria-pressed="false"></button>
+        </div>
+        <div class="widget-scroll" id="system-performance-body"><p class="empty">Waiting for data…</p></div>
+      </section>
+      <section class="widget widget-optional" data-widget="next-claims" data-label="Next recorded unlocks" data-description="A short queue from your recorded countdowns." data-rank="11" data-width="4" data-height="3" data-optional aria-labelledby="next-claims-title" hidden>
+        <div class="widget-heading">
+          <h2 id="next-claims-title">Next recorded unlocks</h2>
+          <button id="next-claims-pin" type="button" class="chart-button pin-button" aria-label="Pin next recorded unlocks" aria-pressed="false"></button>
+        </div>
+        <div class="widget-scroll" id="next-claims-body"><p class="empty">Waiting for data…</p></div>
+      </section>
+      <section class="widget widget-optional" data-widget="balance-coverage" data-label="Balance scan coverage" data-description="See which sites are fresh, old, manual or missing." data-rank="12" data-width="5" data-height="4" data-optional aria-labelledby="balance-coverage-title" hidden>
+        <div class="widget-heading">
+          <h2 id="balance-coverage-title">Balance scan coverage</h2>
+          <button id="balance-coverage-pin" type="button" class="chart-button pin-button" aria-label="Pin balance scan coverage" aria-pressed="false"></button>
+        </div>
+        <div class="widget-scroll" id="balance-coverage-body"><p class="empty">Waiting for data…</p></div>
+      </section>
+      <section class="widget widget-optional" data-widget="social-news" data-label="Social casino news" data-description="Headlines from public social casino RSS feeds." data-rank="13" data-width="5" data-height="4" data-optional aria-labelledby="social-news-title" hidden>
+        <div class="widget-heading">
+          <h2 id="social-news-title">Social casino news</h2>
+          <button id="social-news-pin" type="button" class="chart-button pin-button" aria-label="Pin social casino news" aria-pressed="false"></button>
+        </div>
+        <div class="widget-scroll" id="social-news-body"><p class="empty">Waiting for the feed…</p></div>
+      </section>
+      <section class="widget widget-optional" data-widget="public-freebies" data-label="Public freebies" data-description="Public no-purchase reward posts and guides. Check eligibility and expiry at the source." data-rank="14" data-width="5" data-height="4" data-optional aria-labelledby="public-freebies-title" hidden>
+        <div class="widget-heading">
+          <h2 id="public-freebies-title">Public freebies</h2>
+          <button id="public-freebies-pin" type="button" class="chart-button pin-button" aria-label="Pin public freebies" aria-pressed="false"></button>
+        </div>
+        <div class="widget-scroll" id="public-freebies-body"><p class="empty">Waiting for the feed…</p></div>
       </section>
       <section class="widget widget-config" data-widget="config" data-label="Configuration" data-rank="9.5" data-width="5" data-height="2" aria-labelledby="config-title">
         <div class="widget-heading"><h2 id="config-title">Configuration</h2><span>TOML</span></div>

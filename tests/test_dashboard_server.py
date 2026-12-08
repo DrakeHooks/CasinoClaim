@@ -119,6 +119,25 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(binary[:4], b"wOF2")
         self.assertEqual(self.request("GET", "/appearance.js", header=False)[0], 401)
 
+    def test_public_feeds_require_dashboard_auth_and_origin(self):
+        fixture = {"updated_at": None, "refreshing": True, "news": [], "freebies": [], "sources": []}
+        with patch("dashboard.server.public_feed_state", return_value=fixture) as snapshot:
+            self.assertEqual(self.request("GET", "/api/public-feeds", header=False)[0], 401)
+            self.assertEqual(self.request(
+                "GET", "/api/public-feeds", extra={"Sec-Fetch-Site": "cross-site"}
+            )[0], 403)
+            self.assertEqual(self.request(
+                "GET", "/api/public-feeds", extra={"Origin": "https://not-your-dashboard.test"}
+            )[0], 403)
+            snapshot.assert_not_called()
+            status, headers, payload = self.request(
+                "GET", "/api/public-feeds", extra={"Sec-Fetch-Site": "same-origin"}
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(payload, fixture)
+            self.assertIn("no-store", headers["Cache-Control"])
+            snapshot.assert_called_once()
+
     def test_dara_uses_dashboard_credentials_on_next_run_and_clear_wins(self):
         import daraAPI
         channel = SimpleNamespace(send=AsyncMock())

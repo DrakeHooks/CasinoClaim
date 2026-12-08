@@ -9,10 +9,14 @@
   const connection = document.getElementById('logs-connection');
   const filter = document.getElementById('log-severity');
   const latest = document.getElementById('logs-latest');
-  const clock = new Intl.DateTimeFormat(undefined, {hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'});
+  const preference = () => window.CCDashboardPrefs.get();
+  const makeClock = () => new Intl.DateTimeFormat(undefined, {hour: '2-digit', minute: '2-digit',
+    second: '2-digit', hourCycle: preference().clock === '12' ? 'h12' : 'h23'});
+  let clock = makeClock();
+  filter.value = preference().logLevel;
   const dateTime = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'medium'});
   const maxRows = 200;
-  const liveInterval = 1500;
+  const liveInterval = () => preference().refresh === 'quiet' ? 6000 : 1500;
   let cursor = 0, stream = '', rows = [], requestPending = false, failures = 0, timer, online = false;
 
   function node(tag, className, text) {
@@ -126,10 +130,17 @@
       emptyState();
     } finally {
       requestPending = false;
-      if (!document.hidden) timer = setTimeout(poll, Math.min(15000, liveInterval * 1.65 ** failures));
+      if (!document.hidden) timer = setTimeout(poll, Math.min(15000, liveInterval() * 1.65 ** failures));
     }
   }
 
+  document.addEventListener('cc:preferences', () => {
+    clock = makeClock();
+    filter.value = preference().logLevel;
+    update(rows, true);
+    clearTimeout(timer);
+    if (!document.hidden) void poll();
+  });
   filter.addEventListener('change', () => update(rows, true));
   latest.addEventListener('click', jump);
   scroller.addEventListener('scroll', () => { latest.hidden = following(); }, {passive: true});

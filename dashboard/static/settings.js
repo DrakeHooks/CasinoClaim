@@ -4,6 +4,7 @@
   const $ = id => document.getElementById(id);
   const finite = n => typeof n === 'number' && Number.isFinite(n);
   const labelize = s => s.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
+  let scheduleQuery = '';
   let state, saving = false, statusRequestInFlight = false;
   const fallbackDiscordURL = "https://discord.com/developers/applications";
   function el(tag, options = {}, ...children) {
@@ -89,10 +90,28 @@
       fieldsets.push(el('fieldset', {}, el('legend', {}, label), el('div', { class: 'config-grid' }, fields)));
     }
     if (Array.isArray(config.casinos) && config.casinos.length) {
-      const rows = config.casinos.map(item => el('div', { class: 'casino-config' },
+      const rows = config.casinos.map(item => el('div', { class: 'casino-config',
+        'data-name': (item.display_name || item.key).toLowerCase() + ' ' + item.key.toLowerCase() },
         el('label', { class: 'field checkbox' }, el('input', { type: 'checkbox', name: 'enabled:' + item.key, checked: !!item.enabled }), item.display_name || item.key),
         field('interval:' + item.key, 'Check every (minutes)', { type: 'number', min: 0.000001, max: 525600, step: 'any', value: item.interval_minutes ?? 1440, required: true })));
-      fieldsets.push(el('fieldset', {}, el('legend', {}, 'Casino schedule'), rows));
+      const search = el('input', {type:'search', id:'schedule-search', value:scheduleQuery,
+        placeholder:'Filter casinos', autocomplete:'off'});
+      const count = el('span', {role:'status',class:'schedule-count'});
+      function filterSchedule() {
+        scheduleQuery = search.value;
+        const query = scheduleQuery.trim().toLowerCase();
+        let shown = 0;
+        for (const row of rows) {
+          row.hidden = !row.dataset.name.includes(query) && !row.querySelector('input:invalid');
+          if (!row.hidden) shown++;
+        }
+        count.textContent = shown + ' of ' + rows.length + (rows.length === 1 ? ' site' : ' sites');
+      }
+      search.addEventListener('input',filterSchedule);
+      filterSchedule();
+      fieldsets.push(el('fieldset', {}, el('legend', {}, 'Casino schedule'),
+        el('div', {class:'schedule-filter'}, el('label', {class:'site-filter'},
+          el('span', {class:'visually-hidden'}, 'Filter casino schedule'), search), count), rows));
     }
     setNode('config-form', [
       ...fieldsets,
