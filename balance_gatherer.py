@@ -10,6 +10,7 @@ import time
 from urllib.parse import urlsplit
 import re
 
+from dara_surfaces import DARA_DOM
 from funrize_surfaces import FUNRIZE_SURFACE
 from wallet_semantics import SEMANTIC_WALLET
 from wallet_coin_header import COIN_HEADER, COIN_HEADER_HOSTS
@@ -27,7 +28,7 @@ _wallet_run = ContextVar("wallet_run", default=None)
 # Different site names used in Discord are not different wallets.
 _COMMAND_KEYS = {"fortunewins": "fortunecoins", "zulacasino": "zula", "luckyparty": "luckparty"}
 _PRIVATE_BROWSERS = frozenset({
-    "americanluck", "fortunecoins", "luckparty", "modo", "sportzino", "spree",
+    "americanluck", "dara", "fortunecoins", "luckparty", "modo", "sportzino", "spree",
     "winbonanza", "yaycasino", "zula",
 })
 
@@ -520,6 +521,46 @@ def _read_fortune_wins_wallet(driver, lobby_url, *, pause=time.sleep):
         if attempt < 2:
             pause(0.16)
     return {}, True
+
+
+def _read_dara_wallet(driver, *, pause=time.sleep):
+    """Confirm matching samples of Dara's named Special Coin fields."""
+    previous = {}
+    conflicts = set()
+    stable = {}
+    switched = closed = False
+    for attempt in range(6):
+        if attempt:
+            pause(0.22)
+        row = driver.execute_script(DARA_DOM, "daracasino.com", "wallet")
+        if not isinstance(row, dict) or row.get("stage") is None:
+            return {}, "fallback"
+        stage = row.get("stage")
+        if stage == "overlay":
+            return {}, "overlay"
+        if stage != "ready":
+            return {}, "protected"
+        conflicts = set(row.get("conflicts") or ()) & {"balance", "redeemable"}
+        current = {key: val for key, val in _valid_amounts(row.get("values")).items() if key not in conflicts}
+        stable = {key: val for key, val in current.items() if previous.get(key) == val}
+        click = None
+        if not closed and "balance" not in current and row.get("closeReceipt") is not None:
+            closed, click = True, row["closeReceipt"]
+        elif not switched and "balance" not in current and row.get("toggle") is not None:
+            switched, click = True, row["toggle"]
+        if click is not None:
+            try:
+                click.click()
+            except Exception:
+                pass
+            previous = {}
+            continue
+        if current and current == previous and not conflicts:
+            return stable, "ready"
+        if not current and not previous and not conflicts and attempt >= 2:
+            return {}, "fallback"
+        previous = current
+    return stable, "conflict"
 
 
 def _read_funrize_wallet(driver, *, pause=time.sleep):
@@ -1108,7 +1149,7 @@ if (unsafeModal && !rewardView) return null;
 const gameplay = /\/(?:game|games|play|sportsbook|bet)(?:\/|$)/i.test(path);
 // Lone Star can leave a reward receipt over its still-rendered SC header.
 const mayStay = !unsafeModal && ((expected==='lonestarcasino.com' && path===lobby && rewardView) ||
-    (expected==='funrize.com' && path==='/promotions'));
+    (expected==='funrize.com' && path==='/promotions') || (expected==='daracasino.com' && path===lobby));
 const move = !gameplay && !mayStay && (account || prior) && (rewardView || (path!==lobby && terminal && layers.length===0));
 if (action==='return') {
     if (!move) return false;
@@ -1632,6 +1673,17 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
             if prepared is not True:
                 if prepared is False:
                     _emit_wallet_event("wallet_protected", site)
+                return
+        if site == "dara":
+            amounts, state = _read_dara_wallet(driver)
+            if amounts:
+                event = "wallet_both" if len(amounts) == 2 else (
+                    "wallet_account" if "balance" in amounts else "wallet_redeemable")
+                _emit_wallet_event("wallet_not_tracked" if sink(site, **amounts) is False else event, site)
+                return
+            if state in {"protected", "overlay", "conflict"}:
+                _emit_wallet_event({"protected": "wallet_protected", "overlay": "wallet_no_read",
+                                    "conflict": "wallet_conflicting"}[state], site)
                 return
         if site == "funrize":
             amount, state = _read_funrize_wallet(driver)

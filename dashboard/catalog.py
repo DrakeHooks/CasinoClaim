@@ -43,6 +43,7 @@ CATALOG = [
     _site("spinpals", "SpinPals", "https://www.spinpals.com/", "SPINPALS", mode="command"),
     _site("jollysweeps", "Jolly Sweeps", "https://jollysweeps.com/home", "JOLLYSWEEPS"),
     _site("chipnwin", "Chip’n WIN", "https://chipnwin.com/", "CHIPNWIN"),
+    _site("dara", "Dara Casino", "https://daracasino.com/", "DARA"),
     _site("gains", "Gains", "https://gains.com/", "GAINS"),
     _site("jefebet", "JefeBet", "https://www.jefebet.com/", "JEFEBET"),
     _site("jumbo", "Jumbo88", "https://jumbo88.com/games", "JUMBO"),

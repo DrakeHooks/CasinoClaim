@@ -59,7 +59,7 @@ class SemanticRuntimeTests(unittest.TestCase):
                     wallet.capture_balance(site, driver)
                     self.sink.assert_called_once_with(site, balance=8.12, redeemable=1.75)
                     self.assertEqual(visits, [path])
-        self.assertEqual(len(SITE_ROWS), 38)
+        self.assertEqual(len(SITE_ROWS), 39)
         for row in CATALOG:
             if row["mode"] in {"tracker", "legacy"}:
                 self.sink.reset_mock()
