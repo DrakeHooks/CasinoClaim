@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from selenium.common.exceptions import StaleElementReferenceException
 
 import funrizeAPI as api
 from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer
@@ -51,6 +52,12 @@ rows.checkout=(()=>{root.innerHTML='<main>'+daily+'</main>'+
 root.innerHTML='<main>'+daily+other+'</main>'+modal;
 rows.collect=probe('claim');
 rows.expiryInView=probe('page');
+root.innerHTML='<main>'+daily+'</main>'+modal.replace('id="collect">Collect','id="collect">Claim Now');
+rows.modalAlternative=probe('claim');
+root.innerHTML='<main>'+daily+'</main><div role="status">Congratulations! Your daily reward was successfully collected.</div>';
+rows.receipt=probe('claim');
+root.innerHTML='<main>'+daily+'</main><div role="status">Congratulations! Your purchase reward was successfully collected.</div>';
+rows.notReceipt=probe('claim');
 root.innerHTML='<main>'+other+daily.replace('Vanish in','Next in')
     .replace('<button id="claim"><span>CLAIM NOW</span></button>','<button disabled>Next in 10:01:36</button>')+'</main>';
 rows.locked=probe('open');
@@ -73,6 +80,12 @@ document.querySelector('#result').textContent=JSON.stringify(rows);
     assert rows["covered"]["state"] == "overlay"
     assert rows["checkout"]["state"] == "protected"
     assert rows["collect"]["element"] == "collect"
+    assert rows["modalAlternative"]["element"] == "collect"
+    assert rows["receipt"]["receipts"] == ["Your daily reward was successfully collected."]
+    assert rows["notReceipt"]["receipts"] == []
+    assert rows["expiry"]["card"] == "open"
+    assert rows["expiryInView"]["card"] == "open"
+    assert rows["unlock"]["card"] == "locked"
     for row in (rows["expiry"], rows["expiryInView"]):
         assert pick_funrize_timer(row["timers"]) is None
         assert pick_funrize_timer(row["timers"], kind="expiry") == "10:01:36"
@@ -120,6 +133,78 @@ class TestPromotionsRun(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record.call_args_list[0].kwargs, {"kind": "expiry"})
         self.assertEqual(record.call_args_list[1].args, ("funrize", "23:00:00"))
         driver.get.assert_not_called()
+
+    async def test_delayed_return_to_lobby_verifies_once_without_reclaiming(self):
+        driver = Mock(current_url=api.SITE_URL)
+        driver.get.side_effect = lambda url: setattr(driver, "current_url", url)
+        channel = Mock(send=AsyncMock())
+
+        def surface(_, mode):
+            if mode == "claim":
+                return {"state": "idle"}
+            if mode == "popup":
+                return {"state": "clear"}
+            if mode == "page":
+                self.assertEqual(driver.current_url, api.STORE_URL)
+                return {"card":"locked", "timers":[{"text":"Next in 23h","kind":"unlock","rank":9}]}
+            return {}
+
+        with (patch.object(api, "_surface", side_effect=surface),
+              patch.object(api, "_report_access_stop", new_callable=AsyncMock, return_value=False),
+              patch.object(api, "_confirmed_collect", new_callable=AsyncMock) as confirmed,
+              patch.object(api.asyncio, "sleep", new_callable=AsyncMock)):
+            await api._observe_collect_result(driver, channel, set(), pre_open_deadline=api.time.monotonic()+7200)
+        driver.get.assert_called_once_with(api.STORE_URL)
+        confirmed.assert_awaited_once()
+
+    async def test_a_timer_without_new_card_lock_or_after_expiry_is_not_a_claim(self):
+        for card, remaining in (("open",7200), ("locked",30)):
+            with self.subTest(card=card, seconds_left=remaining):
+                driver = Mock(current_url=api.STORE_URL)
+                channel = Mock(send=AsyncMock())
+                def surface(_, mode):
+                    if mode == "claim":
+                        return {"state":"idle","receipts":["  Daily reward claimed! "]}
+                    if mode == "popup":
+                        return {"state":"clear"}
+                    return {"card":card, "timers":[{"text":"Next in 23h","kind":"unlock","rank":9}]}
+                with (patch.object(api, "_surface", side_effect=surface),
+                      patch.object(api, "_report_access_stop", new_callable=AsyncMock, return_value=False),
+                      patch.object(api, "_confirmed_collect", new_callable=AsyncMock) as confirmed,
+                      patch.object(api, "_report_countdown", new_callable=AsyncMock),
+                      patch.object(api, "_send_unverified", new_callable=AsyncMock) as unverified,
+                      patch.object(api.asyncio, "sleep", new_callable=AsyncMock)):
+                    await api._observe_collect_result(driver, channel, {"daily reward claimed"},
+                                                      pre_open_deadline=api.time.monotonic()+remaining)
+                confirmed.assert_not_awaited()
+                unverified.assert_awaited_once()
+                driver.get.assert_not_called()
+
+    async def test_stale_collect_is_reselected_but_a_dispatched_click_is_not_retried(self):
+        driver = Mock(current_url=api.STORE_URL)
+        channel = Mock(send=AsyncMock())
+        stale = Mock()
+        stale.click.side_effect = StaleElementReferenceException()
+        current = Mock()
+
+        def surface(_, mode):
+            if mode == "popup":
+                return {"state":"daily"}
+            if mode == "claim":
+                if current.click.called:
+                    return {"state":"idle","receipts":["Daily reward collected!"]}
+                return {"state":"collect","element":current if stale.click.called else stale}
+            return {}
+        with (patch.object(api, "_surface", side_effect=surface),
+              patch.object(api, "_report_access_stop", new_callable=AsyncMock, return_value=False),
+              patch.object(api, "_confirmed_collect", new_callable=AsyncMock) as confirmed,
+              patch.object(api, "_remember_screenshot"),
+              patch.object(api, "checkpoint_wallet"),
+              patch.object(api.asyncio, "sleep", new_callable=AsyncMock)):
+            await api.funrize_flow(None, driver, channel)
+        stale.click.assert_called_once()
+        current.click.assert_called_once()
+        confirmed.assert_awaited_once()
 
     async def test_standalone_expiry_does_not_record_an_unlock(self):
         channel = Mock(send=AsyncMock())

@@ -2,7 +2,7 @@
 # Casino Claim 2
 # Funrize API (observe the daily card and modal; verify any claim before reporting).
 
-from balance_gatherer import checkpoint_wallet, record_claim_countdown
+from balance_gatherer import checkpoint_wallet, emit_casino_event, record_claim_countdown
 import os
 import io
 import asyncio
@@ -363,6 +363,37 @@ def _reward_route(driver):
     return urlsplit(driver.current_url).path.lower().removeprefix("/en/").strip("/") or "lobby"
 
 
+def _receipt_signatures(view):
+    return {" ".join(text.casefold().split()).rstrip(".!") for text in view.get("receipts", ())
+            if isinstance(text, str)}
+
+
+def _timer_seconds(timer):
+    hours, minutes, seconds = map(int, timer.split(":"))
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def _open_reward_deadline(driver):
+    if _reward_route(driver) != "promotions":
+        return None
+    view = _surface(driver, "page")
+    timer = pick_funrize_timer(view.get("timers"), kind="expiry")
+    if view.get("card") == "open" and timer:
+        seconds = _timer_seconds(timer)
+        if seconds >= 120:
+            return time.monotonic() + seconds
+    return None
+
+
+def _locked_reward_deadline(driver):
+    view = _surface(driver, "page")
+    timers = view.get("timers")
+    if view.get("card") != "locked" or pick_funrize_timer(timers, kind="expiry"):
+        return None
+    timer = pick_funrize_timer(timers)
+    return time.monotonic() + _timer_seconds(timer) if timer else None
+
+
 async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
     """Use bounded observation and native clicks on the scoped daily reward only."""
     if await _report_access_stop(driver, channel, before_navigation=True):
@@ -372,7 +403,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
     if route != "off-site" and current.get("state") == "protected":
         await _send_unverified(driver, channel)
         return
-    if route != "promotions" and current.get("state") not in {"collect", "claimed", "pending", "ambiguous"}:
+    if route != "promotions" and current.get("state") not in {"collect", "collect-scroll", "claimed", "pending", "ambiguous"}:
         # A homepage welcome offer can conceal the existing daily modal.
         if route in {"lobby", "games", "casino"} and _surface(driver, "popup").get("state") == "promotion":
             if not await _after_popup_check(driver, channel):
@@ -381,11 +412,12 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
         if current.get("state") in {"overlay", "protected"}:
             await _send_unverified(driver, channel)
             return
-        if current.get("state") not in {"collect", "claimed", "pending", "ambiguous"}:
+        if current.get("state") not in {"collect", "collect-scroll", "claimed", "pending", "ambiguous"}:
             driver.get(STORE_URL)
     prior = None
     opened = promoted = False
-    scrolls = 0
+    scrolls = collect_scrolls = intercepted_collects = 0
+    pre_open_deadline = None
     sampled = False
     last = None
     seen = None
@@ -412,7 +444,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             promoted = False
         view = _surface(driver, "claim")
         state = view.get("state")
-        receipts = set(view.get("receipts", ()))
+        receipts = _receipt_signatures(view)
         if state in {"protected", "login"}:
             await _send_unverified(driver, channel)
             return
@@ -424,18 +456,35 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             await channel.send("Funrize Daily Bonus Unavailable.")
             await _report_countdown(driver, channel, tries=8, include_expiry=False)
             return
+        if state == "collect-scroll" and collect_scrolls < 3 and (button := view.get("element")) is not None:
+            collect_scrolls += 1
+            try:
+                driver.execute_script("arguments[0].scrollIntoView({block:'center',inline:'nearest'});", button)
+            except WebDriverException:
+                pass
+            await asyncio.sleep(0.35)
+            continue
         if state == "collect" and (button := view.get("element")) is not None:
             checkpoint_wallet("funrize", driver)
             print("[Funrize] Clicking the verified Daily Reward Collect control.")
             _remember_screenshot(driver)
+            deadline = pre_open_deadline or _open_reward_deadline(driver)
             if await _report_access_stop(driver, channel):
                 return
             try:
                 button.click()
+            except (ElementClickInterceptedException, StaleElementReferenceException):
+                intercepted_collects += 1
+                if intercepted_collects < 3:
+                    # Native click never dispatched, so it is safe to re-observe.
+                    await asyncio.sleep(0.35)
+                    continue
+                print("[Funrize] Collect was blocked before it could dispatch.")
+                break
             except WebDriverException as error:
-                # A click may already have dispatched: never click a second time.
+                # A click may already have dispatched: only observe from here.
                 print(f"[Funrize] Collect click outcome uncertain ({type(error).__name__}).")
-            await _observe_collect_result(driver, channel, receipts)
+            await _observe_collect_result(driver, channel, receipts, pre_open_deadline=deadline)
             return
         entry = {}
         if route == "promotions" and popup not in {"daily", "overlay", "promotion"}:
@@ -464,6 +513,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             if await _report_access_stop(driver, channel):
                 return
             seen = receipts
+            pre_open_deadline = _open_reward_deadline(driver)
             try:
                 button.click()
                 opened = True
@@ -477,6 +527,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
         await asyncio.sleep(0.35)
 
     checkpoint_wallet("funrize", driver)
+    emit_casino_event("fun_reward_control_missing", "funrize")
     await _send_unverified(driver, channel)
     await _report_countdown(driver, channel, tries=4, prior=prior)
 
@@ -493,21 +544,51 @@ async def _confirmed_collect(driver, channel):
     await _report_countdown(driver, channel, tries=8, page_first=True, include_expiry=False)
 
 
-async def _observe_collect_result(driver, channel, seen):
-    """Claim proof is a new Daily receipt or Today's own transition to Claimed."""
-    for _ in range(23):
+async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=None):
+    """Verify a new receipt, today's tile, or a stable open-to-locked transition."""
+    last_lock = None
+    checked_promotions = False
+    for attempt in range(28):
         if await _report_access_stop(driver, channel):
             return
         view = _surface(driver, "claim")
-        if view.get("state") in {"protected", "login"}:
+        state = view.get("state")
+        if state in {"protected", "login"}:
             break
-        if view.get("state") == "claimed" or set(view.get("receipts", ())) - seen:
+        if state == "claimed" or _receipt_signatures(view) - seen:
+            emit_casino_event("fun_reward_receipt", "funrize")
             await _confirmed_collect(driver, channel)
             return
-        if view.get("state") == "overlay" and _surface(driver, "popup").get("state") == "promotion":
+        popup = _surface(driver, "popup").get("state") if state == "overlay" or pre_open_deadline else None
+        if popup == "promotion":
+            last_lock = None
             await _settle_promotions(driver)
+        elif (pre_open_deadline and time.monotonic() + 60 < pre_open_deadline and
+              popup == "clear" and state == "idle"):
+            route = _reward_route(driver)
+            if route == "promotions":
+                lock = _locked_reward_deadline(driver)
+                if lock is not None and last_lock is not None and abs(lock - last_lock) <= 4:
+                    # We saw this card offer Claim Now with an expiry far from
+                    # zero. Its now-disabled Next In control and stable new timer
+                    # are evidence of a completed claim, not natural expiration.
+                    emit_casino_event("fun_reward_transition", "funrize")
+                    print("[Funrize] The daily card moved from claimable to a confirmed next unlock.")
+                    await _confirmed_collect(driver, channel)
+                    return
+                last_lock = lock
+            elif route in {"lobby", "games", "casino"} and attempt >= 8 and not checked_promotions:
+                # Some Collect dialogs return to the lobby. Reopen the known
+                # Promotions route once to verify; never click another claim.
+                checked_promotions = True
+                last_lock = None
+                print("[Funrize] Returned to the lobby; checking the daily card on Promotions once.")
+                driver.get(STORE_URL)
+        else:
+            last_lock = None
         await asyncio.sleep(0.4)
-    # A closed modal, old streak tile, or a running countdown is not a receipt.
+    # Closing a modal or seeing an isolated timer is not proof of a claim.
+    emit_casino_event("fun_reward_unconfirmed", "funrize")
     await _send_unverified(driver, channel)
     await _report_countdown(driver, channel, tries=8, page_first=True)
 
