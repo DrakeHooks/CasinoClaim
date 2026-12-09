@@ -73,7 +73,7 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
 
         def scripts(script, *args):
             if script == api.FUNRIZE_SURFACE:
-                return {"state": "overlay"}
+                return {"state": "safe" if args == ("evidence",) else "overlay"}
             if script == api._MASK_INPUTS:
                 seen.append("mask")
                 return True
@@ -105,7 +105,7 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
         driver.current_url = api.STORE_URL
         driver.execute_script = Mock(side_effect=lambda script, *args:
             True if script in (api._MASK_INPUTS, api._MASK_ACTIVE)
-            else {"state": "clear"} if script == api.FUNRIZE_SURFACE else {})
+            else {"state": "safe" if args == ("evidence",) else "clear"} if script == api.FUNRIZE_SURFACE else {})
         driver.get_screenshot_as_png = Mock(return_value=api._PNG + b"fixture")
         driver.save_screenshot = Mock(return_value=False)
         return driver
@@ -160,11 +160,11 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
                 return driver.get_screenshot_as_png.call_count == 0
             if operation == api._MASK_INPUTS:
                 return True
-            return {"state": "overlay"} if operation == api.FUNRIZE_SURFACE else {}
+            return {"state": "safe"} if operation == api.FUNRIZE_SURFACE else {}
         driver.execute_script.side_effect = script
         await api._send_unverified(driver, self.channel)
-        self.assertIn("no safe Funrize screen", self.channel.send.await_args.args[0])
-        self.assertNotIn("file", self.channel.send.await_args.kwargs)
+        self.assertIn("not a screenshot", self.channel.send.await_args.args[0])
+        self.assertEqual(self.channel.send.await_args.kwargs["file"].filename, "funrize_run_diagnostic.png")
         driver.save_screenshot.assert_not_called()
 
     async def test_unverified_does_not_capture_offsite_or_access_check(self):
@@ -175,6 +175,40 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
                 driver.get_screenshot_as_png = Mock()
                 await api._send_unverified(driver, self.channel)
                 driver.get_screenshot_as_png.assert_not_called()
+
+    async def test_browser_image_survives_missing_reward_probe_then_navigation(self):
+        driver = self.evidence_driver()
+        driver.current_url = "https://funrize.com/en-US/rewards/"
+        def scripts(script, *args):
+            if script == api.FUNRIZE_SURFACE:
+                return {"state": "safe"} if args == ("evidence",) else {}
+            return True if script in (api._MASK_INPUTS, api._MASK_ACTIVE) else {}
+        driver.execute_script.side_effect = scripts
+        def broken_navigation(url):
+            driver.current_url = "https://funrize.com/unknown"
+            raise WebDriverException("fixture: browser navigation failed")
+        driver.get = Mock(side_effect=broken_navigation)
+        async def sent(text, *, file):
+            self.assertIn("earlier Funrize screen", text)
+            self.assertEqual(file.fp.read(), api._PNG + b"fixture")
+        self.channel.send.side_effect = sent
+        await api.funrize_flow(None, driver, self.channel)
+        driver.get.assert_called_once_with(api.STORE_URL)
+        driver.get_screenshot_as_png.assert_called_once()
+        self.channel.send.assert_awaited_once()
+
+    async def test_no_browser_image_attaches_valid_diagnostic_png(self):
+        driver = self.evidence_driver()
+        driver.get_screenshot_as_png.side_effect = WebDriverException("session gone")
+        async def sent(text, *, file):
+            self.assertIn("not a screenshot", text)
+            self.assertEqual(file.filename, "funrize_run_diagnostic.png")
+            with api.Image.open(file.fp) as diagnostic:
+                self.assertEqual(diagnostic.format, "PNG")
+                diagnostic.verify()
+        self.channel.send.side_effect = sent
+        await api._send_unverified(driver, self.channel)
+        self.channel.send.assert_awaited_once()
 
     async def test_human_check_after_submit_stops_before_store_navigation(self):
         driver = Driver({})

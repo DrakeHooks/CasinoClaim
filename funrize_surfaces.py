@@ -14,11 +14,11 @@ const rendered=e=>!!e && !!e.getClientRects().length && !e.closest('[hidden]') &
     getComputedStyle(e).visibility==='visible';
 const visible=e=>rendered(e) && !e.closest('[inert],[aria-hidden="true"]');
 const all=(root,s)=>query(root,s).filter(visible);
-const path=location.pathname.replace(/^\/en(?=\/|$)/i,'').replace(/\/+$/, '') || '/';
+const path=location.pathname.replace(/^\/en(?:-[a-z]{2})?(?=\/|$)/i,'').replace(/\/+$/, '').toLowerCase() || '/';
 if(location.protocol!=='https:' || (location.port && location.port!=='443') ||
    !['funrize.com','www.funrize.com'].includes(location.hostname)) return {state:'protected'};
 const loginRoute=/^\/(?:login|log-in|sign-in)$/.test(path);
-const rewardPage=['/','/promotions','/lobby','/games','/casino'].includes(path);
+const rewardPage=['/','/promotions','/lobby','/games','/casino','/reward','/rewards','/bonus','/bonuses','/daily-rewards'].includes(path);
 if (!loginRoute && !rewardPage) {
     const safeWalletRoute=req==='wallet' &&
         /^\/(?:rewards?|bonuses|lobby|games|casino)(?:\/[a-z0-9_-]+)?$/i.test(path);
@@ -121,7 +121,7 @@ const sentry='input[autocomplete="one-time-code"],input[autocomplete^="cc-" i],'
     'input[type="file"],iframe[title*="captcha" i],iframe[title*="challenge" i],iframe[title*="payment" i],'+
     'iframe[src*="challenges.cloudflare.com" i],#challenge-form';
 const restricted=/\b(?:access denied|you have been blocked|verify (?:that )?you are human|captcha|security (?:check|verification)|(?:age|identity|location|account|phone|email) verification|verify (?:your )?(?:identity|account|age|location|email|phone)|verification (?:code|required)|confirm (?:your )?(?:age|identity|location)|(?:allow|enable) (?:location access|location services|geolocation)|responsible (?:gaming|play)|self.exclusion|reality check|updated terms|session (?:has )?expired|order summary|payment (?:method|details)|billing address|confirm (?:your )?(?:purchase|redemption)|checkout)\b/i;
-const passive=['wallet','page','modal'].includes(req);
+const passive=['wallet','page','modal','evidence'].includes(req);
 const safetyShown = e => passive ? rendered(e) : visible(e);
 const safetyPanels = passive ? [...new Set([...surfaces,...query(document,popupSel).filter(rendered)])].slice(0,50) : surfaces;
 if (query(document,sentry).some(safetyShown) ||
@@ -130,6 +130,8 @@ if (query(document,sentry).some(safetyShown) ||
     safetyPanels.some(e=>restricted.test((name(e)+' '+text(e)).slice(0,2300))) ||
     passive && (query(document,'[data-testid*="checkout" i]:not(button,a,[role="button"]),[data-testid*="verification" i],input[name="cardNumber" i]').some(rendered) ||
         /^\s*(?:please verify|checking your browser|performing security verification|sorry, you have been blocked|you are unable to access)\b/i.test(text(document.body).slice(0,230)))) return {state:'protected'};
+// Screenshot eligibility does not depend on how the reward control was classified.
+if(req==='evidence') return {state:'safe'};
 if(loginRoute || query(document,'input[type="password"]').some(safetyShown) ||
     req!=='wallet' && all(document,'header button,header a,[role="banner"] button,.top-fixed button').some(e=>
         /^(?:log ?in|sign in)$/i.test(name(e)))) return {state:'login'};
@@ -244,13 +246,26 @@ if(req==='wallet'){
 const activeLayer=e=>hit(e) || ((custom.includes(e) || modalShapes.has(e)) && (
     samples(e).some(pt=>e.contains(document.elementFromPoint(...pt))) ||
     all(e,actionSelector).some(b=>hit(b))));
-const onTop=surfaces.filter(activeLayer).filter(e=>!surfaces.some(n=>n!==e && e.contains(n) && activeLayer(n)));
-const popup=onTop.length===1?onTop[0]:null;
+const activeLayers=surfaces.filter(activeLayer);
+const onTop=activeLayers.filter(e=>!activeLayers.some(n=>n!==e && e.contains(n)));
+let popup=onTop.length===1?onTop[0]:null;
+// A portal may put the actionable footer in its own .popup or .modal wrapper.
+// Recover the parent daily dialog only if it owns the same action and does not
+// introduce another action, a commercial offer, or a separate active overlay.
+if(popup && !isDaily(popup) && !safePromo(popup)){
+    const inner=all(popup,actionSelector).filter(modalCollect);
+    if(inner.length===1){
+        const parent=activeLayers.filter(e=>e!==popup && e.contains(popup) && isDaily(e) &&
+            !safePromo(e) && all(e,actionSelector).filter(modalCollect).length===1)
+            .reduce((best,e)=>!best || best.contains(e)?e:best,null);
+        if(parent) popup=parent;
+    }
+}
 const unrecognized=onTop.length>1 || !popup && surfaces.length>0;
 const inDailyView=e=>visible(e) || (req==='page' && harmlessOverlay && rendered(e));
 const dailyView=(root,selector)=>query(root,selector).filter(inDailyView);
 const roots=new Map();
-const timerSelector='.promo-timer,[role="timer"],time,[data-testid*="countdown" i],'+
+const timerSelector='.promo-timer,.promo.timer,[role="timer"],time,[data-testid*="countdown" i],'+
     '[data-tid*="countdown" i],.date-text,[class*="countdown" i]';
 if(req==='modal' && popup && isDaily(popup)) roots.set(popup,8);
 if(['page','open','claim'].includes(req) && path==='/promotions'){
@@ -390,7 +405,7 @@ for(const [root,rank] of roots){
         const t=text(e);
         if(!t || t.length>92) continue;
         const parent=e.parentElement;
-        const nearest=e.closest('.promo-timer') || e.closest('[role="timer"],[class*="countdown" i]') || parent;
+        const nearest=e.closest('.promo-timer,.promo.timer') || e.closest('[role="timer"],[class*="countdown" i]') || parent;
         const scoped=root.contains(nearest)?nearest:e;
         const separated=clean([...scoped.childNodes]
             .map(n=>n.nodeType===3?n.textContent:inDailyView(n)?text(n):'').join(' '));

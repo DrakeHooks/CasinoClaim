@@ -36,6 +36,9 @@ const scan=(html,action='claim',pathname='/promotions')=>{
   if(result.element)result.element=result.element.id;
   return result;
 };
+const withFooter=overlay.replace('class="changed-class"','class="changed-class modal"')
+    .replace('<button id="collect" type="button">COLLECT</button>',
+             '<footer class="popup"><button id="collect" type="button">COLLECT</button></footer>');
 document.querySelector('#result').textContent=JSON.stringify([
   scan(content+overlay), scan(content+overlay,'popup'), scan(content+overlay,'wallet'),
   scan(content+overlay.replace('id="collect"','id="collect" disabled').replace('>Claimed</small>','>Already claimed</small>')),
@@ -51,6 +54,10 @@ document.querySelector('#result').textContent=JSON.stringify([
   scan(content+overlay.replace('guaranteed free rewards','exclusive package'),'claim','/'),
   scan(content+overlay,'claim','/checkout'),
   scan(content+'<div role=status>You’ve collected your daily rewards!</div>','claim','/'),
+  scan(content+withFooter,'claim','/en-US/rewards'),
+  scan(content+withFooter.replace('</footer>','</footer><h2>Verify your identity</h2>'),'claim','/en-US/rewards'),
+  scan(content+withFooter,'evidence','/en-US/rewards'),
+  scan(content+withFooter,'evidence','/checkout'),
 ]);
 """
         with tempfile.TemporaryDirectory() as folder:
@@ -69,7 +76,7 @@ document.querySelector('#result').textContent=JSON.stringify([
         rows = json.loads(match[1])
         self.assertEqual([row["state"] for row in rows],
                          ["collect","daily","ready","pending","claimed","ambiguous","idle","idle","protected","idle",
-                          "collect","collect","collect","idle","protected","idle"])
+                          "collect","collect","collect","idle","protected","idle","collect","protected","safe","protected"])
         self.assertEqual(rows[0]["element"], "collect")
         self.assertEqual(rows[0]["receipts"], [])
         self.assertEqual(rows[2]["value"], .52)

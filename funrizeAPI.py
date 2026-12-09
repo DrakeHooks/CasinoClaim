@@ -3,12 +3,12 @@
 # Funrize API (observe the daily card and modal; verify any claim before reporting).
 
 from balance_gatherer import checkpoint_wallet, emit_casino_event, record_claim_countdown
-import os
 import io
 import asyncio
 from contextvars import ContextVar
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from PIL import Image, ImageDraw, ImageFont
 from uuid import uuid4
 import time
 import discord
@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 from casino_credentials import read_login
 from typing import Optional
+import re
 
 from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
 from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer
@@ -155,12 +156,13 @@ async def _after_popup_check(driver, channel, *, report_timer=False):
 
 
 async def send_screenshot(channel: discord.TextChannel, driver, name="funrize.png"):
-    driver.save_screenshot(name)
-    await channel.send(file=discord.File(name))
-    try:
-        os.remove(name)
-    except OSError:
-        pass
+    if image := _capture_status_png(driver):
+        with io.BytesIO(image) as payload:
+            attachment = discord.File(payload, filename=name)
+            try:
+                await channel.send(file=attachment)
+            finally:
+                attachment.close()
 
 # ───────────────────────────────────────────────────────────
 # Website Access Status
@@ -205,40 +207,101 @@ const fields = root => [
 _MASK_INPUTS = _FIELDS + """
 const token = arguments[0], root = document.documentElement;
 if (!root) return false;
-const entries = fields(document).map(el => [
-    el, el.style.getPropertyValue('opacity'), el.style.getPropertyPriority('opacity'),
-]);
+const props = {transition:'none', opacity:'0', visibility:'hidden'};
+const entries = fields(document).map(el => [el,Object.entries(props).map(([prop, mask]) =>
+    [prop,mask,el.style.getPropertyValue(prop),el.style.getPropertyPriority(prop)])]);
 window[token] = { root, entries };
-for (const [el] of entries) el.style.setProperty('opacity','0','important');
+for (const [el, styles] of entries)
+    for (const [prop, mask] of styles) el.style.setProperty(prop,mask,'important');
 return true;
 """
 _MASK_ACTIVE = _FIELDS + """
 const mask = window[arguments[0]];
 return !!mask && mask.root === document.documentElement &&
-    fields(document).every(el => getComputedStyle(el).opacity === '0');
+    fields(document).every(el => {
+        const style = getComputedStyle(el);
+        return style.opacity === '0' && style.visibility === 'hidden';
+    });
 """
 _RESTORE_INPUTS = """
 const token = arguments[0], mask = window[token];
 if (!mask) return;
 try {
-    for (const [el, value, priority] of mask.entries) {
-        if (el.style.getPropertyValue('opacity') !== '0' ||
-            el.style.getPropertyPriority('opacity') !== 'important') continue;
-        if (value) el.style.setProperty('opacity', value, priority);
-        else el.style.removeProperty('opacity');
+    for (const [el, styles] of mask.entries) {
+        for (const [prop, masked, value, priority] of styles) {
+            if (el.style.getPropertyValue(prop) !== masked ||
+                el.style.getPropertyPriority(prop) !== 'important') continue;
+            if (value) el.style.setProperty(prop,value,priority);
+            else el.style.removeProperty(prop);
+        }
     }
 } finally { delete window[token]; }
 """
 
 
+_REWARD_ROUTES = {"lobby", "games", "casino", "promotions", "rewards", "reward", "bonuses", "bonus", "daily-rewards"}
+_LOGIN_ROUTES = {"login", "log-in", "sign-in"}
+_CAPTURE_NOTES = {
+    "page": "Not on a known Funrize reward or sign-in page.",
+    "protected": "The page was protected or could not be safely classified.",
+    "redaction": "Redaction could not be verified.",
+    "changed": "The page or redaction changed during capture.",
+    "browser": "The browser did not return a usable screenshot.",
+}
+_REWARD_STATES = {"idle", "clear", "daily", "promotion", "overlay", "login", "protected",
+                  "pending", "claimed", "collect", "collect-scroll", "ambiguous", "open",
+                  "locked", "occluded", "scroll"}
+
+
 def _safe_screenshot_page(driver):
-    if not _on_site(driver):
-        return False
-    route = _reward_route(driver)
-    if route not in {"lobby", "games", "casino", "promotions", "login", "log-in", "sign-in"}:
-        return False
-    return not observe_site_access(driver) and bool(
-        (state := _surface(driver, "popup").get("state")) and state != "protected")
+    if _reward_route(driver) not in _REWARD_ROUTES | _LOGIN_ROUTES:
+        return "page"
+    if observe_site_access(driver) or _surface(driver, "evidence").get("state") != "safe":
+        return "protected"
+    return None
+
+
+def _capture_issue(driver, reason):
+    evidence = _EVIDENCE.get()
+    if evidence is not None and evidence["driver"] is driver:
+        evidence["capture_issue"] = reason
+    print("[Funrize] No browser screenshot: " + _CAPTURE_NOTES[reason])
+
+
+def _diagnostic_png(driver):
+    evidence = _EVIDENCE.get()
+    data = evidence if evidence is not None and evidence["driver"] is driver else {}
+    route, popup, reward, card, count = data.get("state", ("other", "-", "-", "-", 0))
+    note = _CAPTURE_NOTES.get(data.get("capture_issue"), _CAPTURE_NOTES["browser"])
+    image = Image.new("RGB", (940, 330), "#172129")
+    draw = ImageDraw.Draw(image)
+    def line(x, y, caption, size, color):
+        try:
+            font = ImageFont.load_default(size=size)
+        except TypeError:
+            font = ImageFont.load_default()
+        draw.text((x, y), caption, fill=color, font=font)
+    draw.rounded_rectangle((25, 25, 915, 305), radius=16, fill="#213139", outline="#496454", width=2)
+    line(55, 51, "FUNRIZE   /   RUN DIAGNOSTIC", 20, "#9fd9b6")
+    line(55, 91, "Daily bonus unverified", 36, "#ffffff")
+    line(55, 150, "Not a browser screenshot. No page contents or account data included.", 19, "#c4d1d6")
+    line(55, 190, note, 21, "#ffffff")
+    line(55, 241, f"Route: {route}   Overlay: {popup}   Reward: {reward}   Card: {card}   Collect controls: {count}",
+         17, "#c4d1d6")
+    with io.BytesIO() as payload:
+        image.save(payload, "PNG")
+        return payload.getvalue()
+
+
+def _record_view(driver, route, popup, state, entry, count):
+    trace = (route if route in _REWARD_ROUTES | _LOGIN_ROUTES else "other",
+             *(value if isinstance(value, str) and value in _REWARD_STATES else "-"
+               for value in (popup, state, entry)),
+             count if type(count) is int and 0 <= count <= 100 else 0)
+    evidence = _EVIDENCE.get()
+    if evidence is not None and evidence["driver"] is driver:
+        evidence["state"] = trace
+    return trace
 
 
 def _png_ok(image):
@@ -248,34 +311,38 @@ def _png_ok(image):
 def _capture_status_png(driver):
     mask = None
     try:
-        if not _safe_screenshot_page(driver):
+        if issue := _safe_screenshot_page(driver):
+            _capture_issue(driver, issue)
             return None
         mask = "_ccFunrizeShot" + uuid4().hex
         url = driver.current_url
 
         def still_safe():
-            return (driver.current_url == url and _safe_screenshot_page(driver) and
+            return (driver.current_url == url and _safe_screenshot_page(driver) is None and
                     driver.execute_script(_MASK_ACTIVE, mask) is True)
 
         if driver.execute_script(_MASK_INPUTS, mask) is not True or not still_safe():
-            print("[Funrize] Screenshot skipped: redaction could not be confirmed.")
+            _capture_issue(driver, "redaction")
             return None
         try:
             image = driver.get_screenshot_as_png()
-        except (AttributeError, TypeError, WebDriverException, OSError):
+        except (AttributeError, TypeError, ValueError, WebDriverException, OSError):
             image = None
         if not _png_ok(image):
             if not still_safe():
+                _capture_issue(driver, "changed")
                 return None
             with TemporaryDirectory(prefix="funrize-shot-") as directory:
                 path = Path(directory) / "status.png"
                 if not driver.save_screenshot(str(path)):
+                    _capture_issue(driver, "browser")
                     return None
                 image = path.read_bytes()
         if _png_ok(image) and still_safe():
             return image
-        print("[Funrize] Screenshot discarded: browser page or redaction changed.")
+        _capture_issue(driver, "changed" if _png_ok(image) else "browser")
     except (AttributeError, TypeError, ValueError, OSError, WebDriverException) as error:
+        _capture_issue(driver, "browser")
         print(f"[Funrize] Screenshot capture failed: {type(error).__name__}.")
     finally:
         if mask is not None:
@@ -291,6 +358,8 @@ def _remember_screenshot(driver):
     if evidence is not None and evidence["driver"] is driver:
         if image := _capture_status_png(driver):
             evidence["image"] = image
+            return True
+    return False
 
 
 async def _send_unverified(driver, channel):
@@ -303,12 +372,12 @@ async def _send_unverified(driver, channel):
             image = evidence["image"]
             earlier = bool(image)
     if not image:
-        print("[Funrize] No safe screenshot available for this run.")
-        await channel.send(status + "\nScreenshot unavailable: no safe Funrize screen could be captured.")
-        return
-
-    caption = status + "\nScreenshot: earlier Funrize screen from this run." if earlier else status
-    name = "funrize_unverified_earlier.png" if earlier else "funrize_unverified.png"
+        image = _diagnostic_png(driver)
+        caption = status + "\nNo safe browser screenshot. Attached: run diagnostic (not a screenshot)."
+        name = "funrize_run_diagnostic.png"
+    else:
+        caption = status + "\nScreenshot: earlier Funrize screen from this run." if earlier else status
+        name = "funrize_unverified_earlier.png" if earlier else "funrize_unverified.png"
     with io.BytesIO(image) as payload:
         attachment = discord.File(payload, filename=name)
         try:
@@ -360,7 +429,8 @@ async def _run_with_evidence(ctx, driver, channel, allow_login):
 def _reward_route(driver):
     if not _on_site(driver):
         return "off-site"
-    return urlsplit(driver.current_url).path.lower().removeprefix("/en/").strip("/") or "lobby"
+    path = urlsplit(driver.current_url).path.lower()
+    return re.sub(r"^/en(?:-[a-z]{2})?(?=/|$)", "", path).strip("/") or "lobby"
 
 
 def _receipt_signatures(view):
@@ -400,6 +470,8 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
         return
     current = _surface(driver, "claim")
     route = _reward_route(driver)
+    _record_view(driver, route, None, current.get("state"), None, current.get("candidates"))
+    sampled = route in _REWARD_ROUTES | _LOGIN_ROUTES and _remember_screenshot(driver)
     if route != "off-site" and current.get("state") == "protected":
         await _send_unverified(driver, channel)
         return
@@ -418,7 +490,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
     opened = promoted = False
     scrolls = collect_scrolls = intercepted_collects = 0
     pre_open_deadline = None
-    sampled = False
+    sample_attempts = 0
     last = None
     seen = None
     for _ in range(34):
@@ -426,9 +498,10 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             return
         route = _reward_route(driver)
         popup = _surface(driver, "popup").get("state")
-        if not sampled and popup in {"clear", "overlay", "daily", "promotion"}:
-            _remember_screenshot(driver)
-            sampled = True
+        if not sampled and sample_attempts < 3 and popup != "protected":
+            sample_attempts += 1
+            sampled = _remember_screenshot(driver)
+        _record_view(driver, route, popup, None, None, 0)
         if popup == "login":
             await _fall_back_to_login(ctx, driver, channel, _allow_login)
             return
@@ -493,8 +566,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             if not opened:
                 entry = _surface(driver, "open")
         entry_state = entry.get("state")
-        observation = (route if route in {"lobby", "games", "casino", "promotions"} else "other",
-                       popup, state, entry_state, view.get("candidates", 0))
+        observation = _record_view(driver, route, popup, state, entry_state, view.get("candidates", 0))
         if observation != last:
             print("[Funrize] Route=%s overlay=%s reward=%s card=%s Collect candidates=%s." % observation)
             last = observation
@@ -518,6 +590,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
                 button.click()
                 opened = True
                 print("[Funrize] Opened the Login Reward card from Promotions.")
+                _remember_screenshot(driver)
                 checkpoint_wallet("funrize", driver)
             except (ElementClickInterceptedException, StaleElementReferenceException):
                 # These Selenium exceptions occur before dispatch. Re-observe the page.
@@ -553,6 +626,7 @@ async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=No
             return
         view = _surface(driver, "claim")
         state = view.get("state")
+        _record_view(driver, _reward_route(driver), None, state, None, view.get("candidates"))
         if state in {"protected", "login"}:
             break
         if state == "claimed" or _receipt_signatures(view) - seen:
