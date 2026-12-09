@@ -79,6 +79,7 @@ class LegacyRewardWalletTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(fun, "_report_access_stop", new_callable=AsyncMock, return_value=False),
               patch.object(fun.asyncio, "sleep", new_callable=AsyncMock),
               patch.object(fun, "_send_unverified", new_callable=AsyncMock),
+              patch.object(fun, "_remember_screenshot"),
               patch.object(fun, "read_funrize_modal_countdown", return_value="03:12:10")):
             with wallets.shared_balance_run("funrize", self.driver):
                 await fun.funrize_flow(None, self.driver, self.channel)

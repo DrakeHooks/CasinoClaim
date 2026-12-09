@@ -1,4 +1,7 @@
 import unittest
+from pathlib import Path
+
+import discord
 from unittest.mock import AsyncMock, Mock, patch
 
 from selenium.common.exceptions import TimeoutException, WebDriverException
@@ -60,7 +63,7 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
               patch.object(api, "safe_click"), patch.object(api, "wait_present", return_value=Mock())):
             await api.funrize_flow(None, driver, self.channel)
         self.assertEqual(driver.visits, [api.STORE_URL, api.SITE_URL, api.STORE_URL])
-        self.channel.send.assert_awaited_once_with("Funrize Daily Bonus Unverified.")
+        self.assertTrue(self.channel.send.await_args.args[0].startswith("Funrize Daily Bonus Unverified."))
 
     async def test_unverified_overlay_attaches_masked_current_png(self):
         png = b"\x89PNG\r\n\x1a\nfixture"
@@ -73,7 +76,9 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
                 return {"state": "overlay"}
             if script == api._MASK_INPUTS:
                 seen.append("mask")
-                return {"url": api.STORE_URL, "masked": []}
+                return True
+            if script == api._MASK_ACTIVE:
+                return True
             if script == api._RESTORE_INPUTS:
                 seen.append("restore")
             return {}
@@ -95,15 +100,72 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await api._after_popup_check(driver, self.channel))
         self.channel.send.assert_awaited_once()
 
-    async def test_screenshot_exception_does_not_hide_unverified_status(self):
+    def evidence_driver(self):
         driver = Driver({})
         driver.current_url = api.STORE_URL
         driver.execute_script = Mock(side_effect=lambda script, *args:
-            {"url": api.STORE_URL, "masked": []} if script == api._MASK_INPUTS else {})
-        driver.get_screenshot_as_png = Mock(side_effect=WebDriverException("window closed"))
+            True if script in (api._MASK_INPUTS, api._MASK_ACTIVE)
+            else {"state": "clear"} if script == api.FUNRIZE_SURFACE else {})
+        driver.get_screenshot_as_png = Mock(return_value=api._PNG + b"fixture")
+        driver.save_screenshot = Mock(return_value=False)
+        return driver
+
+    async def test_screenshot_falls_back_to_native_file_and_restores(self):
+        driver = self.evidence_driver()
+        driver.get_screenshot_as_png.side_effect = WebDriverException("unavailable")
+        def save(path):
+            Path(path).write_bytes(api._PNG + b"file-fixture")
+            return True
+        driver.save_screenshot.side_effect = save
+        async def sent(text, *, file):
+            self.assertEqual(text, "Funrize Daily Bonus Unverified.")
+            self.assertEqual(file.fp.read(), api._PNG + b"file-fixture")
+        self.channel.send.side_effect = sent
         await api._send_unverified(driver, self.channel)
-        self.channel.send.assert_awaited_once_with("Funrize Daily Bonus Unverified.")
-        driver.execute_script.assert_called_with(api._RESTORE_INPUTS, [])
+        self.channel.send.assert_awaited_once()
+        driver.save_screenshot.assert_called_once()
+        token = next(c.args[1] for c in driver.execute_script.call_args_list if c.args[0] == api._MASK_INPUTS)
+        driver.execute_script.assert_called_with(api._RESTORE_INPUTS, token)
+
+    async def test_browser_loss_uses_only_this_runs_redacted_checkpoint(self):
+        driver = self.evidence_driver()
+        async def runner(*_args, **_kwargs):
+            api._remember_screenshot(driver)
+            driver.get_screenshot_as_png.side_effect = WebDriverException("closed")
+            driver.current_url = "https://example.test/account"
+            await api._send_unverified(driver, self.channel)
+        async def sent(message, *, file):
+            self.assertIn("earlier Funrize screen from this run", message)
+            self.assertEqual(file.filename, "funrize_unverified_earlier.png")
+            self.assertEqual(file.fp.read(), api._PNG + b"fixture")
+        self.channel.send.side_effect = sent
+        with patch.object(api, "_daily_flow", side_effect=runner):
+            await api.funrize_flow(None, driver, self.channel)
+        self.assertIsNone(api._EVIDENCE.get())
+        driver.get_screenshot_as_png.assert_called_once()
+        driver.save_screenshot.assert_not_called()
+
+    async def test_discord_attachment_rejection_preserves_status(self):
+        driver = self.evidence_driver()
+        denied = discord.Forbidden(Mock(status=403, reason="Forbidden"), {"code": 50013})
+        self.channel.send.side_effect = [denied, None]
+        await api._send_unverified(driver, self.channel)
+        self.assertIsNotNone(self.channel.send.await_args_list[0].kwargs.get("file"))
+        self.assertIn("Attach Files permission", self.channel.send.await_args.args[0])
+
+    async def test_screenshot_is_discarded_if_mask_lost_mid_capture(self):
+        driver = self.evidence_driver()
+        def script(operation, *args):
+            if operation == api._MASK_ACTIVE:
+                return driver.get_screenshot_as_png.call_count == 0
+            if operation == api._MASK_INPUTS:
+                return True
+            return {"state": "overlay"} if operation == api.FUNRIZE_SURFACE else {}
+        driver.execute_script.side_effect = script
+        await api._send_unverified(driver, self.channel)
+        self.assertIn("no safe Funrize screen", self.channel.send.await_args.args[0])
+        self.assertNotIn("file", self.channel.send.await_args.kwargs)
+        driver.save_screenshot.assert_not_called()
 
     async def test_unverified_does_not_capture_offsite_or_access_check(self):
         for url, body in [("https://example.test/login", ""), (api.STORE_URL, "Sorry, you have been blocked.")]:
