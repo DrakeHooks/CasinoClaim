@@ -30,10 +30,27 @@ const popupSel='dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="t
     '[class*="promo-modal" i],[class*="offer-popup" i],[class*="notification-popup" i]';
 const promo=/\b(?:promotion|special offer|limited.time offer|exclusive (?:offer|deal)|welcome (?:offer|bonus)|great deal|announcement|what.s new|notifications?|try (?:our|the) new|new (?:offer|promotion))\b/i;
 const promoCopy=e=>[name(e),text(e),...all(e,'img[alt]').slice(0,12).map(img=>img.alt)].join(' ').slice(0,2400);
-const title=/^(?:daily (?:login |sign.in )?(?:rewards?|prizes?|bonuses)|login rewards?(?: available daily)?|daily login)(?:\s*[!:.])?$/i;
+const title=/^(?:daily (?:login |sign.in )?(?:rewards?|prizes?|bonuses)|login rewards?|daily login)(?:\s+available daily)?(?:\s*[!:.])?$/i;
+const next=/^(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in)(?=\b|\d)/i;
+const expiry=/^(?:vanish(?:es)?|expires?) in(?=\b|\d)|^claim within(?=\b|\d)/i;
+const dailyTerminal=/^(?:already (?:claimed|collected)|(?:your )?(?:daily |login )?reward (?:was |has been )?(?:claimed|collected)|claimed today|collected today)[.!]?$/i;
+const dailyState=e=>query(e,'span,p,div,button,small,[role="status"]').slice(0,150)
+    .some(n=>{
+        if(!visible(n) || !(dailyTerminal.test(clean(n.textContent)) ||
+            dailyTerminal.test(clean(n.getAttribute('aria-label'))))) return false;
+        // Status in a historical streak tile can never confirm today's claim.
+        for(let p=n.parentElement,i=0;p && p!==e && i<5;p=p.parentElement,i++){
+            const copy=text(p);
+            if(copy.length<=130 && /\bday\s+\d{1,2}\b/i.test(copy) && !/\btoday\b/i.test(copy)) return false;
+            if(copy.length>130 || /\bday\s+\d{1,2}\b.*\bday\s+\d{1,2}\b/i.test(copy)) break;
+        }
+        return true;
+    });
+const unsafePromo=/\b(?:terms(?: of (?:use|service))?|privacy policy|account (?:warning|notice)|responsible gaming|self.exclusion)\b/i;
 const todayLabel=/^today(?:[.!:]|\s+day\s+\d{1,2})?$/i;
 const freeDaily=/\blog\s*in daily\b.{0,65}\b(?:guaranteed free rewards?|free daily rewards?)\b/i;
-const collectLabel=/^(?:collect|collect now|collect reward|collect daily reward|claim daily reward)[!.]?$/i;
+const collectLabel=/^(?:collect(?: now| (?:your )?(?:daily )?(?:reward|bonus))?|claim (?:your )?(?:daily )?(?:reward|bonus))[!.]?$/i;
+const openLabel=/^(?:claim now|claim(?: your| the)? (?:daily |login )?(?:reward|bonus)|(?:view|open) (?:daily |login )?(?:rewards?|bonus))[!.]?$/i;
 const dailyHeadings=root=>query(root,'h1,h2,h3,h4,[role="heading"],p,span,div')
     .filter(e=>title.test(clean(e.textContent))).filter(visible).slice(0,35);
 const actionSelector='button,[role="button"][tabindex="0"]';
@@ -58,7 +75,12 @@ const panelCopy=e=>{
     return freeDaily.test(copy) && (/\btoday\b/i.test(copy) || hasToday(e)) &&
         (numbered.size>=2 || dailyArt(e) || dailyHeadings(e).length>0);
 };
+const modalShapes=new Set();
 const custom=[];
+const commercial=/\b(?:exclusive package|buy coins|purchase required|paid (?:offer|package))\b/i;
+const purchaseAction=/^(?:(?:buy|purchase)(?:$| (?:now|coins|(?:[\w ]{1,20} )?pack(?:age)?|\$[\d,.]+))|get (?:this |the )?offer|subscribe now)[!.]?$/i;
+const purchaseOffer=e=>all(e,clicks).some(b=>purchaseAction.test(name(b))) &&
+    /\b(?:coin (?:pack|bundle)|packages?|buy coins|deposit bonus|purchase offer|bundle)\b/i.test(promoCopy(e));
 const starts=[...dailyHeadings(document),
     ...query(document,actionSelector).filter(e=>visible(e) && isCollect(e)).slice(0,32),
     ...query(document,'p,span').filter(e=>freeDaily.test(clean(e.textContent))).filter(visible).slice(0,20)];
@@ -72,14 +94,23 @@ for(const anchor of starts){
             const style=getComputedStyle(a);
             if(style.position==='fixed' || style.position==='absolute' && Number(style.zIndex)>0) floating=true;
         }
-        if(floating && panelCopy(e)){custom.push(e);break;}
+        if(floating && !purchaseOffer(e) && !commercial.test(text(e)) && (panelCopy(e) ||
+            dailyHeadings(e).length && (hasToday(e) || dailyArt(e) ||
+                all(e,actionSelector).filter(isCollect).length===1))){
+            custom.push(e);break;
+        }
     }
 }
-for(const button of all(document,clicks).filter(e=>/^(?:buy now|buy\s*\$[\d,.]+|get (?:this |the )?offer)$/i.test(name(e))).slice(0,15)){
-    for(let e=button.parentElement,i=0;e && e!==document.body && i<6;e=e.parentElement,i++){
+// Portaled overlays may lose all class/ARIA markers. Require a floating layer
+// plus an explicit action and evidence of what the layer actually contains.
+for(const button of all(document,clicks).filter(e=>purchaseAction.test(name(e))).slice(0,24)){
+    for(let e=button.parentElement,i=0;e && e!==document.body && i<9;e=e.parentElement,i++){
         if(e.matches('header,main,nav,footer') || e.querySelector('header,main,nav,footer')) break;
-        if(getComputedStyle(e).position==='fixed' && promo.test(promoCopy(e))){
+        const style=getComputedStyle(e);
+        if((style.position==='fixed' || style.position==='absolute' && Number(style.zIndex)>0) &&
+           (promo.test(promoCopy(e)) || purchaseOffer(e))){
             custom.push(e);
+            modalShapes.add(e);
             break;
         }
     }
@@ -98,7 +129,9 @@ if (query(document,sentry).some(safetyShown) ||
     safetyPanels.some(e=>restricted.test((name(e)+' '+text(e)).slice(0,2300))) ||
     passive && (query(document,'[data-testid*="checkout" i]:not(button,a,[role="button"]),[data-testid*="verification" i],input[name="cardNumber" i]').some(rendered) ||
         /^\s*(?:please verify|checking your browser|performing security verification|sorry, you have been blocked|you are unable to access)\b/i.test(text(document.body).slice(0,230)))) return {state:'protected'};
-if(loginRoute || query(document,'input[type="password"]').some(safetyShown)) return {state:'login'};
+if(loginRoute || query(document,'input[type="password"]').some(safetyShown) ||
+    req!=='wallet' && all(document,'header button,header a,[role="banner"] button,.top-fixed button').some(e=>
+        /^(?:log ?in|sign in)$/i.test(name(e)))) return {state:'login'};
 const samples=e=>{
     const b=e.getBoundingClientRect(), x=Math.max(b.left,0), y=Math.max(b.top,0);
     const w=Math.min(b.right,innerWidth)-x, h=Math.min(b.bottom,innerHeight)-y;
@@ -108,17 +141,19 @@ const hit=e=>{
     const pt=samples(e)[0];
     return !!pt && e.contains(document.elementFromPoint(...pt));
 };
-const enabled=e=>!e.closest(':disabled,[aria-disabled="true"],[aria-busy="true"]');
+const enabled=e=>!e.closest(':disabled,[aria-disabled="true"],[aria-busy="true"],.disabled');
 const dailySelector='.daily-login-prize,.card-dailyLogin,[data-tid="daily-login-reward"],'+
     '[data-testid="daily-login-reward"],[data-testid="daily-login-card"],[data-testid="daily-login-modal"],'+
     '[data-testid="daily-reward"],[class*="daily-login-modal" i]';
 const dailyImage=e=>all(e,'img').slice(0,16).some(img=>/daily[-_]?login/i.test((img.alt||'')+' '+(img.getAttribute('src')||'')));
 const heading=e=>all(e,'h1,h2,h3,h4,[role="heading"],.title').slice(0,20).some(h=>title.test(text(h)));
-const isDaily=e=>e.matches(dailySelector) || (title.test(clean(e.getAttribute('aria-label'))) || heading(e) ||
-    dailyImage(e) || panelCopy(e)) &&
-    !/\b(?:scratch mania|adventure map|invite friends|spin & win)\b/i.test(text(e).slice(0,900));
+const foreignPromo=/\b(?:scratch mania|adventure map|invite friends|spin (?:&|and) win|funrize races|bingo lotto)\b/i;
+const isDaily=e=>!foreignPromo.test(text(e).slice(0,1300)) && !commercial.test(text(e)) && !purchaseOffer(e) &&
+    (e.matches(dailySelector) || title.test(clean(e.getAttribute('aria-label'))) || heading(e) ||
+     dailyHeadings(e).length>0 || dailyImage(e) || panelCopy(e));
+const safePromo=e=>!unsafePromo.test(promoCopy(e)) && (promo.test(promoCopy(e)) || purchaseOffer(e));
 const receipt=/^(?:(?:you(?: have|['’]ve)? (?:successfully )?(?:claimed|collected|received)|successfully (?:claimed|collected)) (?:your |the )?daily (?:login )?(?:bonuses?|rewards?|prizes?)|(?:your )?daily (?:login )?(?:bonuses?|rewards?|prizes?)(?: was| were| (?:has|have) been)? (?:successfully )?(?:claimed|collected)(?: successfully)?)[!.]?$/i;
-const knownPublicPanel=e=>isDaily(e) || promo.test(promoCopy(e)) ||
+const knownPublicPanel=e=>isDaily(e) || safePromo(e) ||
     all(e,'h1,h2,h3,[role="heading"],[role="status"]').some(h=>receipt.test(text(h))) ||
     /\b(?:cookie (?:consent|preferences|settings)|we use cookies)\b/i.test(promoCopy(e));
 const layers=safetyPanels.filter(e=>samples(e).length);
@@ -205,26 +240,73 @@ if(req==='wallet'){
     const selected=[...new Set(values.filter(row=>row.rank===best).map(row=>row.value))];
     return {state:'ready', saw, conflict:selected.length>1, value:selected.length===1?selected[0]:null};
 }
-const activeLayer=e=>hit(e) || (custom.includes(e) && isDaily(e) && (
+const activeLayer=e=>hit(e) || ((custom.includes(e) || modalShapes.has(e)) && (
     samples(e).some(pt=>e.contains(document.elementFromPoint(...pt))) ||
-    all(e,actionSelector).some(b=>isCollect(b) && hit(b))));
+    all(e,actionSelector).some(b=>hit(b))));
 const onTop=surfaces.filter(activeLayer).filter(e=>!surfaces.some(n=>n!==e && e.contains(n) && activeLayer(n)));
 const popup=onTop.length===1?onTop[0]:null;
 const unrecognized=onTop.length>1 || !popup && surfaces.length>0;
+const inDailyView=e=>visible(e) || (req==='page' && harmlessOverlay && rendered(e));
+const dailyView=(root,selector)=>query(root,selector).filter(inDailyView);
+const roots=new Map();
+const timerSelector='.promo-timer,[role="timer"],time,[data-testid*="countdown" i],'+
+    '[data-tid*="countdown" i],.date-text,[class*="countdown" i]';
+if(req==='modal' && popup && isDaily(popup)) roots.set(popup,8);
+if(['page','open','claim'].includes(req) && path==='/promotions'){
+    const inCard=e=>!e.matches('main,header,nav,footer,form') && !e.closest(popupSel) &&
+        !e.querySelector('main,header,nav,footer,form') && !foreignPromo.test(text(e)) && text(e).length<=700;
+    const cardEvidence=e=>dailyView(e,clicks).some(b=>openLabel.test(name(b)) || openLabel.test(text(b))) ||
+        !!e.querySelector(timerSelector) || /\b(?:today.s reward|available daily|available (?:again )?in|next (?:reward )?in|try again in)\b/i.test(text(e)) ||
+        dailyState(e);
+    const anchors=dailyView(document,'main h1,main h2,main h3,main h4,main [role="heading"],main .title,main span,main p,main div')
+        .filter(e=>title.test(clean(e.textContent)) || title.test(name(e))).slice(0,35);
+    for(const root of dailyView(document,dailySelector).filter(inCard)) roots.set(root,8);
+    for(const h of anchors){
+        // Keep heading and timer hints out of unrelated neighboring promo cards.
+        for(let e=h.parentElement,i=0;e && e!==document.body && i<8;e=e.parentElement,i++){
+            if(!inCard(e)) break;
+            if(cardEvidence(e)){if(!roots.has(e)) roots.set(e,5);break;}
+        }
+        // The first ancestor with a timer may be a header inside the card;
+        // continue only as far as a uniquely scoped daily action.
+        for(let e=h.parentElement,i=0;e && e!==document.body && i<8;e=e.parentElement,i++){
+            if(!inCard(e)) break;
+            const actions=dailyView(e,actionSelector).filter(b=>openLabel.test(name(b)) || openLabel.test(text(b)));
+            if(actions.length>1) break;
+            if(actions.length===1){if(!roots.has(e)) roots.set(e,5);break;}
+        }
+    }
+}
+const clickable=e=>enabled(e) && hit(e) && getComputedStyle(e).pointerEvents!=='none';
+const invalidAction=e=>!!e.closest('form,a') || ['reset','submit'].includes(e.getAttribute('type'));
+const dailyButtons=new Map();
+for(const [root,rank] of roots){
+    for(const b of dailyView(root,actionSelector)){
+        if((!openLabel.test(name(b)) && !openLabel.test(text(b))) || invalidAction(b)) continue;
+        dailyButtons.set(b,Math.max(rank,dailyButtons.get(b)||0));
+    }
+}
 if(req==='open'){
     if(popup || unrecognized || path!=='/promotions') return {state:'overlay'};
-    const rows=all(document,dailySelector).filter(e=>!e.closest(popupSel) &&
-        !e.matches('[disabled],[aria-disabled="true"]') && !e.closest('form,footer,nav,article[data-testid*="offer" i]'));
-    const explicit=rows.filter(e=>e.matches('.daily-login-prize'));
-    const unique=explicit.length ? explicit : rows.filter(e=>!rows.some(n=>n!==e && n.contains(e)));
-    return {state:'ready',element:unique.length===1?unique[0]:null};
+    const options=[...dailyButtons].filter(([b])=>enabled(b) && getComputedStyle(b).pointerEvents!=='none');
+    const choices=options.filter(([,rank])=>rank===Math.max(...options.map(([,r])=>r)));
+    if(choices.length===1){
+        const [element]=choices[0];
+        return {state:clickable(element)?'open':samples(element).length?'occluded':'scroll',element};
+    }
+    if(choices.length>1) return {state:'ambiguous'};
+    const locked=[...roots.keys()].some(e=>dailyState(e) || next.test(text(e)) ||
+        dailyView(e,timerSelector+',button').some(n=>next.test(text(n)) || [...n.children].some(c=>next.test(text(c)))));
+    return {state:locked?'locked':roots.size?'pending':'idle'};
 }
 if(req==='claim'){
     if(!rewardPage || unrecognized) return {state:'overlay'};
     // Verifiable feedback is an explicit daily receipt, not “Claimed” on an older tile.
     const receipts=[...new Set(all(document,'[role="status"],[role="alert"],[data-testid*="toast" i],[class*="toast" i],h1,h2,h3,[role="heading"]')
         .map(text).filter(t=>receipt.test(t)))].slice(0,12);
-    if(!popup || !isDaily(popup)) return {state:popup?'overlay':'idle',receipts};
+    const pageClaimed=!popup && [...roots.keys()].some(e=>dailyState(e)) &&
+        ![...dailyButtons.keys()].some(enabled);
+    if(!popup || !isDaily(popup)) return {state:popup?'overlay':pageClaimed?'claimed':'idle',receipts};
     const terminal=/^(?:claimed|collected|received|already (?:claimed|collected|received))[.!]?$/i;
     let todayClaimed=false;
     for(const label of all(popup,'span,p,div,[aria-label]').filter(e=>
@@ -241,28 +323,27 @@ if(req==='claim'){
             }
         }
     }
-    const buttons=all(popup,actionSelector).filter(b=>isCollect(b) &&
-        !b.closest('form,a') && !['reset','submit'].includes(b.getAttribute('type')));
-    const options=buttons.filter(b=>enabled(b) && hit(b) && getComputedStyle(b).pointerEvents!=='none')
+    const buttons=all(popup,actionSelector).filter(b=>isCollect(b) && !invalidAction(b));
+    const options=buttons.filter(clickable)
         .map(element=>({element,rank:/^(?:collect daily reward|claim daily reward)[!.]?$/i.test(name(element))?2:1}));
     const best=Math.max(...options.map(r=>r.rank));
     const winners=options.filter(r=>r.rank===best);
-    const state=todayClaimed?'claimed':winners.length===1?'collect':winners.length?'ambiguous':'pending';
+    const state=(todayClaimed || !options.length && dailyState(popup))?'claimed':winners.length===1?'collect':winners.length?'ambiguous':'pending';
     return {state,receipts,candidates:buttons.length,element:state==='collect'?winners[0].element:null};
 }
 if(req==='popup'){
     if(unrecognized) return {state:'overlay'};
     if(!popup) return {state:'clear'};
     if(isDaily(popup)) return {state:'daily'};
-    if(!promo.test(promoCopy(popup)))
+    if(!safePromo(popup))
         return {state:'overlay'};
-    const closers=all(popup,clicks+',.modal-close,.popup-close,[data-testid="close-button"],[data-dismiss="modal"]')
+    const closers=all(popup,clicks+',.modal-close,.popup-close,[data-testid="close-button"],[data-tid="close-button"],[data-dismiss="modal"],[data-bs-dismiss="modal"]')
         .filter(e=>enabled(e) && hit(e) && !e.closest('form,a') &&
             !['submit','reset'].includes(e.getAttribute('type'))).map(element=>{
             const t=name(element);
             const explicit=/^(?:close|dismiss)(?: (?:dialog|modal|popup|offer|promotion|notification))?$/i.test(t);
             const cross=/^[×✕✖x⨯]$/i.test(t);
-            const marker=!t && element.matches('.modal-close,.popup-close,[data-testid="close-button"],[data-dismiss="modal"]');
+            const marker=!t && element.matches('.modal-close,.popup-close,[data-testid="close-button"],[data-tid="close-button"],[data-dismiss="modal"],[data-bs-dismiss="modal"]');
             return {element,rank:explicit?4:cross?3:marker?2:/^(?:no,? thanks|not now|maybe later)$/i.test(t)?1:0};
         }).filter(row=>row.rank);
     const best=Math.max(...closers.map(row=>row.rank));
@@ -272,61 +353,47 @@ if(req==='popup'){
 if(req==='modal' && (unrecognized || popup && !isDaily(popup))) return {state:'overlay'};
 if(req!=='modal' && (unrecognized || popup && !isDaily(popup)) && !harmlessOverlay)
     return {state:'overlay'};
-const inDailyView=e=>visible(e) || (req==='page' && harmlessOverlay && rendered(e));
-const dailyView=(root,selector)=>query(root,selector).filter(inDailyView);
-const roots=new Map();
-if(req==='modal' && popup && isDaily(popup)) roots.set(popup,5);
-if(req!=='modal' && path==='/promotions') {
-    for(const root of dailyView(document,dailySelector).filter(e=>!e.closest(popupSel))) roots.set(root,6);
-    for(const h of dailyView(document,'main h1,main h2,main h3,main h4,main [role="heading"],main .title,main span')
-            .filter(e=>title.test(text(e))).slice(0,20)){
-        for(let p=h.parentElement,i=0; p && p!==document.body && i<6; p=p.parentElement,i++){
-            if(p.matches('main,header,nav') || text(p).length>650 || p.closest(popupSel)) break;
-            if(!/\b(?:next\s+(?:reward\s+)?in|available\s+(?:again\s+)?in|try again in)\b/i.test(text(p))) continue;
-            if(!/\b(?:scratch mania|adventure map|invite friends|spin & win)\b/i.test(text(p))) roots.set(p,4);
-            break;
-        }
-    }
-}
-const next=/^(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in)\b/i;
-const labels=e=>[...(e?.children || [])].map(text);
 const timers=[];
 for(const [root,rank] of roots){
-    const timerSelector='.promo-timer,[role="timer"],time,[data-testid*="countdown" i],'+
-        '[data-tid*="countdown" i],.date-text,[class*="countdown" i]';
-    const possible=dailyView(root,timerSelector).slice(0,60);
-    for(const e of possible){
+    const localKind=value=>expiry.test(value)?'expiry':next.test(value)?'unlock':null;
+    for(const e of dailyView(root,timerSelector).slice(0,60)){
         const t=text(e);
         if(!t || t.length>92) continue;
-        const local=text(e.parentElement);
-        // The countdown value may have several parts, with CSS flex/grid spacing only.
-        const spaced=clean(labels(e).join(' '));
-        const timer=e.closest('.promo-timer');
-        const exact=!!timer && e.matches('.date-text');
-        const labelled=next.test(t) || next.test(local) || next.test(spaced) ||
-            next.test(text(timer)) || labels(timer || e.parentElement).some(label=>next.test(label));
-        if(labelled || (e.matches('[role="timer"],time') && !/ends in/i.test(local))){
-            if(spaced && spaced!==t) timers.push({text:spaced,rank:rank+(exact?5:2)});
-            // Trust the exact daily card value above its wrapper. A badge in the
-            // wrapper can contain another number and make the wrapper unparseable.
-            timers.push({text:t,rank:rank+(exact?5:next.test(t)?3:1)});
+        const parent=e.parentElement;
+        const nearest=e.closest('.promo-timer') || e.closest('[role="timer"],[class*="countdown" i]') || parent;
+        const scoped=root.contains(nearest)?nearest:e;
+        const separated=clean([...scoped.childNodes]
+            .map(n=>n.nodeType===3?n.textContent:inDailyView(n)?text(n):'').join(' '));
+        const label=localKind(t) || localKind(text(scoped)) || localKind(separated) ||
+            [...scoped.children].map(text).map(localKind).find(Boolean);
+        const whole=text(scoped);
+        if(!label && (!e.matches('[role="timer"],time') || /\b(?:ends|starts?) in\b/i.test(whole))) continue;
+        const kind=label || 'unlock';
+        const strength=e.matches('.date-text')?6:localKind(t)?4:2;
+        const variants=[t,clean([...e.children].map(text).join(' '))];
+        if(localKind(whole)) variants.push(whole);
+        if(localKind(separated)) variants.push(separated);
+        for(const raw of new Set(variants)){
+            if(raw && raw.length<=92) timers.push({text:raw,rank:rank+strength,kind});
         }
     }
-    for(const e of dailyView(root,'div,span,p,output').filter(e=>next.test(text(e))).slice(0,40)){
-        const t=text(e);
-        if(t.length<=92) timers.push({text:t,rank});
+    for(const e of dailyView(root,'div,span,p,output,button').slice(0,160)){
+        const t=text(e), kind=localKind(t);
+        if(kind && t.length<=92) timers.push({text:t,rank,kind});
     }
 }
 return {state:'ready',timers};
 """
 
 
-def normalize_funrize_timer(value):
+def normalize_funrize_timer(value, *, kind="unlock"):
     """Parse only a complete, positive daily timer, never arbitrary body copy."""
     if not isinstance(value, str):
         return None
     value = re.sub(r"^(?:(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in)\s*:?)\s*",
                    "", " ".join(value.split()), flags=re.I)
+    if kind == "expiry":
+        value = re.sub(r"^(?:vanish(?:es)? in|expires? in|claim within)\s*:?\s*", "", value, flags=re.I)
     clock = re.fullmatch(r"(\d{1,2})\s*:\s*(\d{1,2})(?:\s*:\s*(\d{1,2}))?", value)
     if clock:
         days, hours, minutes, seconds = 0, *(int(n or 0) for n in clock.groups())
@@ -343,11 +410,12 @@ def normalize_funrize_timer(value):
     return f"{total_hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
-def pick_funrize_timer(rows):
+def pick_funrize_timer(rows, *, kind="unlock"):
     if not isinstance(rows, list):
         return None
     values = [(row["rank"], value) for row in rows[:140] if isinstance(row, dict)
-              and type(row.get("rank")) is int and (value := normalize_funrize_timer(row.get("text")))]
+              and row.get("kind", "unlock") == kind and type(row.get("rank")) is int
+              and (value := normalize_funrize_timer(row.get("text"), kind=kind))]
     if not values:
         return None
     top = max(rank for rank, _ in values)

@@ -44,6 +44,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
   const mutations = [];
   const nowSeconds = Math.floor(Date.now()/1000);
   state.sites[0].available_at = nowSeconds + 3600;
+  state.sites.push({id:'funrize', name:'Funrize', reward_expires_at:nowSeconds + 7200});
   state.sites[0].balance_recorded_at = nowSeconds - 600;
   state.sites[1].available_at = nowSeconds + 1800;
   state.sites[1].balance_source = 'auto';
@@ -145,6 +146,8 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     const origin = 'http://127.0.0.1:' + server.address().port;
     await page.goto(origin, {waitUntil: 'networkidle0'});
     await page.waitForSelector('#logs-list .log-row[data-level="warning"]');
+    assert.match(await page.$eval('[data-site-id="funrize"] [data-timer-kind="expiry"]',
+      node => node.textContent), /^Expires in \d\d:\d\d:\d\d$/);
     const unlockWidget = await page.evaluate(() => {
       const now = Date.now();
       const timer = (name, hours) => ({site:{name},time:now+hours*3600000});
@@ -224,7 +227,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.focus('#balance-filter');
     await page.keyboard.type('yay');
     assert.equal((await page.$$('.balance-rows .data-row')).length, 1);
-    assert.equal((await page.$$('.api-rows .data-row')).length, 4);
+    assert.equal((await page.$$('.api-rows .data-row')).length, 5);
     await page.click('[aria-label="Balances for Yay Casino"]');
     await page.waitForSelector('#dialog[open]');
     assert.equal(await page.$eval('#dialog input[name="redeemable"]', e => e.value), '0.19');

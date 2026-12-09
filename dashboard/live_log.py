@@ -29,6 +29,7 @@ EVENTS = {
     "sport_rewards_clicked": ("INFO", "Sportzino", "Clicked the verified Daily Bonus; waiting for confirmation."),
     "sport_rewards_claimed": ("INFO", "Sportzino", "Daily Bonus claim confirmed."),
     "sport_rewards_unavailable": ("INFO", "Sportzino", "Coin Store confirms the Daily Bonus is unavailable."),
+    "reward_expiry_recorded": ("DEBUG", "Dashboard", "Current reward expiry updated."),
     "countdown_recorded": ("DEBUG", "Dashboard", "Unlock countdown updated."),
     "wallet_passive": ("INFO", "Balance gatherer", "Saved the wallet from account data already on the page."),
     "wallet_passive_preloaded": ("INFO", "Balance gatherer", "Saved the wallet from the loaded coin switch without clicking it."),

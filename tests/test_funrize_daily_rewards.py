@@ -38,7 +38,7 @@ const scan=(html,action='claim',pathname='/promotions')=>{
 };
 document.querySelector('#result').textContent=JSON.stringify([
   scan(content+overlay), scan(content+overlay,'popup'), scan(content+overlay,'wallet'),
-  scan(content+overlay.replace('id="collect"','id="collect" disabled')),
+  scan(content+overlay.replace('id="collect"','id="collect" disabled').replace('>Claimed</small>','>Already claimed</small>')),
   scan(content+overlay.replace('<span>3 FP</span>','<span>3 FP</span><small>Claimed</small>')),
   scan(content+overlay.replace('COLLECT</button>','COLLECT</button><button>Collect</button>')),
   scan(content), scan(content+'<div role=status>Daily reward claimed successfully!</div>'),
@@ -120,7 +120,10 @@ class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
         async def unverified(*_):
             trace.append("unverified")
 
-        def timer(*_):
+        def timer(site, value, *, kind="unlock"):
+            if kind == "expiry":
+                self.assertIsNone(value)
+                return
             trace.append("timer")
 
         def balance(site, **values):

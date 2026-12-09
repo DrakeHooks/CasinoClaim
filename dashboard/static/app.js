@@ -117,18 +117,18 @@ function renderMetrics() {
     metric('Daily average balance', dates.length ? sumKnown(dates) / dates.length : null, dates.length ? 'Across ' + dates.length + ' recorded balance day' + (dates.length === 1 ? '' : 's') : 'No recorded balance history yet'),
   ]);
 }
-function formatCountdown(raw) {
+function formatCountdown(raw, expiry = false) {
   const ms = typeof raw === 'number' ? (raw < 1e12 ? raw * 1000 : raw) : Date.parse(raw);
   if (!Number.isFinite(ms)) return '—';
   const seconds = Math.max(0, Math.ceil((ms - Date.now()) / 1000));
-  if (!seconds) return 'Check availability';
+  if (!seconds) return expiry ? 'Check reward' : 'Check availability';
   const last = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
-  return last.map(n => String(n).padStart(2, '0')).join(':');
+  return (expiry ? 'Expires in ' : '') + last.map(n => String(n).padStart(2, '0')).join(':');
 }
 function tick() {
   for (const node of document.querySelectorAll('[data-deadline]')) {
     const raw = node.dataset.deadline;
-    node.textContent = formatCountdown(/^\d+$/.test(raw) ? Number(raw) : raw);
+    node.textContent = formatCountdown(/^\d+$/.test(raw) ? Number(raw) : raw, node.dataset.timerKind === 'expiry');
   }
 }
 function renderSites() {
@@ -153,11 +153,14 @@ function renderSites() {
       button(site.credentials_configured ? 'Saved' : 'Set', () => editCredentials(site), {
         class: 'quiet-button credential-cell', 'aria-label': 'Credentials for ' + site.name,
       }) : el('span', {class: 'quiet credential-cell', 'aria-label': 'No managed credentials'}, '—');
+    const expiry = finite(site.reward_expires_at) && site.reward_expires_at * 1000 > Date.now();
+    const deadline = expiry ? site.reward_expires_at : site.available_at;
     const tile = row(
       el('div', { class: 'row-name' }, lobby, el('p', { class: 'small', title: site.note || null }, mode(site))),
-      el('span', { class: 'row-time' }, site.available_at == null ?
+      el('span', { class: 'row-time' }, deadline == null ?
         el('span', { class: 'quiet', 'aria-label': 'No countdown recorded' }, '—') :
-        el('span', { class: 'timer', 'data-deadline': site.available_at, title: 'Last recorded site countdown' }, formatCountdown(site.available_at))),
+        el('span', { class: 'timer', 'data-deadline': deadline, 'data-timer-kind': expiry ? 'expiry' : null,
+          title: expiry ? 'Current daily reward expires at this time' : 'Last recorded site countdown' }, formatCountdown(deadline, expiry))),
       credential,
       el('div', { class: 'row-tools' },
         siteHandle(site),

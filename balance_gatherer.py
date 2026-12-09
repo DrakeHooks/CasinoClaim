@@ -1172,10 +1172,20 @@ def configure_claim_countdown_sink(sink):
     _claim_countdown_sink = sink
 
 
-def record_claim_countdown(site, value):
+def record_claim_countdown(site, value, *, kind="unlock"):
     """Save a normalized timer from an explicitly supported casino module."""
     sink = _claim_countdown_sink
-    if not sink or site not in {"yaycasino", "funrize", "scarletsands"} or not isinstance(value, str):
+    if not sink or site not in {"yaycasino", "funrize", "scarletsands"}:
+        return
+    if kind != "unlock" and (kind != "expiry" or site != "funrize"):
+        return
+    if value is None and kind == "expiry":
+        try:
+            sink(site, None, kind="expiry")
+        except Exception as error:
+            LOG.warning("[Countdowns] %s expiration clear skipped (%s)", site, type(error).__name__)
+        return
+    if not isinstance(value, str):
         return
     digits = value.split(":")
     if (len(digits) != 3 or not 2 <= len(digits[0]) <= 3 or
@@ -1188,7 +1198,11 @@ def record_claim_countdown(site, value):
     remaining = hours * 3600 + minutes * 60 + seconds
     if remaining:
         try:
-            sink(site, int(time.time()) + remaining)
+            at = int(time.time()) + remaining
+            if kind == "expiry":
+                sink(site, at, kind=kind)
+            else:
+                sink(site, at)
         except Exception as error:
             LOG.warning("[Countdowns] %s observation skipped (%s)", site, type(error).__name__)
 

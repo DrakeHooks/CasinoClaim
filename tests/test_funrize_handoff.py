@@ -9,8 +9,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
-from selenium.common.exceptions import TimeoutException
-
 import balance_gatherer as wallets
 import funrizeAPI as api
 from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer
@@ -30,20 +28,20 @@ class FunrizeHandoffTests(unittest.IsolatedAsyncioTestCase):
         self.sink.assert_called_once_with("funrize", 13929)
 
     async def test_timed_card_survives_missing_legacy_open_control(self):
-        view = Mock()
+        view = Mock(current_url=api.STORE_URL)
         channel = Mock(send=AsyncMock())
         with (patch.object(api.asyncio, "sleep", new_callable=AsyncMock),
               patch.object(api, "_report_access_stop", new_callable=AsyncMock, return_value=False),
-              patch.object(api, "_surface", return_value={"state":"clear"}),
-              patch.object(api, "read_funrize_page_countdown", side_effect=["03:50:29", None, None, None, None]),
+              patch.object(api, "_surface", side_effect=lambda _, mode: {"state":"locked" if mode == "open" else "clear"}),
+              patch.object(api, "read_funrize_page_countdown", side_effect=["03:50:29", None, None, None]),
               patch.object(api, "read_funrize_modal_countdown", return_value=None),
-              patch.object(api, "wait_clickable", side_effect=TimeoutException()),
               patch.object(wallets.time, "time", return_value=100),
               patch.object(api.time, "monotonic", return_value=100),
               patch.object(api, "funrize_casino", new_callable=AsyncMock) as login):
             await api.funrize_flow(None, view, channel)
         login.assert_not_called()
-        channel.send.assert_awaited_once_with("Next Funrize Bonus Available in: 03:50:29")
+        self.assertEqual([c.args[0] for c in channel.send.await_args_list],
+                         ["Funrize Daily Bonus Unavailable.", "Next Funrize Bonus Available in: 03:50:29"])
         self.sink.assert_called_once_with("funrize", 13929)
 
     async def test_prior_countdown_never_reports_on_new_protected_page(self):

@@ -63,6 +63,8 @@ class LegacyRewardWalletTests(unittest.IsolatedAsyncioTestCase):
 
         def observe_claim(script, *args):
             nonlocal claim_seen
+            if script == fun.FUNRIZE_SURFACE and args == ("open",):
+                return {"state":"open", "element":card}
             if script == fun.FUNRIZE_SURFACE and args == ("claim",):
                 if not self.actions:
                     return {"state":"idle"}
@@ -72,12 +74,13 @@ class LegacyRewardWalletTests(unittest.IsolatedAsyncioTestCase):
                 return {"state":"pending"}
             return observe(script, *args)
 
+        self.driver.current_url = fun.STORE_URL
         self.driver.execute_script.side_effect = observe_claim
         with (patch.object(fun, "_report_access_stop", new_callable=AsyncMock, return_value=False),
               patch.object(fun.asyncio, "sleep", new_callable=AsyncMock),
-              patch.object(fun, "wait_clickable", return_value=card),
+              patch.object(fun, "_send_unverified", new_callable=AsyncMock),
               patch.object(fun, "read_funrize_modal_countdown", return_value="03:12:10")):
             with wallets.shared_balance_run("funrize", self.driver):
                 await fun.funrize_flow(None, self.driver, self.channel)
-                self.assertEqual(self.actions, ["modal", "marker", "claim", "report"])
+                self.assertEqual(self.actions, ["modal", "marker", "claim", "marker", "report"])
             self.sink.assert_called_once_with("funrize", balance=4.25)

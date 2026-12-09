@@ -1,6 +1,6 @@
 # Drake Hooks + WaterTrooper
 # Casino Claim 2
-# Funrize API (always open modal; try Collect first; then report countdown; no false “claimed”)
+# Funrize API (observe the daily card and modal; verify any claim before reporting).
 
 from balance_gatherer import checkpoint_wallet, record_claim_countdown
 import os
@@ -20,7 +20,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import TimeoutException, ElementClickInterceptedException, WebDriverException
+from selenium.common.exceptions import TimeoutException, ElementClickInterceptedException, StaleElementReferenceException, WebDriverException
 
 # ───────────────────────────────────────────────────────────
 # Config & Constants
@@ -29,9 +29,6 @@ load_dotenv()
 
 SITE_URL  = "https://funrize.com"
 STORE_URL = "https://funrize.com/promotions"
-
-# Card on the promotions page that opens the daily reward modal
-CLAIM_CARD_CLASS = "daily-login-prize"
 
 # ───────────────────────────────────────────────────────────
 # Helpers
@@ -68,6 +65,13 @@ def read_funrize_modal_countdown(driver) -> Optional[str]:
     return pick_funrize_timer(_surface(driver, "modal").get("timers"))
 
 
+def _expiry(driver):
+    for mode in ("page", "modal"):
+        if timer := pick_funrize_timer(_surface(driver, mode).get("timers"), kind="expiry"):
+            return timer
+    return None
+
+
 async def _send_countdown(channel, timer):
     # Do not depend on the configured Discord channel echo to fill the dashboard.
     record_claim_countdown("funrize", timer)
@@ -75,11 +79,12 @@ async def _send_countdown(channel, timer):
     await channel.send(f"Next Funrize Bonus Available in: {timer}")
 
 
-async def _report_countdown(driver, channel, *, tries=1, prior=None, page_first=False):
+async def _report_countdown(driver, channel, *, tries=1, prior=None, page_first=False,
+                            include_expiry=True):
     """Report a scoped daily timer only after the claim attempt has been handled."""
     readers = (read_funrize_page_countdown, read_funrize_modal_countdown) if page_first else (
         read_funrize_modal_countdown, read_funrize_page_countdown)
-    timer = None
+    timer = expiry = None
     for i in range(tries):
         if i:
             await asyncio.sleep(0.3)
@@ -88,6 +93,10 @@ async def _report_countdown(driver, channel, *, tries=1, prior=None, page_first=
         timer = next((value for read in readers if (value := read(driver))), None)
         if timer:
             break
+        if include_expiry:
+            expiry = _expiry(driver) or expiry
+            if expiry and tries == 1:
+                break
     if not timer and prior is not None:
         # The modal can replace the card when the card timer is already known.
         # Account for the time spent waiting for its Collect control.
@@ -98,10 +107,15 @@ async def _report_countdown(driver, channel, *, tries=1, prior=None, page_first=
             hours, rest = divmod(remaining, 3600)
             minutes, seconds = divmod(rest, 60)
             timer = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
-    if not timer:
-        return False
-    await _send_countdown(channel, timer)
-    return True
+    if timer:
+        await _send_countdown(channel, timer)
+        return True
+    if expiry:
+        record_claim_countdown("funrize", expiry, kind="expiry")
+        print("[Funrize] Observed the current daily reward expiration, not the next unlock.")
+        await channel.send(f"Funrize Daily Bonus Expires in: {expiry}")
+        return True
+    return False
 
 
 async def _settle_promotions(driver):
@@ -152,7 +166,7 @@ def _on_site(driver):
         url = urlsplit(driver.current_url)
         return (url.scheme == "https" and url.hostname in {"funrize.com", "www.funrize.com"} and
                 url.port in (None, 443) and url.username is None and url.password is None)
-    except (ValueError, AttributeError, WebDriverException):
+    except (ValueError, TypeError, AttributeError, WebDriverException):
         return False
 
 
@@ -231,7 +245,7 @@ async def _fall_back_to_login(ctx, driver, channel, allow_login):
 
 
 # ───────────────────────────────────────────────────────────
-# Flow: ALWAYS open modal → try Collect → else report countdown
+# Flow: Login Reward card → Collect → verification → countdown
 # ───────────────────────────────────────────────────────────
 async def funrize_flow(ctx, driver, channel, *, _allow_login=True):
     try:
@@ -242,81 +256,135 @@ async def funrize_flow(ctx, driver, channel, *, _allow_login=True):
             await _send_unverified(driver, channel)
 
 
+def _reward_route(driver):
+    if not _on_site(driver):
+        return "off-site"
+    return urlsplit(driver.current_url).path.lower().removeprefix("/en/").strip("/") or "lobby"
+
+
 async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
-    """Open the free daily panel, act once, report, then let the wrapper scan the wallet."""
+    """Use bounded observation and native clicks on the scoped daily reward only."""
     if await _report_access_stop(driver, channel, before_navigation=True):
         return
     current = _surface(driver, "claim")
-    if current.get("state") not in {"collect", "claimed", "pending", "ambiguous"}:
-        driver.get(STORE_URL)
-        await asyncio.sleep(2)
-    if await _report_access_stop(driver, channel):
+    route = _reward_route(driver)
+    if route != "off-site" and current.get("state") == "protected":
+        await _send_unverified(driver, channel)
         return
-
-    popup = _surface(driver, "popup").get("state")
-    if popup == "login":
-        await _fall_back_to_login(ctx, driver, channel, _allow_login)
-        return
-    if not await _after_popup_check(driver, channel, report_timer=True):
-        return
-
-    page_cd = read_funrize_page_countdown(driver)
-    prior = (page_cd, time.monotonic()) if page_cd else None
-    if _surface(driver, "popup").get("state") != "daily":
-        try:
-            card = _surface(driver, "open").get("element")
-            if card is None:
-                card = wait_clickable(driver, By.CLASS_NAME, CLAIM_CARD_CLASS, timeout=10)
-            if await _report_access_stop(driver, channel):
+    if route != "promotions" and current.get("state") not in {"collect", "claimed", "pending", "ambiguous"}:
+        # A homepage welcome offer can conceal the existing daily modal.
+        if route in {"lobby", "games", "casino"} and _surface(driver, "popup").get("state") == "promotion":
+            if not await _after_popup_check(driver, channel):
                 return
-            if not await _after_popup_check(driver, channel, report_timer=True):
-                return
-            # Clicking the actual reward card is safe; never force through an overlay.
-            card.click()
-        except (TimeoutException, ElementClickInterceptedException):
-            # The site sometimes auto-opens Daily Rewards while the card is mounting.
-            if _surface(driver, "popup").get("state") != "daily":
-                if await _report_access_stop(driver, channel) or await _report_countdown(driver, channel, tries=4, prior=prior):
-                    return
-                await _fall_back_to_login(ctx, driver, channel, _allow_login)
-                return
-
-    # Remember signed-in context only. The shared wrapper records the wallet after Discord.
-    checkpoint_wallet("funrize", driver)
+            current = _surface(driver, "claim")
+        if current.get("state") in {"overlay", "protected"}:
+            await _send_unverified(driver, channel)
+            return
+        if current.get("state") not in {"collect", "claimed", "pending", "ambiguous"}:
+            driver.get(STORE_URL)
+    prior = None
+    opened = promoted = False
+    scrolls = 0
     last = None
-    for _ in range(25):
+    seen = None
+    for _ in range(34):
         if await _report_access_stop(driver, channel):
             return
+        route = _reward_route(driver)
+        popup = _surface(driver, "popup").get("state")
+        if popup == "login":
+            await _fall_back_to_login(ctx, driver, channel, _allow_login)
+            return
+        if popup == "protected":
+            await _send_unverified(driver, channel)
+            return
+        if popup == "promotion" and not promoted:
+            promoted = True
+            if not await _after_popup_check(driver, channel, report_timer=True):
+                return
+            continue
+        if popup != "promotion":
+            promoted = False
         view = _surface(driver, "claim")
         state = view.get("state")
-        if state != last:
-            print(f"[Funrize] Daily panel: {state or 'not recognized'} ({view.get('candidates', 0)} Collect candidates).")
-            last = state
+        receipts = set(view.get("receipts", ()))
         if state in {"protected", "login"}:
             await _send_unverified(driver, channel)
             return
+        if opened and seen is not None and receipts - seen:
+            await _confirmed_collect(driver, channel)
+            return
         if state == "claimed":
-            # Today was already claimed before this run clicked anything.
+            checkpoint_wallet("funrize", driver)
             await channel.send("Funrize Daily Bonus Unavailable.")
-            await _report_countdown(driver, channel, tries=8)
+            await _report_countdown(driver, channel, tries=8, include_expiry=False)
             return
         if state == "collect" and (button := view.get("element")) is not None:
+            checkpoint_wallet("funrize", driver)
+            print("[Funrize] Clicking the verified Daily Reward Collect control.")
             if await _report_access_stop(driver, channel):
                 return
             try:
                 button.click()
             except WebDriverException as error:
-                # Selenium may time out after dispatch; observe without trying again.
+                # A click may already have dispatched: never click a second time.
                 print(f"[Funrize] Collect click outcome uncertain ({type(error).__name__}).")
-            seen = set(view.get("receipts", ()))
-            await _observe_collect_result(driver, channel, seen)
+            await _observe_collect_result(driver, channel, receipts)
             return
-        if state == "overlay" and _surface(driver, "popup").get("state") == "promotion":
-            await _settle_promotions(driver)
-        await asyncio.sleep(0.4)
+        entry = {}
+        if route == "promotions" and popup not in {"daily", "overlay", "promotion"}:
+            if (timer := read_funrize_page_countdown(driver)):
+                prior = timer, time.monotonic()
+            if not opened:
+                entry = _surface(driver, "open")
+        entry_state = entry.get("state")
+        observation = (route if route in {"lobby", "games", "casino", "promotions"} else "other",
+                       popup, state, entry_state, view.get("candidates", 0))
+        if observation != last:
+            print("[Funrize] Route=%s overlay=%s reward=%s card=%s Collect candidates=%s." % observation)
+            last = observation
+        if entry_state == "locked" and prior:
+            checkpoint_wallet("funrize", driver)
+            await channel.send("Funrize Daily Bonus Unavailable.")
+            await _report_countdown(driver, channel, tries=3, prior=prior, include_expiry=False)
+            return
+        if entry_state == "scroll" and scrolls < 3 and (button := entry.get("element")) is not None:
+            scrolls += 1
+            try:
+                driver.execute_script("arguments[0].scrollIntoView({block:'center',inline:'nearest'});", button)
+            except WebDriverException:
+                pass
+        elif entry_state == "open" and (button := entry.get("element")) is not None:
+            if await _report_access_stop(driver, channel):
+                return
+            seen = receipts
+            try:
+                button.click()
+                opened = True
+                print("[Funrize] Opened the Login Reward card from Promotions.")
+                checkpoint_wallet("funrize", driver)
+            except (ElementClickInterceptedException, StaleElementReferenceException):
+                # These Selenium exceptions occur before dispatch. Re-observe the page.
+                pass
+            except WebDriverException:
+                opened = True  # Dispatch is uncertain; do not repeat.
+        await asyncio.sleep(0.35)
 
-    if not await _report_countdown(driver, channel, tries=8, prior=prior):
-        await _send_unverified(driver, channel)
+    checkpoint_wallet("funrize", driver)
+    await _send_unverified(driver, channel)
+    await _report_countdown(driver, channel, tries=4, prior=prior)
+
+
+async def _confirmed_collect(driver, channel):
+    checkpoint_wallet("funrize", driver)
+    print("[Funrize] Confirmed today's claim.")
+    await channel.send("Funrize Daily Bonus Claimed!")
+    record_claim_countdown("funrize", None, kind="expiry")
+    try:
+        await send_screenshot(channel, driver)
+    except (OSError, WebDriverException, discord.HTTPException):
+        print("[Funrize] Claim screenshot unavailable.")
+    await _report_countdown(driver, channel, tries=8, page_first=True, include_expiry=False)
 
 
 async def _observe_collect_result(driver, channel, seen):
@@ -328,14 +396,10 @@ async def _observe_collect_result(driver, channel, seen):
         if view.get("state") in {"protected", "login"}:
             break
         if view.get("state") == "claimed" or set(view.get("receipts", ())) - seen:
-            print("[Funrize] Confirmed today's claim.")
-            await channel.send("Funrize Daily Bonus Claimed!")
-            try:
-                await send_screenshot(channel, driver)
-            except (OSError, WebDriverException, discord.HTTPException):
-                print("[Funrize] Claim screenshot unavailable.")
-            await _report_countdown(driver, channel, tries=8, page_first=True)
+            await _confirmed_collect(driver, channel)
             return
+        if view.get("state") == "overlay" and _surface(driver, "popup").get("state") == "promotion":
+            await _settle_promotions(driver)
         await asyncio.sleep(0.4)
     # A closed modal, old streak tile, or a running countdown is not a receipt.
     await _send_unverified(driver, channel)

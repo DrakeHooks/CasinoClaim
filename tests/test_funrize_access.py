@@ -16,7 +16,7 @@ class Driver:
         self.visits.append(url)
         self.current_url = url
 
-    def execute_script(self, script):
+    def execute_script(self, script, *args):
         return {"title": "Funrize", "body": self.pages.get(self.current_url, "")}
 
 
@@ -51,7 +51,12 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_reward_after_login_does_not_repeat_login(self):
         driver = Driver({})
-        with (patch.object(api, "wait_clickable", side_effect=[TimeoutException(), Mock(), TimeoutException()]),
+        def surface(_, mode):
+            if mode == "popup" and driver.visits == [api.STORE_URL]:
+                return {"state": "login"}
+            return {"state": "idle"}
+        with (patch.object(api, "_surface", side_effect=surface),
+              patch.object(api, "wait_clickable", return_value=Mock()),
               patch.object(api, "safe_click"), patch.object(api, "wait_present", return_value=Mock())):
             await api.funrize_flow(None, driver, self.channel)
         self.assertEqual(driver.visits, [api.STORE_URL, api.SITE_URL, api.STORE_URL])

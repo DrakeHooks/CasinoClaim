@@ -107,7 +107,7 @@ CONFIG_KEYS = {
 }
 CASINO_CONFIG_KEYS = ("key", "display_name", "enabled", "interval_minutes")
 DATA_FIELDS = (
-    "recorded_balance", "recorded_redeemable", "available_at",
+    "recorded_balance", "recorded_redeemable", "available_at", "reward_expires_at",
     "balance_recorded_at", "redeemable_recorded_at", "balance_source", "redeemable_source",
     "balance_unit", "redeemable_unit",
 )
@@ -758,21 +758,22 @@ class Dashboard:
             raise RequestError("Invalid log cursor.")
         return self._live_log.snapshot(int(after), stream)
 
-    def record_countdown(self, id, available_at):
-        if not self._password:
+    def record_countdown(self, id, available_at, *, kind="unlock"):
+        if not self._password or kind not in {"unlock", "expiry"} or (kind == "expiry" and id != "funrize"):
             return
         timestamp = None if available_at is None else _epoch_seconds(available_at)
+        field = "reward_expires_at" if kind == "expiry" else "available_at"
         def update(candidate):
             try:
                 site = self._find_site(candidate, id)
             except RequestError:
                 return
-            previous = site.get("available_at")
+            previous = site.get(field)
             if isinstance(previous, (float, int)) and timestamp is not None and abs(previous - timestamp) < 3:
                 return
-            site["available_at"] = timestamp
+            site[field] = timestamp
         if self._mutate(update):
-            self.log_event("countdown_recorded", id)
+            self.log_event("reward_expiry_recorded" if kind == "expiry" else "countdown_recorded", id)
 
     def _save_daily(self, candidate):
         date = dt.datetime.now(self._timezone).date().isoformat()
