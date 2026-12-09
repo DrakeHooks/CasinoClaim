@@ -44,6 +44,10 @@ document.querySelector('#reward').style.marginTop='1600px';
 rows.offscreen=probe('open');
 document.querySelector('#reward').scrollIntoView({block:'center'});
 rows.scrolled=probe('open');
+root.innerHTML='<main><div class="daily-login-prize" role="button" id="legacy" style="cursor:pointer"><h3>Login Reward</h3><p>Available Daily</p></div></main>';
+rows.legacy=probe('open');
+root.innerHTML='<main><div class="daily-login-prize" role="button" id="legacy" style="cursor:pointer"><h3>Login Reward</h3><button disabled>Claim Now</button></div></main>';
+rows.legacyLocked=probe('open');
 root.innerHTML='<main>'+other+daily.replace('class="promo-timer"','class="promo timer"')
     .replace('<span>10</span>','<span>07</span>').replace('<span>01</span>','<span>00</span>')
     .replace('<span>36</span>','<span>15</span>')+'</main>';
@@ -84,6 +88,8 @@ document.querySelector('#result').textContent=JSON.stringify(rows);
     assert rows["open"]["element"] == "claim"
     assert rows["offscreen"]["state"] == "scroll"
     assert rows["scrolled"]["state"] == "open"
+    assert rows["legacy"]["element"] == "legacy"
+    assert rows["legacyLocked"]["state"] != "open"
     assert rows["offer"] == {"state": "promotion", "element": "close"}
     assert rows["covered"]["state"] == "overlay"
     assert rows["checkout"]["state"] == "protected"

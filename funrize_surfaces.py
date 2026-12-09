@@ -322,6 +322,17 @@ if(req==='open'){
         return {state:clickable(element)?'open':samples(element).length?'occluded':'scroll',element};
     }
     if(choices.length>1) return {state:'ambiguous'};
+    // The original layout opened the modal by clicking the named card itself.
+    // Accept that path only on a uniquely identified daily card, and never use
+    // it around a disabled button or when the card contains a separate action.
+    const legacy=[...roots.keys()].filter(e=>e.matches('.daily-login-prize') &&
+        !e.closest('form,a') && isDaily(e) && (heading(e) || dailyHeadings(e).length>0) &&
+        !e.querySelector(clicks+',a,input') && enabled(e) &&
+        (/^button$/i.test(e.getAttribute('role') || '') || getComputedStyle(e).cursor==='pointer'));
+    if(legacy.length===1){
+        const [element]=legacy;
+        return {state:clickable(element)?'open':samples(element).length?'occluded':'scroll',element};
+    }
     const locked=[...roots.keys()].some(e=>dailyState(e) || next.test(text(e)) ||
         dailyView(e,timerSelector+',button').some(n=>next.test(text(n)) || [...n.children].some(c=>next.test(text(c)))));
     return {state:locked?'locked':roots.size?'pending':'idle'};

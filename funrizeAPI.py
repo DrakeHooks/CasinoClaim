@@ -1,31 +1,32 @@
 # Drake Hooks + WaterTrooper
 # Casino Claim 2
-# Funrize API (observe the daily card and modal; verify any claim before reporting).
+# Funrize API (open daily reward, try Collect, verify, then report the countdown)
 
-from balance_gatherer import checkpoint_wallet, emit_casino_event, record_claim_countdown
-import io
 import asyncio
+import io
+import re
+import time
 from contextvars import ContextVar
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from PIL import Image, ImageDraw, ImageFont
-from uuid import uuid4
-import time
-import discord
 from urllib.parse import urlsplit
+from uuid import uuid4
+
+import discord
 from dotenv import load_dotenv
-from casino_credentials import read_login
-from typing import Optional
-import re
-
-from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
-from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer, pick_funrize_vanish_timer
-
+from PIL import Image, ImageDraw
+from selenium.common.exceptions import (
+    ElementClickInterceptedException, StaleElementReferenceException, TimeoutException, WebDriverException,
+)
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import TimeoutException, ElementClickInterceptedException, StaleElementReferenceException, WebDriverException
+from selenium.webdriver.support.ui import WebDriverWait
+
+from balance_gatherer import checkpoint_wallet, emit_casino_event, record_claim_countdown
+from casino_credentials import read_login
+from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer, pick_funrize_vanish_timer
+from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
 
 # ───────────────────────────────────────────────────────────
 # Config & Constants
@@ -44,15 +45,15 @@ def wait_clickable(driver, by, sel, timeout=10):
 def wait_present(driver, by, sel, timeout=10):
     return WebDriverWait(driver, timeout).until(EC.presence_of_element_located((by, sel)))
 
-def safe_click(driver, el):
-    try:
-        driver.execute_script("arguments[0].scrollIntoView({block:'center'});", el)
-    except Exception:
-        pass
-    try:
-        el.click()
-    except ElementClickInterceptedException:
-        driver.execute_script("arguments[0].click();", el)
+_ROUTES = {"lobby", "games", "casino", "promotions", "rewards", "reward", "bonuses",
+           "bonus", "daily-rewards", "login", "log-in", "sign-in"}
+_NOT_DISPATCHED = (ElementClickInterceptedException, StaleElementReferenceException)
+
+
+def safe_click(driver, element):
+    # Preserve native click behavior; do not force a click through an overlay.
+    element.click()
+
 
 def _surface(driver, action):
     try:
@@ -62,11 +63,11 @@ def _surface(driver, action):
         return {}
 
 
-def read_funrize_page_countdown(driver) -> Optional[str]:
+def read_funrize_page_countdown(driver):
     return pick_funrize_timer(_surface(driver, "page").get("timers"))
 
 
-def read_funrize_modal_countdown(driver) -> Optional[str]:
+def read_funrize_modal_countdown(driver):
     return pick_funrize_timer(_surface(driver, "modal").get("timers"))
 
 
@@ -115,47 +116,6 @@ async def _report_countdown(driver, channel, *, tries=1, prior=None, page_first=
     return False
 
 
-async def _settle_promotions(driver):
-    """Dismiss only unique, frontmost non-claim offers, once per visible control."""
-    clicked = set()
-    for _ in range(6):
-        view = _surface(driver, "popup")
-        state = view.get("state")
-        if state not in {"promotion", "overlay"}:
-            return state not in {"protected", "login"}
-        close = view.get("element") if state == "promotion" else None
-        if close is not None and getattr(close, "id", None) not in clicked:
-            key = getattr(close, "id", None)
-            clicked.add(key)
-            try:
-                close.click()
-                print("[Funrize] Dismissed a promotional popup.")
-            except WebDriverException:
-                pass  # A re-render may have removed this control; re-observe.
-        await asyncio.sleep(0.35)
-    return _surface(driver, "popup").get("state") not in {"protected", "login", "promotion", "overlay"}
-
-
-async def _after_popup_check(driver, channel, *, report_timer=False):
-    if await _settle_promotions(driver):
-        return True
-    if not await _report_access_stop(driver, channel):
-        # Reading a rendered daily card is distinct from attempting Collect.
-        if report_timer:
-            await _report_countdown(driver, channel)
-        await _send_unverified(driver, channel)
-    return False
-
-
-async def send_screenshot(channel: discord.TextChannel, driver, name="funrize.png"):
-    if image := _capture_status_png(driver):
-        with io.BytesIO(image) as payload:
-            attachment = discord.File(payload, filename=name)
-            try:
-                await channel.send(file=attachment)
-            finally:
-                attachment.close()
-
 # ───────────────────────────────────────────────────────────
 # Website Access Status
 # ───────────────────────────────────────────────────────────
@@ -182,6 +142,13 @@ async def _report_access_stop(driver, channel, *, before_navigation=False):
     else:
         return False
     return True
+
+
+def _reward_route(driver):
+    if not _on_site(driver):
+        return "off-site"
+    path = urlsplit(driver.current_url).path.lower()
+    return re.sub(r"^/en(?:-[a-z]{2})?(?=/|$)", "", path).strip("/") or "lobby"
 
 
 # ───────────────────────────────────────────────────────────
@@ -231,69 +198,9 @@ try {
 """
 
 
-_REWARD_ROUTES = {"lobby", "games", "casino", "promotions", "rewards", "reward", "bonuses", "bonus", "daily-rewards"}
-_LOGIN_ROUTES = {"login", "log-in", "sign-in"}
-_CAPTURE_NOTES = {
-    "page": "Not on a known Funrize reward or sign-in page.",
-    "protected": "The page was protected or could not be safely classified.",
-    "redaction": "Redaction could not be verified.",
-    "changed": "The page or redaction changed during capture.",
-    "browser": "The browser did not return a usable screenshot.",
-}
-_REWARD_STATES = {"idle", "clear", "daily", "promotion", "overlay", "login", "protected",
-                  "pending", "claimed", "collect", "collect-scroll", "ambiguous", "open",
-                  "locked", "occluded", "scroll"}
-
-
 def _safe_screenshot_page(driver):
-    if _reward_route(driver) not in _REWARD_ROUTES | _LOGIN_ROUTES:
-        return "page"
-    if observe_site_access(driver) or _surface(driver, "evidence").get("state") != "safe":
-        return "protected"
-    return None
-
-
-def _capture_issue(driver, reason):
-    evidence = _EVIDENCE.get()
-    if evidence is not None and evidence["driver"] is driver:
-        evidence["capture_issue"] = reason
-    print("[Funrize] No browser screenshot: " + _CAPTURE_NOTES[reason])
-
-
-def _diagnostic_png(driver):
-    evidence = _EVIDENCE.get()
-    data = evidence if evidence is not None and evidence["driver"] is driver else {}
-    route, popup, reward, card, count = data.get("state", ("other", "-", "-", "-", 0))
-    note = _CAPTURE_NOTES.get(data.get("capture_issue"), _CAPTURE_NOTES["browser"])
-    image = Image.new("RGB", (940, 330), "#172129")
-    draw = ImageDraw.Draw(image)
-    def line(x, y, caption, size, color):
-        try:
-            font = ImageFont.load_default(size=size)
-        except TypeError:
-            font = ImageFont.load_default()
-        draw.text((x, y), caption, fill=color, font=font)
-    draw.rounded_rectangle((25, 25, 915, 305), radius=16, fill="#213139", outline="#496454", width=2)
-    line(55, 51, "FUNRIZE   /   RUN DIAGNOSTIC", 20, "#9fd9b6")
-    line(55, 91, "Daily bonus unverified", 36, "#ffffff")
-    line(55, 150, "Not a browser screenshot. No page contents or account data included.", 19, "#c4d1d6")
-    line(55, 190, note, 21, "#ffffff")
-    line(55, 241, f"Route: {route}   Overlay: {popup}   Reward: {reward}   Card: {card}   Collect controls: {count}",
-         17, "#c4d1d6")
-    with io.BytesIO() as payload:
-        image.save(payload, "PNG")
-        return payload.getvalue()
-
-
-def _record_view(driver, route, popup, state, entry, count):
-    trace = (route if route in _REWARD_ROUTES | _LOGIN_ROUTES else "other",
-             *(value if isinstance(value, str) and value in _REWARD_STATES else "-"
-               for value in (popup, state, entry)),
-             count if type(count) is int and 0 <= count <= 100 else 0)
-    evidence = _EVIDENCE.get()
-    if evidence is not None and evidence["driver"] is driver:
-        evidence["state"] = trace
-    return trace
+    return (_reward_route(driver) in _ROUTES and not observe_site_access(driver) and
+            _surface(driver, "evidence").get("state") == "safe")
 
 
 def _png_ok(image):
@@ -301,128 +208,108 @@ def _png_ok(image):
 
 
 def _capture_status_png(driver):
-    mask = None
+    token = None
     try:
-        if issue := _safe_screenshot_page(driver):
-            _capture_issue(driver, issue)
+        if not _safe_screenshot_page(driver):
             return None
-        mask = "_ccFunrizeShot" + uuid4().hex
-        url = driver.current_url
+        url, token = driver.current_url, "_ccFunrizeShot" + uuid4().hex
 
-        def still_safe():
-            return (driver.current_url == url and _safe_screenshot_page(driver) is None and
-                    driver.execute_script(_MASK_ACTIVE, mask) is True)
+        def safe():
+            return (driver.current_url == url and _safe_screenshot_page(driver) and
+                    driver.execute_script(_MASK_ACTIVE, token) is True)
 
-        if driver.execute_script(_MASK_INPUTS, mask) is not True or not still_safe():
-            _capture_issue(driver, "redaction")
+        if driver.execute_script(_MASK_INPUTS, token) is not True or not safe():
             return None
         try:
             image = driver.get_screenshot_as_png()
-        except (AttributeError, TypeError, ValueError, WebDriverException, OSError):
+        except (AttributeError, WebDriverException, OSError):
             image = None
-        if not _png_ok(image):
-            if not still_safe():
-                _capture_issue(driver, "changed")
-                return None
-            with TemporaryDirectory(prefix="funrize-shot-") as directory:
-                path = Path(directory) / "status.png"
-                if not driver.save_screenshot(str(path)):
-                    _capture_issue(driver, "browser")
-                    return None
-                image = path.read_bytes()
-        if _png_ok(image) and still_safe():
-            return image
-        _capture_issue(driver, "changed" if _png_ok(image) else "browser")
-    except (AttributeError, TypeError, ValueError, OSError, WebDriverException) as error:
-        _capture_issue(driver, "browser")
-        print(f"[Funrize] Screenshot capture failed: {type(error).__name__}.")
+        if not _png_ok(image) and safe():
+            with TemporaryDirectory(prefix="funrize-") as folder:
+                path = Path(folder) / "status.png"
+                image = path.read_bytes() if driver.save_screenshot(str(path)) else None
+        return image if _png_ok(image) and safe() else None
+    except (AttributeError, OSError, TypeError, ValueError, WebDriverException):
+        return None
     finally:
-        if mask is not None:
+        if token:
             try:
-                driver.execute_script(_RESTORE_INPUTS, mask)
-            except (AttributeError, TypeError, WebDriverException):
+                driver.execute_script(_RESTORE_INPUTS, token)
+            except (AttributeError, WebDriverException):
                 pass
-    return None
 
 
 def _remember_screenshot(driver):
     evidence = _EVIDENCE.get()
     if evidence is not None and evidence["driver"] is driver:
-        if image := _capture_status_png(driver):
+        image = _capture_status_png(driver)
+        if image:
             evidence["image"] = image
             return True
     return False
 
 
-async def _send_unverified(driver, channel):
-    status = "Funrize Daily Bonus Unverified."
-    image = _capture_status_png(driver)
-    earlier = False
-    if image is None:
-        evidence = _EVIDENCE.get()
-        if evidence is not None and evidence["driver"] is driver:
-            image = evidence["image"]
-            earlier = bool(image)
-    if not image:
-        image = _diagnostic_png(driver)
-        caption = status + "\nNo safe browser screenshot. Attached: run diagnostic (not a screenshot)."
-        name = "funrize_run_diagnostic.png"
-    else:
-        caption = status + "\nScreenshot: earlier Funrize screen from this run." if earlier else status
-        name = "funrize_unverified_earlier.png" if earlier else "funrize_unverified.png"
+async def _attach(channel, image, filename, caption=None):
     with io.BytesIO(image) as payload:
-        attachment = discord.File(payload, filename=name)
+        attachment = discord.File(payload, filename=filename)
         try:
             await channel.send(caption, file=attachment)
-        except discord.HTTPException as error:
-            if not 400 <= error.status < 500:
-                raise  # A server-side failure is not proof Discord did not deliver it.
-            print(f"[Funrize] Discord rejected screenshot attachment: HTTP {error.status}.")
-            detail = ("Check the bot's Attach Files permission." if error.status == 403
-                      else f"Discord rejected the attachment (HTTP {error.status}).")
-            await channel.send(status + "\nScreenshot unavailable: " + detail)
         finally:
             attachment.close()
 
 
-async def _fall_back_to_login(ctx, driver, channel, allow_login):
-    if await _report_access_stop(driver, channel):
-        return
-    if allow_login:
-        _remember_screenshot(driver)
-        await funrize_casino(ctx, driver, channel)
-    else:
-        await _send_unverified(driver, channel)
+async def send_screenshot(channel, driver, name="funrize.png"):
+    if image := _capture_status_png(driver):
+        await _attach(channel, image, name)
+
+
+async def _send_unverified(driver, channel):
+    status = "Funrize Daily Bonus Unverified."
+    caption, name = status, "funrize_unverified.png"
+    image = _capture_status_png(driver)
+    evidence = _EVIDENCE.get()
+    if not image and evidence is not None and evidence["driver"] is driver:
+        image = evidence["image"]
+        if image:
+            name = "funrize_unverified_earlier.png"
+            caption += "\nScreenshot: earlier Funrize screen from this run."
+    if not image:
+        name = "funrize_run_diagnostic.png"
+        caption += "\nNo safe browser screenshot. Attached: run diagnostic (not a screenshot)."
+        diagnostic = Image.new("RGB", (540, 94), "#20252b")
+        stage = evidence.get("stage", "not observed") if evidence and evidence["driver"] is driver else "not observed"
+        ImageDraw.Draw(diagnostic).multiline_text(
+            (18, 18), f"Funrize: Daily Bonus Unverified\nLast observed state: {stage}\nNo safe browser screenshot available.",
+            fill="white", spacing=7)
+        with io.BytesIO() as buffer:
+            diagnostic.save(buffer, "PNG")
+            image = buffer.getvalue()
+    try:
+        await _attach(channel, image, name, caption)
+    except discord.HTTPException as error:
+        if not 400 <= error.status < 500:
+            raise
+        detail = ("Check the bot's Attach Files permission." if error.status == 403
+                  else f"Discord rejected the attachment (HTTP {error.status}).")
+        await channel.send(status + "\nScreenshot unavailable: " + detail)
 
 
 # ───────────────────────────────────────────────────────────
-# Flow: Login Reward card → Collect → verification → countdown
+# Flow: open reward → try Collect → verify → countdown
 # ───────────────────────────────────────────────────────────
 async def funrize_flow(ctx, driver, channel, *, _allow_login=True):
-    if (evidence := _EVIDENCE.get()) is not None and evidence["driver"] is driver:
-        await _run_with_evidence(ctx, driver, channel, _allow_login)
-        return
-    token = _EVIDENCE.set({"driver": driver, "image": None})
+    evidence = _EVIDENCE.get()
+    token = None if evidence and evidence["driver"] is driver else _EVIDENCE.set({"driver": driver, "image": None})
     try:
-        await _run_with_evidence(ctx, driver, channel, _allow_login)
+        try:
+            await _daily_flow(ctx, driver, channel, _allow_login=_allow_login)
+        except WebDriverException as error:
+            print(f"[Funrize] Daily reward view interrupted: {type(error).__name__}.")
+            if not await _report_access_stop(driver, channel):
+                await _send_unverified(driver, channel)
     finally:
-        _EVIDENCE.reset(token)
-
-
-async def _run_with_evidence(ctx, driver, channel, allow_login):
-    try:
-        await _daily_flow(ctx, driver, channel, _allow_login=allow_login)
-    except WebDriverException as error:
-        print(f"[Funrize] Daily reward view interrupted: {type(error).__name__}.")
-        if not await _report_access_stop(driver, channel):
-            await _send_unverified(driver, channel)
-
-
-def _reward_route(driver):
-    if not _on_site(driver):
-        return "off-site"
-    path = urlsplit(driver.current_url).path.lower()
-    return re.sub(r"^/en(?:-[a-z]{2})?(?=/|$)", "", path).strip("/") or "lobby"
+        if token is not None:
+            _EVIDENCE.reset(token)
 
 
 def _receipt_signatures(view):
@@ -456,156 +343,140 @@ def _locked_reward_deadline(driver):
     return time.monotonic() + _timer_seconds(timer) if timer else None
 
 
+def _stable_lock(driver, deadline, previous):
+    """Require two consistent reads before the previously open reward can naturally turn over."""
+    if not deadline or time.monotonic() + 60 >= deadline or _reward_route(driver) != "promotions":
+        return False, None
+    current = _locked_reward_deadline(driver)
+    return current is not None and previous is not None and abs(current - previous) <= 4, current
+
+
+def _scroll(driver, element):
+    try:
+        driver.execute_script("arguments[0].scrollIntoView({block:'center',inline:'nearest'});", element)
+    except WebDriverException:
+        pass
+
+
+def _dismiss_offer(view, dismissed):
+    close = view.get("element")
+    if close is None or close.id in dismissed:
+        return
+    dismissed.add(close.id)
+    try:
+        close.click()
+        print("[Funrize] Dismissed a promotional popup.")
+    except WebDriverException:
+        pass  # Do not replay a click that may already have dispatched.
+
+
 async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
-    """Use bounded observation and native clicks on the scoped daily reward only."""
+    """Try the daily control before treating a timer as the result."""
     if await _report_access_stop(driver, channel, before_navigation=True):
         return
-    current = _surface(driver, "claim")
-    route = _reward_route(driver)
-    _record_view(driver, route, None, current.get("state"), None, current.get("candidates"))
-    sampled = route in _REWARD_ROUTES | _LOGIN_ROUTES and _remember_screenshot(driver)
-    if route != "off-site" and current.get("state") == "protected":
-        await _send_unverified(driver, channel)
-        return
-    if route != "promotions" and current.get("state") not in {"collect", "collect-scroll", "claimed", "pending", "ambiguous"}:
-        # A homepage welcome offer can conceal the existing daily modal.
-        if route in {"lobby", "games", "casino"} and _surface(driver, "popup").get("state") == "promotion":
-            if not await _after_popup_check(driver, channel):
-                return
-            current = _surface(driver, "claim")
-        if current.get("state") in {"overlay", "protected"}:
-            await _send_unverified(driver, channel)
-            return
-        if current.get("state") not in {"collect", "collect-scroll", "claimed", "pending", "ambiguous"}:
-            driver.get(STORE_URL)
-    prior = vanish = last_lock = None
-    opened = promoted = False
-    scrolls = collect_scrolls = intercepted_collects = 0
-    pre_open_deadline = None
-    sample_attempts = 0
-    last = None
-    seen = None
-    for _ in range(34):
-        if await _report_access_stop(driver, channel):
-            return
+
+    prior = vanish = before = deadline = last_lock = last_stage = None
+    visited = _reward_route(driver) == "promotions"
+    dismissed = set()
+    pre_dispatch_retries = 0
+    for _ in range(48):
         route = _reward_route(driver)
-        popup = _surface(driver, "popup").get("state")
-        if not sampled and sample_attempts < 3 and popup != "protected":
-            sample_attempts += 1
-            sampled = _remember_screenshot(driver)
-        _record_view(driver, route, popup, None, None, 0)
-        if popup == "login":
-            await _fall_back_to_login(ctx, driver, channel, _allow_login)
-            return
-        if popup == "protected":
-            await _send_unverified(driver, channel)
-            return
-        if popup == "promotion" and not promoted:
-            promoted = True
-            if not await _after_popup_check(driver, channel, report_timer=True):
-                return
-            continue
-        if popup != "promotion":
-            promoted = False
-        view = _surface(driver, "claim")
-        state = view.get("state")
-        receipts = _receipt_signatures(view)
-        if state in {"protected", "login"}:
-            await _send_unverified(driver, channel)
-            return
-        if route == "promotions" and popup in {"clear", "daily", "overlay", "promotion"}:
-            if not opened or vanish is None:
-                vanish = _observe_vanish(driver, ("page",)) or vanish
-        if opened and seen is not None and receipts - seen:
-            await _confirmed_collect(driver, channel, vanish=vanish)
-            return
-        if (opened and pre_open_deadline and time.monotonic() + 60 < pre_open_deadline and
-                route == "promotions" and popup == "clear" and state in {"claimed", "idle"}):
-            # Some layouts complete the claim from the card itself, with no modal.
-            lock = _locked_reward_deadline(driver)
-            if lock is not None and last_lock is not None and abs(lock - last_lock) <= 4:
-                await _confirmed_transition(driver, channel, vanish=vanish)
-                return
-            last_lock = lock
-            if lock is not None:
-                await asyncio.sleep(0.35)
-                continue
-        else:
-            last_lock = None
-        if state == "claimed":
-            checkpoint_wallet("funrize", driver)
-            await channel.send("Funrize Daily Bonus Unavailable.")
-            await _report_countdown(driver, channel, tries=8, vanish=vanish)
-            return
-        if state == "collect-scroll" and collect_scrolls < 3 and (button := view.get("element")) is not None:
-            collect_scrolls += 1
-            try:
-                driver.execute_script("arguments[0].scrollIntoView({block:'center',inline:'nearest'});", button)
-            except WebDriverException:
-                pass
-            await asyncio.sleep(0.35)
-            continue
-        if state == "collect" and (button := view.get("element")) is not None:
-            checkpoint_wallet("funrize", driver)
-            print("[Funrize] Clicking the verified Daily Reward Collect control.")
-            _remember_screenshot(driver)
-            deadline = pre_open_deadline or _open_reward_deadline(driver)
-            vanish = _observe_vanish(driver) or vanish
+        if visited or route != "off-site":
             if await _report_access_stop(driver, channel):
                 return
-            try:
-                button.click()
-            except (ElementClickInterceptedException, StaleElementReferenceException):
-                intercepted_collects += 1
-                if intercepted_collects < 3:
-                    # Native click never dispatched, so it is safe to re-observe.
-                    await asyncio.sleep(0.35)
-                    continue
-                print("[Funrize] Collect was blocked before it could dispatch.")
-                break
-            except WebDriverException as error:
-                # A click may already have dispatched: only observe from here.
-                print(f"[Funrize] Collect click outcome uncertain ({type(error).__name__}).")
-            await _observe_collect_result(driver, channel, receipts, pre_open_deadline=deadline, vanish=vanish)
+        popup = _surface(driver, "popup") if route != "off-site" else {}
+        kind = popup.get("state")
+        if kind in {"protected", "login"}:
+            if kind == "login" and _allow_login:
+                _remember_screenshot(driver)
+                await funrize_casino(ctx, driver, channel)
+                return
+            break
+        if kind == "promotion":
+            if not dismissed:
+                _remember_screenshot(driver)
+            _dismiss_offer(popup, dismissed)
+            await asyncio.sleep(0.35)
+            continue
+
+        view = _surface(driver, "claim") if route != "off-site" else {}
+        state = view.get("state")
+        if state in {"protected", "login"}:
+            if state == "login" and _allow_login:
+                _remember_screenshot(driver)
+                await funrize_casino(ctx, driver, channel)
+                return
+            break
+        if not visited and state not in {"collect", "collect-scroll", "claimed", "pending", "ambiguous", "overlay"}:
+            _remember_screenshot(driver)
+            driver.get(STORE_URL)
+            visited = True
+            await asyncio.sleep(0.35)
+            continue
+
+        receipts = _receipt_signatures(view)
+        if before is not None and receipts - before:
+            await _confirmed_collect(driver, channel, vanish=vanish)
             return
-        entry = {}
-        if route == "promotions" and popup not in {"daily", "overlay", "promotion"}:
-            if (timer := read_funrize_page_countdown(driver)):
-                prior = timer, time.monotonic()
-            if not opened:
-                entry = _surface(driver, "open")
-        entry_state = entry.get("state")
-        observation = _record_view(driver, route, popup, state, entry_state, view.get("candidates", 0))
-        if observation != last:
-            print("[Funrize] Route=%s overlay=%s reward=%s card=%s Collect candidates=%s." % observation)
-            last = observation
-        if entry_state == "locked" and prior:
+        if route == "promotions" and vanish is None:
+            vanish = _observe_vanish(driver, ("page",))
+        if before is not None and kind == "clear" and state in {"idle", "claimed"}:
+            confirmed, last_lock = _stable_lock(driver, deadline, last_lock)
+            if confirmed:
+                await _confirmed_transition(driver, channel, vanish=vanish)
+                return
+        else:
+            last_lock = None
+
+        entry = (_surface(driver, "open") if before is None and route == "promotions" and
+                 kind not in {"daily", "overlay"} else {})
+        card = entry.get("state")
+        stage = (kind, state, card)
+        if stage != last_stage:
+            print(f"[Funrize] Popup={kind}; reward={state}; card={card}; candidates={view.get('candidates', 0)}.")
+            if (evidence := _EVIDENCE.get()) is not None and evidence["driver"] is driver:
+                evidence["stage"] = str(stage)
+            last_stage = stage
+        if card == "locked" and (timer := read_funrize_page_countdown(driver)):
+            prior = timer, time.monotonic()
+        if (state == "claimed" and last_lock is None) or prior is not None:
             checkpoint_wallet("funrize", driver)
             await channel.send("Funrize Daily Bonus Unavailable.")
             await _report_countdown(driver, channel, tries=3, prior=prior, vanish=vanish)
             return
-        if entry_state == "scroll" and scrolls < 3 and (button := entry.get("element")) is not None:
-            scrolls += 1
-            try:
-                driver.execute_script("arguments[0].scrollIntoView({block:'center',inline:'nearest'});", button)
-            except WebDriverException:
-                pass
-        elif entry_state == "open" and (button := entry.get("element")) is not None:
+
+        if state == "collect-scroll" or card == "scroll":
+            element = (view if state == "collect-scroll" else entry).get("element")
+            if element is not None:
+                _scroll(driver, element)
+        elif (element := (view if state == "collect" else entry if card == "open" else {}).get("element")) is not None:
+            collect = state == "collect"
+            _remember_screenshot(driver)
+            if collect:
+                vanish = vanish or _observe_vanish(driver)
+                checkpoint_wallet("funrize", driver)
+            # Snapshot before the click, never use a pre-existing receipt as proof.
+            deadline = deadline or _open_reward_deadline(driver)
             if await _report_access_stop(driver, channel):
                 return
-            seen = receipts
-            pre_open_deadline = _open_reward_deadline(driver)
             try:
-                button.click()
-                opened = True
-                print("[Funrize] Opened the Login Reward card from Promotions.")
-                _remember_screenshot(driver)
-                checkpoint_wallet("funrize", driver)
-            except (ElementClickInterceptedException, StaleElementReferenceException):
-                # These Selenium exceptions occur before dispatch. Re-observe the page.
-                pass
+                element.click()
+            except _NOT_DISPATCHED:
+                pre_dispatch_retries += 1
+                if pre_dispatch_retries >= 3:
+                    break
+                await asyncio.sleep(0.35)
+                continue
             except WebDriverException:
-                opened = True  # Dispatch is uncertain; do not repeat.
+                # Dispatch is uncertain. Verify without clicking this control again.
+                pass
+            print(f"[Funrize] {'Collect' if collect else 'Claim Now'} dispatched or awaiting confirmation.")
+            if collect:
+                await _observe_collect_result(driver, channel, receipts, pre_open_deadline=deadline, vanish=vanish)
+                return
+            before = receipts
+            pre_dispatch_retries = 0
+            checkpoint_wallet("funrize", driver)
         await asyncio.sleep(0.35)
 
     checkpoint_wallet("funrize", driver)
@@ -634,42 +505,34 @@ async def _confirmed_transition(driver, channel, *, vanish=None):
 async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=None, vanish=None):
     """Verify a new receipt, today's tile, or a stable open-to-locked transition."""
     last_lock = None
+    dismissed = set()
     checked_promotions = False
     for attempt in range(28):
         if await _report_access_stop(driver, channel):
             return
         view = _surface(driver, "claim")
         state = view.get("state")
-        _record_view(driver, _reward_route(driver), None, state, None, view.get("candidates"))
+        if (evidence := _EVIDENCE.get()) is not None and evidence["driver"] is driver:
+            evidence["stage"] = f"verifying ({state})"
         if state in {"protected", "login"}:
             break
         if state == "claimed" or _receipt_signatures(view) - seen:
             emit_casino_event("fun_reward_receipt", "funrize")
             await _confirmed_collect(driver, channel, vanish=vanish)
             return
-        popup = _surface(driver, "popup").get("state") if state == "overlay" or pre_open_deadline else None
-        if popup == "promotion":
+        popup = _surface(driver, "popup")
+        if popup.get("state") == "promotion":
+            _dismiss_offer(popup, dismissed)
             last_lock = None
-            await _settle_promotions(driver)
-        elif (pre_open_deadline and time.monotonic() + 60 < pre_open_deadline and
-              popup == "clear" and state == "idle"):
-            route = _reward_route(driver)
-            if route == "promotions":
-                lock = _locked_reward_deadline(driver)
-                if lock is not None and last_lock is not None and abs(lock - last_lock) <= 4:
-                    # We saw this card offer Claim Now with an expiry far from
-                    # zero. Its now-disabled Next In control and stable new timer
-                    # are evidence of a completed claim, not natural expiration.
-                    await _confirmed_transition(driver, channel, vanish=vanish)
-                    return
-                last_lock = lock
-            elif route in {"lobby", "games", "casino"} and attempt >= 8 and not checked_promotions:
-                # Some Collect dialogs return to the lobby. Reopen the known
-                # Promotions route once to verify; never click another claim.
+        elif popup.get("state") == "clear" and state == "idle":
+            confirmed, last_lock = _stable_lock(driver, pre_open_deadline, last_lock)
+            if confirmed:
+                await _confirmed_transition(driver, channel, vanish=vanish)
+                return
+            if (pre_open_deadline and attempt >= 8 and not checked_promotions and
+                    _reward_route(driver) in {"lobby", "games", "casino"}):
                 checked_promotions = True
-                last_lock = None
-                print("[Funrize] Returned to the lobby; checking the daily card on Promotions once.")
-                driver.get(STORE_URL)
+                driver.get(STORE_URL)  # Read-only verification; never claim again.
         else:
             last_lock = None
         await asyncio.sleep(0.4)
@@ -731,14 +594,14 @@ async def funrize_casino(ctx, driver, channel):
             return
         await funrize_flow(ctx, driver, channel, _allow_login=False)
 
-    except TimeoutException:
+    except (TimeoutException, *_NOT_DISPATCHED):
         if await _report_access_stop(driver, channel):
             return
         await channel.send("[Funrize] login timed out, will retry later.")
         await send_screenshot(channel, driver, "funrize_login_error.png")
 
 # ───────────────────────────────────────────────────────────
-# Standalone countdown reader (kept for parity with your other modules)
+# Standalone countdown reader
 # ───────────────────────────────────────────────────────────
 async def check_funrize_countdown(ctx, driver, channel):
     if await _report_access_stop(driver, channel, before_navigation=True):
@@ -747,9 +610,6 @@ async def check_funrize_countdown(ctx, driver, channel):
     await asyncio.sleep(2)
     if await _report_access_stop(driver, channel):
         return
-    if not await _after_popup_check(driver, channel, report_timer=True):
-        return
-    if await _report_countdown(driver, channel, tries=8, page_first=True):
-        return
-    await channel.send("Funrize: No countdown found.")
-    await send_screenshot(channel, driver)
+    if not await _report_countdown(driver, channel, tries=8, page_first=True):
+        await channel.send("Funrize: No countdown found.")
+        await send_screenshot(channel, driver)

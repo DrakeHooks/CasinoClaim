@@ -97,7 +97,7 @@ class FunrizeAccessTests(unittest.IsolatedAsyncioTestCase):
         driver.execute_script = scripts
         driver.get_screenshot_as_png = screenshot
         self.channel.send.side_effect = sent
-        self.assertFalse(await api._after_popup_check(driver, self.channel))
+        await api._send_unverified(driver, self.channel)
         self.channel.send.assert_awaited_once()
 
     def evidence_driver(self):
