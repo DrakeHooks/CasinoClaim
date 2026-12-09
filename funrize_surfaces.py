@@ -51,8 +51,10 @@ const todayLabel=/^today(?:[.!:]|\s+day\s+\d{1,2})?$/i;
 const freeDaily=/\blog\s*in daily\b.{0,65}\b(?:guaranteed free rewards?|free daily rewards?)\b/i;
 const collectLabel=/^(?:collect(?: now| (?:your )?(?:daily )?(?:reward|bonus))?|claim (?:your )?(?:daily )?(?:reward|bonus))[!.]?$/i;
 const openLabel=/^(?:claim now|claim(?: your| the)? (?:daily |login )?(?:reward|bonus)|(?:view|open) (?:daily |login )?(?:rewards?|bonus))[!.]?$/i;
+const headingMatches=e=>[e.textContent,text(e),name(e),[...e.children].map(text).join(" ")]
+    .some(copy=>title.test(clean(copy)));
 const dailyHeadings=root=>query(root,'h1,h2,h3,h4,[role="heading"],p,span,div')
-    .filter(e=>title.test(clean(e.textContent))).filter(visible).slice(0,35);
+    .filter(visible).filter(headingMatches).slice(0,35);
 const actionSelector='button,[role="button"]';
 const isCollect=e=>collectLabel.test(name(e)) || collectLabel.test(text(e));
 const modalCollect=e=>isCollect(e) || /^claim now[!.]?$/i.test(name(e)) || /^claim now[!.]?$/i.test(text(e));
@@ -276,7 +278,7 @@ if(['page','open','claim'].includes(req) && path==='/promotions'){
         !!e.querySelector(timerSelector) || /\b(?:today.s reward|available daily|available (?:again )?in|next (?:reward )?in|try again in)\b/i.test(text(e)) ||
         dailyState(e);
     const anchors=dailyView(document,'main h1,main h2,main h3,main h4,main [role="heading"],main .title,main span,main p,main div')
-        .filter(e=>title.test(clean(e.textContent)) || title.test(name(e))).slice(0,35);
+        .filter(headingMatches).slice(0,35);
     for(const root of dailyView(document,dailySelector).filter(inCard)) roots.set(root,8);
     for(const h of anchors){
         // Keep heading and timer hints out of unrelated neighboring promo cards.
@@ -401,6 +403,7 @@ if(req!=='modal' && (unrecognized || popup && !isDaily(popup)) && !harmlessOverl
 const timers=[];
 for(const [root,rank] of roots){
     const localKind=value=>expiry.test(value)?'expiry':next.test(value)?'unlock':null;
+    const isVanish=value=>/^vanish(?:es)? in(?=\b|\d)/i.test(value);
     for(const e of dailyView(root,timerSelector).slice(0,60)){
         const t=text(e);
         if(!t || t.length>92) continue;
@@ -412,6 +415,7 @@ for(const [root,rank] of roots){
         const label=localKind(t) || localKind(text(scoped)) || localKind(separated) ||
             [...scoped.children].map(text).map(localKind).find(Boolean);
         const whole=text(scoped);
+        const rollover=label==="expiry" && [t,whole,separated,...[...scoped.children].map(text)].some(isVanish);
         if(!label && (!e.matches('[role="timer"],time') || /\b(?:ends|starts?) in\b/i.test(whole))) continue;
         const kind=label || 'unlock';
         const strength=e.matches('.date-text')?6:localKind(t)?4:2;
@@ -419,12 +423,12 @@ for(const [root,rank] of roots){
         if(localKind(whole)) variants.push(whole);
         if(localKind(separated)) variants.push(separated);
         for(const raw of new Set(variants)){
-            if(raw && raw.length<=92) timers.push({text:raw,rank:rank+strength,kind});
+            if(raw && raw.length<=92) timers.push({text:raw,rank:rank+strength,kind,rollover});
         }
     }
     for(const e of dailyView(root,'div,span,p,output,button').slice(0,160)){
         const t=text(e), kind=localKind(t);
-        if(kind && t.length<=92) timers.push({text:t,rank,kind});
+        if(kind && t.length<=92) timers.push({text:t,rank,kind,rollover:isVanish(t)});
     }
 }
 return {state:'ready',timers,card: req!=='page' ? null :
@@ -468,3 +472,14 @@ def pick_funrize_timer(rows, *, kind="unlock"):
     top = max(rank for rank, _ in values)
     best = {value for rank, value in values if rank == top}
     return best.pop() if len(best) == 1 else None
+
+
+def pick_funrize_vanish_timer(rows):
+    """Expose the daily Vanish in badge as a rollover without treating it as claim proof."""
+    if not isinstance(rows, list):
+        return None
+    return pick_funrize_timer([
+        row for row in rows[:140] if isinstance(row, dict) and
+        (row.get("rollover") is True or isinstance(row.get("text"), str) and
+         re.match(r"^vanish(?:es)? in(?=\b|\d)", " ".join(row["text"].split()), re.I))
+    ], kind="expiry")

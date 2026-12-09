@@ -539,6 +539,12 @@ class Dashboard:
                 else:
                     _https_url(site.get("url"))
                     _normalize_name(site.get("name"))
+                if key == "funrize":
+                    # Preserve a previously observed Vanish in across upgrades.
+                    # A new observation replaces this legacy timestamp normally.
+                    legacy_timer = site.pop("reward_expires_at", None)
+                    if type(legacy_timer) in (float, int) and time.time() < legacy_timer < 4102444800:
+                        site["available_at"] = int(legacy_timer)
                 if MOVEMENT_ACCOUNT_BASELINE in site:
                     prior = site[MOVEMENT_ACCOUNT_BASELINE]
                     if (not isinstance(prior, dict) or set(prior) != {"cents", "at"}
@@ -768,6 +774,8 @@ class Dashboard:
                 site = self._find_site(candidate, id)
             except RequestError:
                 return
+            if id == "funrize" and kind == "unlock":
+                site.pop("reward_expires_at", None)
             previous = site.get(field)
             if isinstance(previous, (float, int)) and timestamp is not None and abs(previous - timestamp) < 3:
                 return

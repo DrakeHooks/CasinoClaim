@@ -12,7 +12,7 @@ import pytest
 from selenium.common.exceptions import StaleElementReferenceException
 
 import funrizeAPI as api
-from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer
+from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer, pick_funrize_vanish_timer
 
 CHROMIUM = os.getenv("BALANCE_CHROMIUM") or shutil.which("chromium")
 
@@ -30,7 +30,7 @@ const probe=mode=>{
 const root=document.querySelector('#fixture');
 const daily='<section id="reward"><div><div class="promo-timer"><span>Vanish in</span>'+
     '<span role="timer"><span>10</span><span>H</span><span>01</span><span>M</span>'+
-    '<span>36</span><span>S</span></span></div><span>Login Reward</span><span>Available Daily</span>'+
+    '<span>36</span><span>S</span></span></div><h3><span>Login Reward</span><span>Available Daily</span></h3>'+
     '</div><p>Today’s Reward 0.50</p><div><div><button id="claim"><span>CLAIM NOW</span></button></div></div></section>';
 const other='<section><h3>Scratch Mania</h3><div class="promo-timer">Vanish in 7H</div>'+
     '<button id="wrong">Claim Now</button></section>';
@@ -44,6 +44,14 @@ document.querySelector('#reward').style.marginTop='1600px';
 rows.offscreen=probe('open');
 document.querySelector('#reward').scrollIntoView({block:'center'});
 rows.scrolled=probe('open');
+root.innerHTML='<main>'+other+daily.replace('class="promo-timer"','class="promo timer"')
+    .replace('<span>10</span>','<span>07</span>').replace('<span>01</span>','<span>00</span>')
+    .replace('<span>36</span>','<span>15</span>')+'</main>';
+rows.screenshotBadge=probe('page');
+root.innerHTML='<main>'+other+daily.replace('Vanish in','Claim within')+'</main>';
+rows.genericExpiry=probe('page');
+root.innerHTML='<main>'+other+'</main>';
+rows.unrelatedBadge=probe('page');
 root.innerHTML='<main>'+daily+other+'</main>'+offer;
 rows.offer=probe('popup');
 rows.covered=probe('open');
@@ -89,6 +97,9 @@ document.querySelector('#result').textContent=JSON.stringify(rows);
     for row in (rows["expiry"], rows["expiryInView"]):
         assert pick_funrize_timer(row["timers"]) is None
         assert pick_funrize_timer(row["timers"], kind="expiry") == "10:01:36"
+    assert pick_funrize_vanish_timer(rows["screenshotBadge"]["timers"]) == "07:00:15"
+    assert pick_funrize_vanish_timer(rows["genericExpiry"]["timers"]) is None
+    assert pick_funrize_vanish_timer(rows["unrelatedBadge"]["timers"]) is None
     assert rows["locked"]["state"] == "locked"
     assert pick_funrize_timer(rows["unlock"]["timers"]) == "10:01:36"
 
@@ -130,8 +141,7 @@ class TestPromotionsRun(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(actions, ["dismiss", "open", "collect"])
         self.assertEqual([call.args[0] for call in channel.send.await_args_list],
                          ["Funrize Daily Bonus Claimed!", "Next Funrize Bonus Available in: 23:00:00"])
-        self.assertEqual(record.call_args_list[0].kwargs, {"kind": "expiry"})
-        self.assertEqual(record.call_args_list[1].args, ("funrize", "23:00:00"))
+        record.assert_called_once_with("funrize", "23:00:00")
         driver.get.assert_not_called()
 
     async def test_delayed_return_to_lobby_verifies_once_without_reclaiming(self):
@@ -206,18 +216,62 @@ class TestPromotionsRun(unittest.IsolatedAsyncioTestCase):
         current.click.assert_called_once()
         confirmed.assert_awaited_once()
 
-    async def test_standalone_expiry_does_not_record_an_unlock(self):
+    async def test_daily_vanish_timer_records_standard_countdown(self):
         channel = Mock(send=AsyncMock())
         def surface(_, mode):
             return {"timers": [{"kind": "expiry", "text": "Vanish in 10H 1M 36S", "rank": 5}]} if mode == "page" else {}
         with (patch.object(api, "_surface", side_effect=surface),
               patch.object(api, "record_claim_countdown") as record):
             self.assertTrue(await api._report_countdown(Mock(), channel))
-        channel.send.assert_awaited_once_with("Funrize Daily Bonus Expires in: 10:01:36")
-        record.assert_called_once_with("funrize", "10:01:36", kind="expiry")
+        channel.send.assert_awaited_once_with("Next Funrize Bonus Available in: 10:01:36")
+        record.assert_called_once_with("funrize", "10:01:36")
 
 
-def test_expiry_uses_separate_dashboard_field(tmp_path, monkeypatch):
+    async def test_preclaim_timer_survives_receipt_without_new_timer(self):
+        channel = Mock(send=AsyncMock())
+        with (patch.object(api, "_surface", return_value={"state": "clear"}),
+              patch.object(api, "record_claim_countdown") as record,
+              patch.object(api, "send_screenshot", new_callable=AsyncMock),
+              patch.object(api, "checkpoint_wallet"),
+              patch.object(api.time, "monotonic", return_value=106),
+              patch.object(api.asyncio, "sleep", new_callable=AsyncMock)):
+            await api._confirmed_collect(Mock(), channel, vanish=("07:00:15", 100))
+        record.assert_called_once_with("funrize", "07:00:09")
+        self.assertEqual([call.args[0] for call in channel.send.await_args_list],
+                         ["Funrize Daily Bonus Claimed!", "Next Funrize Bonus Available in: 07:00:09"])
+
+    async def test_card_can_complete_claim_without_the_modal(self):
+        driver = Mock(current_url=api.STORE_URL)
+        channel = Mock(send=AsyncMock())
+        button = Mock()
+        def surface(_, mode):
+            if mode == "popup":
+                return {"state": "clear"}
+            if mode == "claim":
+                return {"state": "idle"}
+            if mode == "open":
+                return {"state": "open", "element": button}
+            if mode == "page":
+                done = button.click.called
+                return {"card": "locked" if done else "open", "timers": [
+                    {"kind": "unlock" if done else "expiry", "rank": 9,
+                     "text": "Next in 23h" if done else "Vanish in 07 H 00 M 15 S"}
+                ]}
+            return {}
+        with (patch.object(api, "_surface", side_effect=surface),
+              patch.object(api, "_report_access_stop", new_callable=AsyncMock, return_value=False),
+              patch.object(api, "send_screenshot", new_callable=AsyncMock),
+              patch.object(api, "checkpoint_wallet"),
+              patch.object(api, "record_claim_countdown") as record,
+              patch.object(api.asyncio, "sleep", new_callable=AsyncMock)):
+            await api.funrize_flow(None, driver, channel)
+        button.click.assert_called_once()
+        record.assert_called_once_with("funrize", "23:00:00")
+        self.assertEqual([call.args[0] for call in channel.send.await_args_list],
+                         ["Funrize Daily Bonus Claimed!", "Next Funrize Bonus Available in: 23:00:00"])
+
+
+def test_legacy_expiry_migrates_and_next_observation_replaces_it(tmp_path, monkeypatch):
     from dashboard import Dashboard
     from balance_gatherer import configure_claim_countdown_sink, record_claim_countdown
 
@@ -232,10 +286,16 @@ def test_expiry_uses_separate_dashboard_field(tmp_path, monkeypatch):
         site = dashboard.snapshot()["sites"][0]
         assert site["reward_expires_at"] is not None
         assert site["available_at"] is None
+        legacy_deadline = site["reward_expires_at"]
+        fresh = Dashboard(lambda: {}, lambda _: None, lambda _: None, catalog=[
+            {"id": "funrize", "name": "Funrize", "url": "https://funrize.com/promotions", "mode": "auto"},
+        ])
+        site = fresh.snapshot()["sites"][0]
+        assert site["reward_expires_at"] is None
+        assert site["available_at"] == legacy_deadline
         record_claim_countdown("funrize", "23:00:00")
-        record_claim_countdown("funrize", None, kind="expiry")
         site = dashboard.snapshot()["sites"][0]
         assert site["reward_expires_at"] is None
-        assert site["available_at"] is not None
+        assert site["available_at"] > legacy_deadline
     finally:
         configure_claim_countdown_sink(None)

@@ -19,7 +19,7 @@ from typing import Optional
 import re
 
 from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
-from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer
+from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer, pick_funrize_vanish_timer
 
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -70,55 +70,47 @@ def read_funrize_modal_countdown(driver) -> Optional[str]:
     return pick_funrize_timer(_surface(driver, "modal").get("timers"))
 
 
-def _expiry(driver):
-    for mode in ("page", "modal"):
-        if timer := pick_funrize_timer(_surface(driver, mode).get("timers"), kind="expiry"):
-            return timer
+def _observe_vanish(driver, modes=("page", "modal")):
+    for mode in modes:
+        if timer := pick_funrize_vanish_timer(_surface(driver, mode).get("timers")):
+            return timer, time.monotonic()
+    return None
+
+
+def _remaining(observation):
+    if observation:
+        value, observed_at = observation
+        remaining = _timer_seconds(value) - int(max(0, time.monotonic() - observed_at))
+        if remaining > 0:
+            hours, rest = divmod(remaining, 3600)
+            minutes, seconds = divmod(rest, 60)
+            return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
     return None
 
 
 async def _send_countdown(channel, timer):
-    # Do not depend on the configured Discord channel echo to fill the dashboard.
+    # Recording is independent of Discord delivery.
     record_claim_countdown("funrize", timer)
     print("[Funrize] Observed the daily reward countdown.")
     await channel.send(f"Next Funrize Bonus Available in: {timer}")
 
 
-async def _report_countdown(driver, channel, *, tries=1, prior=None, page_first=False,
-                            include_expiry=True):
-    """Report a scoped daily timer only after the claim attempt has been handled."""
-    readers = (read_funrize_page_countdown, read_funrize_modal_countdown) if page_first else (
-        read_funrize_modal_countdown, read_funrize_page_countdown)
-    timer = expiry = None
+async def _report_countdown(driver, channel, *, tries=1, prior=None, page_first=False, vanish=None):
+    """Prefer explicit Next in; fall back to the verified daily Vanish in rollover."""
+    modes = ("page", "modal") if page_first else ("modal", "page")
+    readers = {"modal": read_funrize_modal_countdown, "page": read_funrize_page_countdown}
+    timer = None
     for i in range(tries):
         if i:
             await asyncio.sleep(0.3)
         if _surface(driver, "popup").get("state") in {"protected", "login"}:
             return False
-        timer = next((value for read in readers if (value := read(driver))), None)
+        timer = next((value for mode in modes if (value := readers[mode](driver))), None)
         if timer:
             break
-        if include_expiry:
-            expiry = _expiry(driver) or expiry
-            if expiry and tries == 1:
-                break
-    if not timer and prior is not None:
-        # The modal can replace the card when the card timer is already known.
-        # Account for the time spent waiting for its Collect control.
-        observation, observed_at = prior
-        hours, minutes, seconds = map(int, observation.split(":"))
-        remaining = hours * 3600 + minutes * 60 + seconds - int(time.monotonic() - observed_at)
-        if remaining > 0:
-            hours, rest = divmod(remaining, 3600)
-            minutes, seconds = divmod(rest, 60)
-            timer = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
-    if timer:
+        vanish = _observe_vanish(driver, modes) or vanish
+    if timer := timer or _remaining(prior) or _remaining(vanish):
         await _send_countdown(channel, timer)
-        return True
-    if expiry:
-        record_claim_countdown("funrize", expiry, kind="expiry")
-        print("[Funrize] Observed the current daily reward expiration, not the next unlock.")
-        await channel.send(f"Funrize Daily Bonus Expires in: {expiry}")
         return True
     return False
 
@@ -486,7 +478,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             return
         if current.get("state") not in {"collect", "collect-scroll", "claimed", "pending", "ambiguous"}:
             driver.get(STORE_URL)
-    prior = None
+    prior = vanish = last_lock = None
     opened = promoted = False
     scrolls = collect_scrolls = intercepted_collects = 0
     pre_open_deadline = None
@@ -521,13 +513,29 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
         if state in {"protected", "login"}:
             await _send_unverified(driver, channel)
             return
+        if route == "promotions" and popup in {"clear", "daily", "overlay", "promotion"}:
+            if not opened or vanish is None:
+                vanish = _observe_vanish(driver, ("page",)) or vanish
         if opened and seen is not None and receipts - seen:
-            await _confirmed_collect(driver, channel)
+            await _confirmed_collect(driver, channel, vanish=vanish)
             return
+        if (opened and pre_open_deadline and time.monotonic() + 60 < pre_open_deadline and
+                route == "promotions" and popup == "clear" and state in {"claimed", "idle"}):
+            # Some layouts complete the claim from the card itself, with no modal.
+            lock = _locked_reward_deadline(driver)
+            if lock is not None and last_lock is not None and abs(lock - last_lock) <= 4:
+                await _confirmed_transition(driver, channel, vanish=vanish)
+                return
+            last_lock = lock
+            if lock is not None:
+                await asyncio.sleep(0.35)
+                continue
+        else:
+            last_lock = None
         if state == "claimed":
             checkpoint_wallet("funrize", driver)
             await channel.send("Funrize Daily Bonus Unavailable.")
-            await _report_countdown(driver, channel, tries=8, include_expiry=False)
+            await _report_countdown(driver, channel, tries=8, vanish=vanish)
             return
         if state == "collect-scroll" and collect_scrolls < 3 and (button := view.get("element")) is not None:
             collect_scrolls += 1
@@ -542,6 +550,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             print("[Funrize] Clicking the verified Daily Reward Collect control.")
             _remember_screenshot(driver)
             deadline = pre_open_deadline or _open_reward_deadline(driver)
+            vanish = _observe_vanish(driver) or vanish
             if await _report_access_stop(driver, channel):
                 return
             try:
@@ -557,7 +566,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             except WebDriverException as error:
                 # A click may already have dispatched: only observe from here.
                 print(f"[Funrize] Collect click outcome uncertain ({type(error).__name__}).")
-            await _observe_collect_result(driver, channel, receipts, pre_open_deadline=deadline)
+            await _observe_collect_result(driver, channel, receipts, pre_open_deadline=deadline, vanish=vanish)
             return
         entry = {}
         if route == "promotions" and popup not in {"daily", "overlay", "promotion"}:
@@ -573,7 +582,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
         if entry_state == "locked" and prior:
             checkpoint_wallet("funrize", driver)
             await channel.send("Funrize Daily Bonus Unavailable.")
-            await _report_countdown(driver, channel, tries=3, prior=prior, include_expiry=False)
+            await _report_countdown(driver, channel, tries=3, prior=prior, vanish=vanish)
             return
         if entry_state == "scroll" and scrolls < 3 and (button := entry.get("element")) is not None:
             scrolls += 1
@@ -602,22 +611,27 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
     checkpoint_wallet("funrize", driver)
     emit_casino_event("fun_reward_control_missing", "funrize")
     await _send_unverified(driver, channel)
-    await _report_countdown(driver, channel, tries=4, prior=prior)
+    await _report_countdown(driver, channel, tries=4, prior=prior, vanish=vanish)
 
 
-async def _confirmed_collect(driver, channel):
+async def _confirmed_collect(driver, channel, *, vanish=None):
     checkpoint_wallet("funrize", driver)
     print("[Funrize] Confirmed today's claim.")
     await channel.send("Funrize Daily Bonus Claimed!")
-    record_claim_countdown("funrize", None, kind="expiry")
     try:
         await send_screenshot(channel, driver)
     except (OSError, WebDriverException, discord.HTTPException):
         print("[Funrize] Claim screenshot unavailable.")
-    await _report_countdown(driver, channel, tries=8, page_first=True, include_expiry=False)
+    await _report_countdown(driver, channel, tries=8, page_first=True, vanish=vanish)
 
 
-async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=None):
+async def _confirmed_transition(driver, channel, *, vanish=None):
+    emit_casino_event("fun_reward_transition", "funrize")
+    print("[Funrize] The daily card moved from claimable to a confirmed next unlock.")
+    await _confirmed_collect(driver, channel, vanish=vanish)
+
+
+async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=None, vanish=None):
     """Verify a new receipt, today's tile, or a stable open-to-locked transition."""
     last_lock = None
     checked_promotions = False
@@ -631,7 +645,7 @@ async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=No
             break
         if state == "claimed" or _receipt_signatures(view) - seen:
             emit_casino_event("fun_reward_receipt", "funrize")
-            await _confirmed_collect(driver, channel)
+            await _confirmed_collect(driver, channel, vanish=vanish)
             return
         popup = _surface(driver, "popup").get("state") if state == "overlay" or pre_open_deadline else None
         if popup == "promotion":
@@ -646,9 +660,7 @@ async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=No
                     # We saw this card offer Claim Now with an expiry far from
                     # zero. Its now-disabled Next In control and stable new timer
                     # are evidence of a completed claim, not natural expiration.
-                    emit_casino_event("fun_reward_transition", "funrize")
-                    print("[Funrize] The daily card moved from claimable to a confirmed next unlock.")
-                    await _confirmed_collect(driver, channel)
+                    await _confirmed_transition(driver, channel, vanish=vanish)
                     return
                 last_lock = lock
             elif route in {"lobby", "games", "casino"} and attempt >= 8 and not checked_promotions:
@@ -664,7 +676,7 @@ async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=No
     # Closing a modal or seeing an isolated timer is not proof of a claim.
     emit_casino_event("fun_reward_unconfirmed", "funrize")
     await _send_unverified(driver, channel)
-    await _report_countdown(driver, channel, tries=8, page_first=True)
+    await _report_countdown(driver, channel, tries=8, page_first=True, vanish=vanish)
 
 # ───────────────────────────────────────────────────────────
 # Login then retry flow
