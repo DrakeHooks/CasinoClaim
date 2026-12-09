@@ -110,6 +110,75 @@ document.querySelector('#result').textContent=JSON.stringify(rows);
     assert pick_funrize_timer(rows["unlock"]["timers"]) == "10:01:36"
 
 
+@pytest.mark.skipif(not CHROMIUM, reason="Rendered fixtures require Chromium")
+def test_flash_sale_closes_before_exact_daily_button_and_collect(tmp_path):
+    fixture = r"""
+const scan=new Function('location','return function(){'+SCRIPT+'};')(
+    {protocol:'https:',port:'',hostname:'funrize.com',pathname:'/promotions'});
+const root=document.querySelector('#fixture');
+const daily='<main><section><button id="other">Claim Now</button></section>'+
+    '<section style="margin-top:1100px"><div><span>Login Reward</span> <span>Available Daily</span>'+
+    '<div class="promo timer">Vanish in 05 H 33 M 59 S</div></div>'+
+    '<div class="card-footer"><button id="daily" data-tid="promo-daily-login">'+
+    '<span>CLAIM NOW</span></button></div></section></main>';
+const flash='<div class="shade"><div class="sale"><div>Finish in 23H 59M 41S</div>'+
+    '<div class="close-icon" id="close"><svg width="16" height="16"></svg></div>'+
+    '<div class="prices"><button>$6.99</button><button>$19.99</button><button>$16.99</button></div></div></div>';
+root.innerHTML=daily+flash;
+const actions=[];
+root.querySelectorAll('.prices button,#other').forEach(b=>b.onclick=()=>actions.push('wrong'));
+root.querySelector('#close').onclick=()=>{actions.push('close');root.querySelector('.shade').remove()};
+root.querySelector('#daily').onclick=()=>{
+    actions.push('daily');
+    root.insertAdjacentHTML('beforeend','<div class="shade"><div role="dialog" class="sale">'+
+        '<h2>Daily Rewards</h2><div><span>Today</span><span>0.50</span></div>'+
+        '<button id="collect">Collect</button></div></div>');
+    root.querySelector('#collect').onclick=()=>{
+        actions.push('collect');root.querySelector('.shade').remove();
+        root.insertAdjacentHTML('afterbegin','<p role="status" style="position:fixed;top:10px">'+
+            'Your daily reward was successfully collected.</p>');
+    };
+};
+const before=scan('open').state;
+const sale=scan('popup');
+if(sale.state==='promotion' && sale.element) sale.element.click();
+const button=scan('open');
+if(button.state==='scroll') button.element.scrollIntoView({block:'center'});
+const after=scan('open');
+if(after.state==='open') after.element.click();
+const collect=scan('claim');
+if(collect.state==='collect') collect.element.click();
+const receipt=scan('claim').receipts;
+root.innerHTML=daily+flash.replace('Finish in 23H 59M 41S','Confirm your age. Finish in 23H 59M 41S');
+const safety=scan('popup').state;
+root.innerHTML=daily+flash.replace('Finish in 23H 59M 41S','Random unknown page');
+const unknown=scan('popup').element?.id || null;
+root.innerHTML=daily.replace('data-tid="promo-daily-login"','data-tid="changed-id"');
+root.querySelector('#daily').scrollIntoView({block:'center'});
+const fallback=scan('open').element?.id;
+root.innerHTML=daily.replace('<button id="daily"','<button disabled id="daily"');
+const disabled=scan('open').state;
+document.querySelector('#result').textContent=JSON.stringify({before, actions, safety, unknown, fallback, disabled, receipt});
+"""
+    page = tmp_path / "flash-sale.html"
+    page.write_text(
+        '<!doctype html><meta charset=utf-8><style>.shade{position:fixed;inset:0;z-index:5;'
+        'background:#0009;display:grid;place-items:center}.sale{position:relative;background:white;'
+        'padding:40px}.close-icon{position:absolute;right:8px;top:8px;width:24px;height:24px;'
+        'cursor:pointer}button{padding:8px}</style><div id="fixture"></div><pre id="result"></pre>'
+        '<script>const SCRIPT=' + json.dumps(FUNRIZE_SURFACE) + ';' + fixture + '</script>', encoding="utf-8")
+    result = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", page.as_uri()],
+                            check=True, capture_output=True, text=True, timeout=30)
+    rows = json.loads(re.search(r'<pre id="result">(.*?)</pre>', result.stdout, re.S)[1])
+    assert rows["before"] == "overlay"
+    assert rows["actions"] == ["close", "daily", "collect"]
+    assert rows["receipt"] == ["Your daily reward was successfully collected."]
+    assert rows["safety"] == "protected"
+    assert rows["unknown"] is None
+    assert rows["fallback"] == "daily"
+    assert rows["disabled"] != "open"
+
+
 class TestPromotionsRun(unittest.IsolatedAsyncioTestCase):
     async def test_offer_dismiss_then_open_collect_and_publish_unlock(self):
         driver = Mock(current_url=api.STORE_URL)

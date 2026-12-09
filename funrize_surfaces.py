@@ -28,7 +28,7 @@ const clicks='button,[role="button"]';
 const popupSel='dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],.modal,.popup,'+
     '[data-testid$="-modal"],[data-testid$="-popup"],[data-modal],[data-popup],'+
     '[class*="promo-modal" i],[class*="offer-popup" i],[class*="notification-popup" i]';
-const promo=/\b(?:promotion|special offer|limited.time offer|exclusive (?:offer|deal)|welcome (?:offer|bonus)|great deal|announcement|what.s new|notifications?|try (?:our|the) new|new (?:offer|promotion))\b/i;
+const promo=/\b(?:flash[\s_-]+sale|promotion|special offer|limited.time offer|exclusive (?:offer|deal)|welcome (?:offer|bonus)|great deal|announcement|what.s new|notifications?|try (?:our|the) new|new (?:offer|promotion))\b/i;
 const promoCopy=e=>[name(e),text(e),...all(e,'img[alt]').slice(0,12).map(img=>img.alt)].join(' ').slice(0,2400);
 const title=/^(?:daily (?:login |sign.in )?(?:rewards?|prizes?|bonuses)|login rewards?|daily login)(?:\s+available daily)?(?:\s*[!:.])?$/i;
 const next=/^(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in)(?=\b|\d)/i;
@@ -55,6 +55,7 @@ const headingMatches=e=>[e.textContent,text(e),name(e),[...e.children].map(text)
     .some(copy=>title.test(clean(copy)));
 const dailyHeadings=root=>query(root,'h1,h2,h3,h4,[role="heading"],p,span,div')
     .filter(visible).filter(headingMatches).slice(0,35);
+const dailyButton='button[data-tid="promo-daily-login"],button[data-testid="promo-daily-login"]';
 const actionSelector='button,[role="button"]';
 const isCollect=e=>collectLabel.test(name(e)) || collectLabel.test(text(e));
 const modalCollect=e=>isCollect(e) || /^claim now[!.]?$/i.test(name(e)) || /^claim now[!.]?$/i.test(text(e));
@@ -118,6 +119,42 @@ for(const button of all(document,clicks).filter(e=>purchaseAction.test(name(e)))
         }
     }
 }
+// Flash Sale can use artwork for its heading and bare prices for the CTAs.
+const flashSale=e=>/\bflash[\s_-]*sale\b/i.test(promoCopy(e)) ||
+    all(e,'[class*="flash-sale" i],[data-tid*="flash-sale" i],[data-testid*="flash-sale" i],img[src]')
+        .slice(0,24).some(n=>/flash[\s_-]*sale/i.test(
+            [n.className,n.getAttribute('data-tid'),n.getAttribute('data-testid'),n.getAttribute('src')].join(' ')));
+const flashMarker='[class*="flash-sale" i],[data-tid*="flash-sale" i],[data-testid*="flash-sale" i]';
+const markedFlash=e=>flashSale(e) || e.matches(flashMarker);
+const priceControl=e=>/^\$\s*\d{1,4}(?:[.,]\d{2})?$/.test(name(e));
+const flashCloseMarker='.close,.close-btn,.close-icon,[class*="close-button" i],'+
+    '[data-testid$="-close"],[data-tid$="-close"]';
+const closeGlyph=/^[×✕✖x⨯]$/i;
+const closeLabel=/^(?:close|dismiss)(?: (?:dialog|modal|popup|offer|promotion|notification|flash sale))?$/i;
+const flashPanel=e=>{
+    const prices=all(e,clicks).filter(priceControl).length;
+    return prices>=2 && (markedFlash(e) || prices>=3 &&
+        /\bfinish(?:es)? in\s*\d/i.test(text(e)));
+};
+for(const button of all(document,clicks).filter(priceControl).slice(0,30)){
+    for(let e=button.parentElement,i=0;e && e!==document.body && i<11;e=e.parentElement,i++){
+        if(e.matches('header,main,nav,footer') || e.querySelector('header,main,nav,footer')) break;
+        if(!flashPanel(e)) continue;
+        if(e.matches(popupSel)) break; // Use the standard dialog and its scoped close control.
+        let floating=false;
+        for(let a=e,k=0;a && a!==document.body && k<9;a=a.parentElement,k++){
+            if(a.matches('header,main,nav,footer')) break;
+            const style=getComputedStyle(a);
+            if(style.position==='fixed' || style.position==='absolute' && Number(style.zIndex)>0){
+                floating=true;break;
+            }
+        }
+        if(floating && !e.closest(popupSel) && all(e,clicks+','+flashCloseMarker).some(n=>
+            n.matches(flashCloseMarker) || closeGlyph.test(name(n)) || closeLabel.test(name(n)))){
+            custom.push(e);break;
+        }
+    }
+}
 const surfaces=[...new Set([...all(document,popupSel),...custom])].slice(0,50);
 const sentry='input[autocomplete="one-time-code"],input[autocomplete^="cc-" i],'+
     'input[type="file"],iframe[title*="captcha" i],iframe[title*="challenge" i],iframe[title*="payment" i],'+
@@ -156,7 +193,7 @@ const foreignPromo=/\b(?:scratch mania|adventure map|invite friends|spin (?:&|an
 const isDaily=e=>!foreignPromo.test(text(e).slice(0,1300)) && !commercial.test(text(e)) && !purchaseOffer(e) &&
     (e.matches(dailySelector) || title.test(clean(e.getAttribute('aria-label'))) || heading(e) ||
      dailyHeadings(e).length>0 || dailyImage(e) || panelCopy(e));
-const safePromo=e=>!unsafePromo.test(promoCopy(e)) && (promo.test(promoCopy(e)) || purchaseOffer(e));
+const safePromo=e=>!unsafePromo.test(promoCopy(e)) && (promo.test(promoCopy(e)) || purchaseOffer(e) || flashPanel(e));
 const receipt=/^(?:(?:you(?: have|['’]ve)? (?:successfully )?(?:claimed|collected|received)|successfully (?:claimed|collected)) (?:your |the )?daily (?:login )?(?:bonuses?|rewards?|prizes?)|(?:your )?daily (?:login )?(?:bonuses?|rewards?|prizes?)(?: was| were| (?:has|have) been)? (?:successfully )?(?:claimed|collected)(?: successfully)?)[!.]?$/i;
 const knownPublicPanel=e=>isDaily(e) || safePromo(e) ||
     all(e,'h1,h2,h3,[role="heading"],[role="status"]').some(h=>receipt.test(text(h))) ||
@@ -306,10 +343,17 @@ for(const [root,rank] of roots){
         dailyButtons.set(b,Math.max(rank,dailyButtons.get(b)||0));
     }
 }
+// Prefer the stable identifier on the actual button. The heading-scoped
+// candidates above remain the fallback if the identifier changes.
+const identified=['page','open','claim'].includes(req) && path==='/promotions' ?
+    dailyView(document,dailyButton).filter(b=>b.closest('main') && !b.closest(popupSel) && !invalidAction(b)) : [];
+for(const b of identified){
+    if(openLabel.test(name(b)) || openLabel.test(text(b))) dailyButtons.set(b,10);
+}
 const options=[...dailyButtons].filter(([b])=>enabled(b) && getComputedStyle(b).pointerEvents!=='none');
 const bestOpen=Math.max(...options.map(([,r])=>r));
 const choices=options.filter(([,rank])=>rank===bestOpen);
-const lockedControls=new Set();
+const lockedControls=new Set(identified.filter(b=>!enabled(b) && (next.test(name(b)) || next.test(text(b)))));
 for(const root of roots.keys()){
     for(const b of dailyView(root,actionSelector)){
         if(!enabled(b) && (next.test(name(b)) || next.test(text(b)))) lockedControls.add(b);
@@ -395,17 +439,24 @@ if(req==='popup'){
     if(isDaily(popup)) return {state:'daily'};
     if(!safePromo(popup))
         return {state:'overlay'};
-    const closers=all(popup,clicks+',.modal-close,.popup-close,[data-testid="close-button"],[data-tid="close-button"],[data-dismiss="modal"],[data-bs-dismiss="modal"]')
+    // Artwork-only close icons can be wrapped by a span/div in Flash Sale.
+    // Accept a small, hit-tested close marker only inside that recognized panel.
+    const flashClose=flashPanel(popup)?','+flashCloseMarker:'';
+    const closers=all(popup,clicks+',.modal-close,.popup-close,[data-testid="close-button"],[data-tid="close-button"],[data-dismiss="modal"],[data-bs-dismiss="modal"]'+flashClose)
         .filter(e=>enabled(e) && hit(e) && !e.closest('form,a') &&
             !['submit','reset'].includes(e.getAttribute('type'))).map(element=>{
             const t=name(element);
-            const explicit=/^(?:close|dismiss)(?: (?:dialog|modal|popup|offer|promotion|notification))?$/i.test(t);
-            const cross=/^[×✕✖x⨯]$/i.test(t);
+            const explicit=closeLabel.test(t);
+            const cross=closeGlyph.test(t);
             const marker=!t && element.matches('.modal-close,.popup-close,[data-testid="close-button"],[data-tid="close-button"],[data-dismiss="modal"],[data-bs-dismiss="modal"]');
-            return {element,rank:explicit?4:cross?3:marker?2:/^(?:no,? thanks|not now|maybe later)$/i.test(t)?1:0};
+            const box=element.getBoundingClientRect();
+            const flashIcon=!t && flashClose && box.width<=64 && box.height<=64 &&
+                element.matches(flashClose.slice(1));
+            return {element,rank:explicit?4:cross?3:marker||flashIcon?2:/^(?:no,? thanks|not now|maybe later)$/i.test(t)?1:0};
         }).filter(row=>row.rank);
     const best=Math.max(...closers.map(row=>row.rank));
-    const top=closers.filter(row=>row.rank===best);
+    const top=closers.filter(row=>row.rank===best &&
+        !closers.some(other=>other!==row && other.rank===best && other.element.contains(row.element)));
     return {state:'promotion',element:top.length===1?top[0].element:null};
 }
 if(req==='modal' && (unrecognized || popup && !isDaily(popup))) return {state:'overlay'};
