@@ -56,6 +56,23 @@ root.innerHTML='<main>'+other+daily.replace('Vanish in','Claim within')+'</main>
 rows.genericExpiry=probe('page');
 root.innerHTML='<main>'+other+'</main>';
 rows.unrelatedBadge=probe('page');
+const moved='<article aria-label="Daily check-in"><div><h3>Daily Check-In</h3>'+
+    '<span>Today’s reward: 0.50</span><div role="timer">Vanish in 09H</div></div>'+
+    '<footer-placeholder><span id="reward-action-label" hidden>Receive today’s reward</span>'+
+    '<div role="button" id="renamed" aria-labelledby="reward-action-label"><svg width="18" height="18"></svg>'+
+    '</div></footer-placeholder></article>';
+const decoy='<article><h3>Deposit match</h3><button aria-label="Claim daily reward">Buy package</button></article>';
+root.innerHTML='<main>'+decoy+moved+'</main>';
+rows.renamed=probe('open');
+root.innerHTML='<main>'+moved.replace('Receive today’s reward','Collect')+'</main>';
+rows.genericWithinCard=probe('open');
+root.innerHTML='<main><article><h3>Daily Check-In</h3><p>Today’s reward</p></article>'+
+    '<article><button id="decoy">Claim Now</button></article></main>';
+rows.neighbor=probe('open');
+root.innerHTML='<main>'+moved+moved.replace('id="renamed"','id="renamed-two"')+'</main>';
+rows.repeated=probe('open');
+root.innerHTML='<main>'+moved.replace('<h3>Daily Check-In</h3>','<h3>Daily Check-In</h3><p>With a purchase</p>')+'</main>';
+rows.paid=probe('open');
 root.innerHTML='<main>'+daily+other+'</main>'+offer;
 rows.offer=probe('popup');
 rows.covered=probe('open');
@@ -66,6 +83,13 @@ rows.collect=probe('claim');
 rows.expiryInView=probe('page');
 root.innerHTML='<main>'+daily+'</main>'+modal.replace('id="collect">Collect','id="collect">Claim Now');
 rows.modalAlternative=probe('claim');
+root.innerHTML='<main>'+daily+'</main>'+modal.replace('<button id="collect">Collect</button>',
+    '<button>View daily reward</button><button aria-label="Get my daily reward" id="renamed-collect">Receive</button>'+
+    '<button aria-label="Collect daily reward">Buy package</button>');
+rows.explicitCollect=probe('claim');
+root.innerHTML='<main>'+daily+'</main>'+modal.replace('<button id="collect">Collect</button>',
+    '<button>Collect</button><button>Collect</button>');
+rows.tiedCollect=probe('claim');
 root.innerHTML='<main>'+daily+'</main><div role="status">Congratulations! Your daily reward was successfully collected.</div>';
 rows.receipt=probe('claim');
 root.innerHTML='<main>'+daily+'</main><div role="status">Congratulations! Your purchase reward was successfully collected.</div>';
@@ -90,6 +114,13 @@ document.querySelector('#result').textContent=JSON.stringify(rows);
     assert rows["scrolled"]["state"] == "open"
     assert rows["legacy"]["element"] == "legacy"
     assert rows["legacyLocked"]["state"] != "open"
+    assert rows["renamed"]["element"] == "renamed"
+    assert rows["genericWithinCard"]["element"] == "renamed"
+    assert not rows["neighbor"].get("element")
+    assert rows["repeated"]["state"] == "ambiguous"
+    assert not rows["paid"].get("element")
+    assert rows["explicitCollect"]["element"] == "renamed-collect"
+    assert rows["tiedCollect"]["state"] == "ambiguous"
     assert rows["offer"] == {"state": "promotion", "element": "close"}
     assert rows["covered"]["state"] == "overlay"
     assert rows["checkout"]["state"] == "protected"

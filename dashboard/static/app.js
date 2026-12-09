@@ -476,7 +476,9 @@ function chartCard(item, i, first) {
     'data-label':chartLabels[item.type], 'data-rank':rank, 'data-width':5,
     'data-height':primaryBalance?3:4,'data-locked':String(!!item.pinned)},
     el('div',{class:'widget-heading'},title(item.type==='balance'?'Balance distribution':chartLabels[item.type],'h2'),el('div',{class:'chart-actions'},pin,remove)),
-    el('div',{class:'widget-scroll'},body));
+    el('div',item.type==='countdowns'
+      ? {class:'widget-scroll',tabindex:'0',role:'region','aria-label':'24-hour unlock chart and full list'}
+      : {class:'widget-scroll'},body));
 }
 function renderCharts() {
   const list=currentLayout().filter(item=>chartLabels[item.type]);
@@ -777,9 +779,11 @@ setInterval(() => {
   if (!state || siteDrag || workbench.editing || activeDialog() || document.hidden) return;
   for (const box of document.querySelectorAll('[data-unlock-chart]')) {
     const selected=[...box.querySelectorAll('.viz-bin-button')].findIndex(button=>button.getAttribute('aria-pressed')==='true');
+    const scroll=box.parentElement, offset=scroll.scrollTop;
     const chart=unlockChart();
     box.replaceWith(chart);
     if (selected>=0) chart.querySelectorAll('.viz-bin-button')[selected]?.click();
+    scroll.scrollTop=offset;
   }
   tick();
 }, 30000);

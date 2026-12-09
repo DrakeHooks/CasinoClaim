@@ -221,7 +221,7 @@
     let selected=-1;
     const bars=el('div',{class:'viz-bins',role:'group','aria-label':'Filter upcoming unlocks by four-hour window'});
     const caption=el('p',{class:'viz-caption'});
-    const soon=el('ol',{class:'viz-soonest','aria-label':'Soonest recorded unlocks'});
+    const soon=el('ol',{class:'viz-soonest','aria-label':'Recorded unlocks in chronological order'});
     const reset=el('button',{class:'viz-reset',type:'button'},'Show all');
     const filterHeading=el('div',{class:'viz-unlock-heading'},caption,reset);
     const buttons=bins.map((bin,i)=>{
@@ -241,10 +241,10 @@
       filterHeading.hidden=selected<0;
       caption.textContent=selected<0 ? '' : selected*4+'–'+(selected+1)*4+' hours · '+next.length+' recorded';
       buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(selected===i)));
-      soon.replaceChildren(...next.slice(0,6).map(row=>{
+      soon.replaceChildren(...next.map(row=>{
         const href=safeLink(row.site.url);
         return el('li',{},href ? el('a',{href,target:'_blank',rel:'noopener noreferrer'},row.site.name) : el('span',{},row.site.name),
-          el('time',{class:'viz-clock timer','data-deadline':row.time,datetime:new Date(row.time).toISOString()},countdown(row.time,Date.now())));
+          el('time',{class:'viz-clock timer','data-deadline':row.time,datetime:new Date(row.time).toISOString()},countdown(row.time,now)));
       }));
       if(!next.length)soon.append(el('li',{class:'viz-caption'},'No unlocks in this window.'));
     }

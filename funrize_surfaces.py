@@ -30,7 +30,7 @@ const popupSel='dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="t
     '[class*="promo-modal" i],[class*="offer-popup" i],[class*="notification-popup" i]';
 const promo=/\b(?:flash[\s_-]+sale|promotion|special offer|limited.time offer|exclusive (?:offer|deal)|welcome (?:offer|bonus)|great deal|announcement|what.s new|notifications?|try (?:our|the) new|new (?:offer|promotion))\b/i;
 const promoCopy=e=>[name(e),text(e),...all(e,'img[alt]').slice(0,12).map(img=>img.alt)].join(' ').slice(0,2400);
-const title=/^(?:daily (?:login |sign.in )?(?:rewards?|prizes?|bonuses)|login rewards?|daily login)(?:\s+available daily)?(?:\s*[!:.])?$/i;
+const title=/^(?:daily (?:login |sign.in )?(?:rewards?|prizes?|bonuses)|login rewards?|daily login|daily (?:check[ -]?in|streak)(?: rewards?)?|(?:today[’']s|your daily) (?:login )?(?:reward|bonus))(?:\s+available daily)?(?:\s*[!:.])?$/i;
 const next=/^(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in)(?=\b|\d)/i;
 const expiry=/^(?:vanish(?:es)?|expires?) in(?=\b|\d)|^claim within(?=\b|\d)/i;
 const dailyTerminal=/^(?:already (?:claimed|collected)|(?:your )?(?:daily |login )?reward (?:was |has been )?(?:claimed|collected)|claimed today|collected today)[.!]?$/i;
@@ -57,8 +57,25 @@ const dailyHeadings=root=>query(root,'h1,h2,h3,h4,[role="heading"],p,span,div')
     .filter(visible).filter(headingMatches).slice(0,35);
 const dailyButton='button[data-tid="promo-daily-login"],button[data-testid="promo-daily-login"]';
 const actionSelector='button,[role="button"]';
-const isCollect=e=>collectLabel.test(name(e)) || collectLabel.test(text(e));
-const modalCollect=e=>isCollect(e) || /^claim now[!.]?$/i.test(name(e)) || /^claim now[!.]?$/i.test(text(e));
+const explicitDaily=/^(?:claim|collect|receive|get|open|view)\s+(?:(?:my|your|the|free)\s+)*(?:daily(?:\s+(?:login|sign[ -]?in|check[ -]?in))?|login|today['’]s)\s+(?:rewards?|bonuses|bonus|prizes?)[!.]?$/i;
+const genericDaily=/^(?:(?:claim|collect|receive)(?: (?:now|(?:my|your|the) reward|reward))?|get (?:my |your |the )?reward)[!.]?$/i;
+const negativeAction=/\b(?:buy|purchase|deposit|checkout|subscribe|connect|link|verify|spins?|wager|play|packages?)\b|[$€£]/i;
+const actionLabels=e=>[e.getAttribute('aria-label'), ...clean(e.getAttribute('aria-labelledby')).split(' ')
+    .map(id=>document.getElementById(id)?.textContent),e.title,text(e)].map(clean).filter(Boolean);
+const actionId=e=>[e.getAttribute('data-testid'),e.getAttribute('data-tid'),e.getAttribute('data-action'),e.id]
+    .map(v=>clean(v).replace(/([a-z])([A-Z])/g,'$1-$2').replace(/[_ ]+/g,'-').toLowerCase());
+const dailyId=e=>actionId(e).some(id=>/^(?:(?:promo|reward|rewards)-)?(?:daily-(?:login|sign-in|check-in|reward|bonus|prize)|login-reward)(?:-(?:claim|collect|open|button|cta)){0,3}$/.test(id));
+const baseActionScore=(e,stage)=>{
+    const labels=actionLabels(e);
+    if(labels.some(t=>negativeAction.test(t))) return 0;
+    if(labels.some(t=>explicitDaily.test(t) && (stage==='open' || !/^(?:view|open)\b/i.test(t)))) return 6;
+    if(stage==='open' && labels.some(t=>openLabel.test(t))) return 4;
+    if(stage==='collect' && labels.some(t=>collectLabel.test(t))) return 4;
+    if(labels.some(t=>genericDaily.test(t))) return 2;
+    return dailyId(e) && labels.length===0 &&
+        actionId(e).some(id=>id.split('-').includes(stage==='open'?'claim':'collect')) ? 2 : 0;
+};
+const modalCollect=e=>baseActionScore(e,'collect')>0;
 const dailyArt=e=>all(e,'img[alt],img[src],svg[aria-label]').slice(0,26).some(img=>
     /(?:daily[ _-]*(?:(?:login|sign[ _-]*in)[ _-]*)?(?:rewards?|prizes?|bonuses)|daily[ _-]*login)/i.test(
         clean([img.alt,img.getAttribute('src'),img.getAttribute('aria-label')].join(' '))));
@@ -311,7 +328,7 @@ if(['page','open','claim'].includes(req) && path==='/promotions'){
     const inCard=e=>!e.matches('main,header,nav,footer,form') && !e.closest(popupSel) &&
         !e.querySelector('main,header,nav,footer,form') && !foreignPromo.test(text(e)) &&
         !commercial.test(text(e)) && text(e).length<=700;
-    const cardEvidence=e=>dailyView(e,clicks).some(b=>openLabel.test(name(b)) || openLabel.test(text(b))) ||
+    const cardEvidence=e=>dailyView(e,clicks).some(b=>baseActionScore(b,'open')>0) ||
         !!e.querySelector(timerSelector) || /\b(?:today.s reward|available daily|available (?:again )?in|next (?:reward )?in|try again in)\b/i.test(text(e)) ||
         dailyState(e);
     const anchors=dailyView(document,'main h1,main h2,main h3,main h4,main [role="heading"],main .title,main span,main p,main div')
@@ -327,7 +344,7 @@ if(['page','open','claim'].includes(req) && path==='/promotions'){
         // continue only as far as a uniquely scoped daily action.
         for(let e=h.parentElement,i=0;e && e!==document.body && i<8;e=e.parentElement,i++){
             if(!inCard(e)) break;
-            const actions=dailyView(e,actionSelector).filter(b=>openLabel.test(name(b)) || openLabel.test(text(b)) ||
+            const actions=dailyView(e,actionSelector).filter(b=>baseActionScore(b,'open')>0 ||
                 !enabled(b) && (next.test(name(b)) || next.test(text(b))));
             if(actions.length>1) break;
             if(actions.length===1){if(!roots.has(e)) roots.set(e,5);break;}
@@ -337,18 +354,45 @@ if(['page','open','claim'].includes(req) && path==='/promotions'){
 const clickable=e=>enabled(e) && hit(e) && getComputedStyle(e).pointerEvents!=='none';
 const invalidAction=e=>!!e.closest('form,a') || ['reset','submit'].includes(e.getAttribute('type'));
 const dailyButtons=new Map();
-for(const [root,rank] of roots){
-    for(const b of dailyView(root,actionSelector)){
-        if((!openLabel.test(name(b)) && !openLabel.test(text(b))) || invalidAction(b)) continue;
-        dailyButtons.set(b,Math.max(rank,dailyButtons.get(b)||0));
+const cardBoundary='article,section,[role="region"],[data-tid*="card" i],[data-testid*="card" i]';
+const outsideReward=e=>foreignPromo.test(text(e)) || commercial.test(text(e)) ||
+    /\b(?:purchase (?:necessary|required)|with (?:a |any )?purchase|deposit (?:match|bonus|required)|paid offer|free spins)\b/i.test(text(e));
+const scorePage=(b)=>{
+    const purpose=baseActionScore(b,'open');
+    if(!purpose || invalidAction(b) || b.closest(popupSel)) return 0;
+    const boundary=b.closest(cardBoundary);
+    if(boundary && outsideReward(boundary)) return 0;
+    if(b.matches(dailyButton) && purpose>=4) return 30;
+    let scopeRank=0, local=0;
+    for(const [root,rank] of roots){
+        // Never treat a sibling card's CTA as belonging to a nearby heading.
+        if(root.contains(b) && (!boundary || boundary.contains(root)) && !outsideReward(root))
+            scopeRank=Math.max(scopeRank,rank);
     }
-}
-// Prefer the stable identifier on the actual button. The heading-scoped
-// candidates above remain the fallback if the identifier changes.
+    for(let e=b.parentElement,i=0;e && i<8 && !e.matches('main,header,nav,footer,body');e=e.parentElement,i++){
+        if(outsideReward(e) || e.querySelector('main,header,nav,footer') || text(e).length>700) break;
+        const actions=all(e,actionSelector).filter(n=>baseActionScore(n,'open')>0);
+        if(actions.length>1) break;
+        const copy=text(e);
+        const context=dailyHeadings(e).length>0 || dailyArt(e) || e.matches(dailySelector);
+        const corroboration=/\b(?:today[’']s reward|available daily|log in daily|Vanish in)\b/i.test(copy) ||
+            all(e,timerSelector).some(t=>expiry.test(text(t)) || next.test(text(t)));
+        if(context || corroboration) local=Math.max(local, (context?5:0)+(corroboration?3:0));
+        if(e===boundary) break;
+    }
+    // Generic Claim/Collect needs nearby evidence. Changed IDs or purpose
+    // labels can corroborate that evidence but never override unsafe copy.
+    if(!scopeRank && local<5 && !(dailyId(b) && purpose>=4) && !(purpose===6 && local>=3)) return 0;
+    if(purpose===2 && !dailyId(b) && local<8) return 0;
+    return purpose+Math.max(scopeRank,local)+(dailyId(b)?5:0);
+};
 const identified=['page','open','claim'].includes(req) && path==='/promotions' ?
     dailyView(document,dailyButton).filter(b=>b.closest('main') && !b.closest(popupSel) && !invalidAction(b)) : [];
-for(const b of identified){
-    if(openLabel.test(name(b)) || openLabel.test(text(b))) dailyButtons.set(b,10);
+if(['page','open','claim'].includes(req) && path==='/promotions'){
+    for(const b of dailyView(document,'main button,main [role="button"]')){
+        const score=scorePage(b);
+        if(score) dailyButtons.set(b,score);
+    }
 }
 const options=[...dailyButtons].filter(([b])=>enabled(b) && getComputedStyle(b).pointerEvents!=='none');
 const bestOpen=Math.max(...options.map(([,r])=>r));
@@ -363,9 +407,9 @@ if(req==='open'){
     if(popup || unrecognized || path!=='/promotions') return {state:'overlay'};
     if(choices.length===1){
         const [element]=choices[0];
-        return {state:clickable(element)?'open':samples(element).length?'occluded':'scroll',element};
+        return {state:clickable(element)?'open':samples(element).length?'occluded':'scroll',element,candidates:options.length,confidence:bestOpen};
     }
-    if(choices.length>1) return {state:'ambiguous'};
+    if(choices.length>1) return {state:'ambiguous',candidates:options.length};
     // The original layout opened the modal by clicking the named card itself.
     // Accept that path only on a uniquely identified daily card, and never use
     // it around a disabled button or when the card contains a separate action.
@@ -424,14 +468,14 @@ if(req==='claim'){
     }
     const buttons=all(popup,actionSelector).filter(b=>modalCollect(b) && !invalidAction(b));
     const active=buttons.filter(b=>enabled(b) && getComputedStyle(b).pointerEvents!=='none')
-        .map(element=>({element,rank:/^(?:collect daily reward|claim daily reward)[!.]?$/i.test(name(element))?3:isCollect(element)?2:1}));
+        .map(element=>({element,rank:baseActionScore(element,'collect')+(dailyId(element)?3:0)}));
     const best=Math.max(...active.map(r=>r.rank));
     const winners=active.filter(r=>r.rank===best);
     const candidate=winners.length===1?winners[0].element:null;
     const control=candidate && (clickable(candidate)?'collect':!samples(candidate).length?'collect-scroll':'pending');
     const state=(todayClaimed || !active.length && dailyState(popup))?'claimed':
         candidate?control:winners.length?'ambiguous':'pending';
-    return {state,receipts,candidates:buttons.length,element:['collect','collect-scroll'].includes(state)?candidate:null};
+    return {state,receipts,candidates:buttons.length,confidence:candidate?best:null,element:['collect','collect-scroll'].includes(state)?candidate:null};
 }
 if(req==='popup'){
     if(unrecognized) return {state:'overlay'};

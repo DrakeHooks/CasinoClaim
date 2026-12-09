@@ -136,6 +136,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     browser = await puppeteer.launch({
       executablePath: process.env.CHROMIUM || await chromium.executablePath(),
       headless: chromium ? 'shell' : true,
+      pipe: true,
       args: (chromium?.args || ['--no-sandbox'])
         .filter(arg => !arg.includes('--disable-web-security')),
     });
@@ -151,24 +152,27 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     const unlockWidget = await page.evaluate(() => {
       const now = Date.now();
       const timer = (name, hours) => ({site:{name},time:now+hours*3600000});
-      const widget = window.CCVisuals.unlock([timer('Earlier',1),timer('Later',5)],now);
+      const withinWindow = Array.from({length:8}, (_,i)=>timer('Site '+(i+1),4+i/4));
+      const widget = window.CCVisuals.unlock([timer('Outside',24),timer('Earlier',1),...withinWindow.reverse()],now);
       document.body.append(widget);
       const heading = widget.querySelector('.viz-unlock-heading');
       const items = () => Array.from(widget.querySelectorAll('.viz-soonest li'), node => node.firstChild.textContent);
       const read = () => [getComputedStyle(heading).display, heading.querySelector('p').textContent, items()];
       const initial = read();
+      const recorded = Number(widget.querySelector('.viz-headline').textContent);
       const hasDefaultCaption = widget.textContent.includes('Soonest unlocks');
       widget.querySelectorAll('.viz-bin-button')[1].click();
       const filtered = read();
       heading.querySelector('button').click();
       const restored = read();
       widget.remove();
-      return {initial, hasDefaultCaption, filtered, restored};
+      return {initial, recorded, hasDefaultCaption, filtered, restored};
     });
+    const eight = Array.from({length:8}, (_,i)=>'Site '+(i+1));
     assert.deepEqual(unlockWidget, {
-      initial:['none','',['Earlier','Later']], hasDefaultCaption:false,
-      filtered:['flex','4–8 hours · 1 recorded',['Later']],
-      restored:['none','',['Earlier','Later']],
+      initial:['none','',['Earlier',...eight]], recorded:9, hasDefaultCaption:false,
+      filtered:['flex','4–8 hours · 8 recorded',eight],
+      restored:['none','',['Earlier',...eight]],
     });
     assert.equal(await page.$('#update-action'), null);
     assert.equal(await page.$('#discord-light'), null);

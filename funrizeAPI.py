@@ -433,7 +433,9 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
         card = entry.get("state")
         stage = (kind, state, card)
         if stage != last_stage:
-            print(f"[Funrize] Popup={kind}; reward={state}; card={card}; candidates={view.get('candidates', 0)}.")
+            print(f"[Funrize] Popup={kind}; reward={state}; card={card}; "
+                  f"collect candidates={view.get('candidates', 0)}; claim candidates={entry.get('candidates', 0)}; "
+                  f"selected score={view.get('confidence') or entry.get('confidence') or 'none'}.")
             if (evidence := _EVIDENCE.get()) is not None and evidence["driver"] is driver:
                 evidence["stage"] = str(stage)
             last_stage = stage
