@@ -118,11 +118,12 @@ locally. Keep the dashboard and VNC ports off the public internet.
   private dashboard only. The feed shows selected scheduler, browser, and bot
   events, not raw console output or credentials. Edit the layout to move,
   resize, or pin the panel. Recent events clear when the bot restarts.
-- **Countdowns** reflect confirmed timers the bot records. After a successful
-  Yay Casino claim, a visible timer can update the dashboard without a second
-  Discord message. The scheduler interval isn't used as a site's timer.
-- **Balances** are checked on existing browser runs for all 38 catalog
-  casinos with a schedule or command, including command-only sites. The
+- **Countdowns** reflect confirmed timers the bot records. The scheduler
+  interval isn't used as a site's timer. The existing stable Yay Casino
+  integration is unchanged; its preview-only automatic countdown and wallet
+  collection are not part of this release.
+- **Balances** are checked on supported browser runs, including command-only
+  integrations. Enter Yay Casino balances manually on stable. The
   bot keeps only a sign-in marker during the claim. After claim logic
   and status reporting finish, it returns from a recognized rewards
   view to the same-site lobby if needed. It stops on sign-in, security,
@@ -141,7 +142,7 @@ locally. Keep the dashboard and VNC ports off the public internet.
   currency labels, accessible names and local wallet rows rather than relying
   on generated CSS. Only recognized ordinary promotions can be closed;
   authentication, verification and payment prompts are left alone.
-  Zula, Yay Casino, Sportzino, American Luck, Luck Party and Win Bonanza also
+  Zula, Sportzino, American Luck, Luck Party and Win Bonanza also
   recognize the paired GC/SC lobby switch and its selected-state indicator.
   The scanner waits for the selected SC amount to settle, then restores GC
   if it changed the selection.

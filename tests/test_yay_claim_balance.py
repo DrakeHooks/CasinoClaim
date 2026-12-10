@@ -1,4 +1,4 @@
-"""Fixtures for Yay's post-claim telemetry, with no network/login interactions."""
+"""Fixtures for the reusable wallet reader, without live browser sessions."""
 import json
 import os
 from pathlib import Path
@@ -10,7 +10,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 import balance_gatherer as gatherer
-import yaycasinoAPI as yay
 
 
 LOBBY = "https://www.yaycasino.com/lobby"
@@ -18,32 +17,6 @@ CHROMIUM = os.getenv("BALANCE_CHROMIUM") or shutil.which("chromium") or shutil.w
 
 
 class YayClaimTelemetryTests(unittest.TestCase):
-    def test_locked_timer_is_retried_and_persisted_without_discord(self):
-        sink = Mock()
-        self.addCleanup(gatherer.configure_claim_countdown_sink, None)
-        gatherer.configure_claim_countdown_sink(sink)
-        sb = Mock()
-        sb.get_current_url.return_value = LOBBY
-        sb.execute_script.side_effect = [[], ["Unlocks in 21h 8m 9s"]]
-        with patch.object(gatherer.time, "time", return_value=100):
-            yay._record_post_claim_countdown(sb)
-        sink.assert_called_once_with("yaycasino", 100 + 21 * 3600 + 8 * 60 + 9)
-        sb.wait.assert_called_once_with(0.35)
-
-    def test_timer_skips_ambiguous_matches_wrong_origin_and_invalid_values(self):
-        sink = Mock()
-        self.addCleanup(gatherer.configure_claim_countdown_sink, None)
-        gatherer.configure_claim_countdown_sink(sink)
-        sb = Mock()
-        sb.get_current_url.return_value = LOBBY
-        sb.execute_script.return_value = ["Unlocks in 21h", "Unlocks in 22h"]
-        yay._record_post_claim_countdown(sb)
-        sb.get_current_url.return_value = "https://example.invalid/"
-        yay._record_post_claim_countdown(sb)
-        for bad in ("0:00:01", "00:61:00", "0000:00:01", "721:00:00", "00:00:00", "1:30:10", "００:00:01"):
-            gatherer.record_yay_claim_countdown(bad)
-        sink.assert_not_called()
-
     def test_only_latest_stable_wallet_pair_is_recorded_and_menu_is_restored(self):
         sink = Mock()
         self.addCleanup(gatherer.configure_balance_gatherer, [], None)
