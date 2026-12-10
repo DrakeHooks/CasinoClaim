@@ -281,6 +281,44 @@ if(req==='streak'){
             break;
         }
     }
+    // The post-reward view can share its shell with a sales footer. Read
+    // the reward countdown, not timers or actions in the sales footer.
+    if(!hits.length){
+        const tomorrow=/^to claim tomorrow['’]s (?:secret )?(?:daily )?reward[.!]?$/i;
+        const comeBack=/^come back in\s*:?\s*/i;
+        const values=new Set();
+        const titleRx=/^your (?:daily )?reward[!.]?$/i;
+        const scanSel='span,div,p,small,strong,output,time,label,h1,h2,h3,h4,[role="heading"],[aria-label]';
+        const matching=(root,rx)=>all(root,scanSel).filter(n=>copy(n).some(t=>t.length<=120 && rx.test(t)) && shown(n));
+        for(const footer of matching(document,tomorrow).slice(0,20)){
+            for(let e=footer.parentElement,i=0;e && e!==document.body && i<9;e=e.parentElement,i++){
+                if(e.matches('main,header,nav,footer') || e.querySelector('main,header,nav')) break;
+                const heads=matching(e,titleRx);
+                if(!heads.length) continue;
+                // The daily claim flow still takes precedence if actionable.
+                if(all(e,actionSelector).some(n=>shown(n) &&
+                    !n.closest(':disabled,[aria-disabled="true"],.disabled') &&
+                    (modalCollect(n) || openLabel.test(name(n))))) break;
+                for(const tick of matching(e,comeBack).slice(0,25)){
+                    if(tick.closest('button,a,[role="button"]') ||
+                        !(tick.compareDocumentPosition(footer)&Node.DOCUMENT_POSITION_FOLLOWING) && !tick.contains(footer)) continue;
+                    const variants=copy(tick);
+                    let tail='';
+                    for(let sib=tick.nextElementSibling,k=0;sib && k<8;sib=sib.nextElementSibling,k++){
+                        if(sib.contains(footer) || !shown(sib) || comeBack.test(text(sib))) break;
+                        tail+=text(sib);
+                        variants.push(text(tick)+' '+tail);
+                    }
+                    for(const variant of variants){
+                        const raw=variant.replace(comeBack,'').replace(/\s*to claim tomorrow['’]s (?:secret )?(?:daily )?reward[.!]?$/i,'').replace(/\s+/g,'');
+                        if(comeBack.test(variant) && clockRx.test(raw)) values.add(raw);
+                    }
+                }
+                break;
+            }
+        }
+        if(values.size) return {state:'locked',source:'tomorrow',timers:[...values].map(text=>({rank:20,text}))};
+    }
     const days=new Set(hits.map(x=>x.day));
     return days.size===1 ? {state:'locked',timers:hits} : {state:'missing'};
 }
@@ -682,7 +720,7 @@ def normalize_funrize_timer(value, *, kind="unlock"):
     """Parse only a complete, positive daily timer, never arbitrary body copy."""
     if not isinstance(value, str):
         return None
-    value = re.sub(r"^(?:(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in|"
+    value = re.sub(r"^(?:(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in|come back in|"
                    r"(?:(?:next (?:daily )?(?:reward|bonus) )?unlocks?|unlocking) in)\s*:?)\s*",
                    "", " ".join(value.split()), flags=re.I)
     if kind == "expiry":

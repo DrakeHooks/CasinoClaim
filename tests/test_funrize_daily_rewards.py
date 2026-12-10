@@ -61,6 +61,42 @@ document.querySelector('#result').textContent=JSON.stringify({
         for key in ("active", "hidden", "competing", "obscured", "marketing"):
             self.assertIsNone(pick_funrize_timer(values[key].get("timers")), key)
 
+    def test_tomorrows_secret_reward_timer_ignores_promotion_footer(self):
+        script = r"""
+const f=document.querySelector('#fixture');
+const modal='<dialog open><section><h2>Your reward</h2><p>5 FP in an arcade game</p>'+
+    '<button>PLAY NOW</button><div><strong>Come back in:</strong><output>'+
+    '<span>21 H</span><span>21 M</span><span>44 S</span></output></div>'+
+    '<p>to claim tomorrow’s secret reward</p></section>'+
+    '<footer><p>Special offer for you</p><p>Come back in 2 H 35 M 15 S</p><button>$9.99</button></footer></dialog>';
+const scan=html=>{
+    f.innerHTML='<main><h2>Login Reward</h2><span>Vanish in 21 H 21 M 43 S</span></main>'+html;
+    return new Function('location','return function(){'+SCRIPT+'};')(
+        {protocol:'https:',port:'',hostname:'funrize.com',pathname:'/promotions'})('streak');
+};
+document.querySelector('#result').textContent=JSON.stringify([
+    scan(modal), scan(modal.replace('<strong>','<strong hidden>')),
+    scan(modal.replace('tomorrow’s secret reward','the special offer')),
+    scan(modal.replace('>PLAY NOW','>COLLECT')),
+    scan(modal.replace('</output>', '</output><span>Come back in 23:21:44</span>')),
+    scan(modal+'<h1>Verify your identity</h1>'),
+]);
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            page = Path(folder) / "tomorrow.html"
+            page.write_text(
+                '<!doctype html><meta charset=utf-8><style>dialog{top:20px}output span{display:inline-block}</style>'
+                '<div id=fixture></div><pre id=result></pre><script>const SCRIPT='
+                + json.dumps(FUNRIZE_SURFACE) + ';' + script + '</script>', encoding="utf-8")
+            result = subprocess.run([CHROMIUM,"--headless","--no-sandbox","--dump-dom",page.as_uri()],
+                                    capture_output=True, text=True, check=True, timeout=30)
+        rows = json.loads(re.search(r'<pre id="result">(.*?)</pre>', result.stdout, re.S)[1])
+        self.assertEqual(rows[0]["source"], "tomorrow")
+        self.assertEqual(pick_funrize_timer(rows[0]["timers"]), "21:21:44")
+        self.assertEqual(rows[-1]["state"], "protected")
+        for row in rows[1:]:
+            self.assertIsNone(pick_funrize_timer(row.get("timers")))
+
     def test_screenshot_overlay_claim_candidate_today_proof_and_wallet(self):
         template = r"""
 const target=document.querySelector('#fixture');
@@ -235,6 +271,44 @@ class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
         sink.assert_called_once_with("funrize", "02:32:16")
         self.assertEqual([call.args[0] for call in channel.send.await_args_list],
                          ["Funrize Daily Bonus Unavailable.", "Next Funrize Bonus Available in: 02:32:16"])
+
+    async def test_post_collect_cooldown_reports_lock_without_assuming_receipt(self):
+        driver = Mock(current_url=api.STORE_URL)
+        channel = Mock(send=AsyncMock())
+        rows = {
+            "claim": {"state":"overlay"},
+            "popup": {"state":"promotion"},
+            "streak": {"state":"locked", "source":"tomorrow", "timers":[{"rank":20,"text":"21H21M44S"}]},
+        }
+        with (patch.object(api, "_surface", side_effect=lambda _, stage: rows[stage]),
+              patch.object(api, "_report_access_stop", new_callable=AsyncMock, return_value=False),
+              patch.object(api, "_dismiss_offer") as dismiss,
+              patch.object(api, "record_claim_countdown") as record,
+              patch.object(api, "_send_unverified", new_callable=AsyncMock) as unverified):
+            await api._observe_collect_result(driver, channel, set())
+        dismiss.assert_not_called()
+        unverified.assert_not_awaited()
+        record.assert_called_once_with("funrize", "21:21:44")
+        self.assertEqual([call.args[0] for call in channel.send.await_args_list],
+                         ["Funrize Daily Bonus Unavailable.", "Next Funrize Bonus Available in: 21:21:44"])
+
+    async def test_already_open_reward_modal_reports_before_offer_dismissal(self):
+        driver = Mock(current_url=api.STORE_URL)
+        channel = Mock(send=AsyncMock())
+        rows = {
+            "popup": {"state":"promotion"},
+            "streak": {"state":"locked", "source":"tomorrow", "timers":[{"rank":20,"text":"21H21M44S"}]},
+        }
+        with (patch.object(api, "_surface", side_effect=lambda _, stage: rows[stage]),
+              patch.object(api, "_report_access_stop", new_callable=AsyncMock, return_value=False),
+              patch.object(api, "_dismiss_offer") as dismiss,
+              patch.object(api, "record_claim_countdown") as record):
+            await api.funrize_flow(None, driver, channel)
+        dismiss.assert_not_called()
+        driver.get.assert_not_called()
+        record.assert_called_once_with("funrize", "21:21:44")
+        self.assertEqual([call.args[0] for call in channel.send.await_args_list],
+                         ["Funrize Daily Bonus Unavailable.", "Next Funrize Bonus Available in: 21:21:44"])
 
     async def test_existing_modal_claim_reports_before_timer_and_wallet(self):
         await self.run_scenario(True)

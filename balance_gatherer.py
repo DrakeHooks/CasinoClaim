@@ -1241,7 +1241,7 @@ if (signedOut || typeof lobby !== 'string' ||
 const path = location.pathname.replace(/\/+$/, '') || '/';
 const isLobby = path===lobby || (expected==='yaycasino.com' && [path,lobby].every(p=>p==='/' || p==='/lobby'));
 const storeShell = '[data-sentry-component="CoinStoreDialog"],[data-testid="coin-store-modal"],.new-coin-store-dialog,.coin-store-modal' +
-    (expected==='sportzino.com' ? ',[data-sentry-component="CoinStoreModal"],.coin-store' : '');
+    (expected==='sportzino.com' ? ',[data-sentry-component="CoinStoreModal"],.coin-store,.coin-store-content' : '');
 const layers = nodes(document, modalSelector + ',' + storeShell).slice(0,45).filter(visible);
 const stop = /\b(?:verify|verification|captcha|access denied|restricted account|unavailable in your (?:region|location)|checking your browser|authenticat(?:e|ion)|security check|session (?:has )?expired|log in|sign in|responsible (?:gaming|play)|reality check|self.exclusion|deposit limit|geolocation|order summary|billing address|payment (?:method|details|pending|processing)|card number|confirm (?:your |a )?(?:payment|purchase|redeem|redemption|withdrawal))\b/i;
 const checkout = '[data-testid*="payment" i],[data-testid*="checkout" i]:not(button,a,[role="button"]),' +
@@ -1260,7 +1260,7 @@ const dailyLayer = el => el.matches(rewardMark) || nodes(el,rewardMark).slice(0,
         /\b(?:already (?:claimed|collected)|(?:bonus|reward|prize) (?:claimed|collected)|successfully (?:claimed|collected)|next daily|available in|come back tomorrow)\b/i.test(text(el).slice(0,1600))));
 const storeLayer = el => ['winbonanza.com','sportzino.com'].includes(expected) && el.matches(storeShell) &&
     ([name(el),...nodes(el,'h1,h2,h3,[role="heading"]').slice(0,18).filter(visible).map(text)]
-        .some(value=>/^(?:coin store|free coins|daily rewards)$/i.test(value)) ||
+        .some(value=>/^(?:coin store|free coins|daily rewards|claim free rewards)$/i.test(value)) ||
      (expected==='sportzino.com' && /\bspecial offers\b/i.test(text(el).slice(0,900)) &&
         /\bstore packages\b/i.test(text(el).slice(0,2200))));
 const terminal = /(?:^|\/)(?:daily[-_](?:bonus|rewards?)|promotions?|rewards?|coin[-_]?store|bonuses|bonus)(?:\/[a-z0-9_-]+)?$/i.test(path);
@@ -1831,7 +1831,8 @@ def capture_sportzino_header(browser):
         return
     _emit_wallet_event("wallet_sportzino_precheck", "sportzino")
     try:
-        _capture_sportzino_wallet(browser.driver, checkpoint=run, before_claim=True)
+        if _capture_sportzino_wallet(browser.driver, checkpoint=run, before_claim=True) == "fallback":
+            _emit_wallet_event("wallet_sportzino_header_missing", "sportzino")
     except Exception as error:
         _emit_wallet_event("wallet_read_error", "sportzino")
         LOG.debug("[Balances] Sportzino pre-claim observation skipped (%s)", type(error).__name__)

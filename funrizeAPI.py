@@ -73,9 +73,10 @@ def read_funrize_modal_countdown(driver):
     return pick_funrize_timer(_surface(driver, "modal").get("timers"))
 
 
-def _observe_locked_streak(driver):
+def _observe_locked_streak(driver, *, tomorrow_only=False):
     view = _surface(driver, "streak")
-    if view.get("state") == "locked" and (timer := pick_funrize_timer(view.get("timers"))):
+    if (view.get("state") == "locked" and (not tomorrow_only or view.get("source") == "tomorrow")
+            and (timer := pick_funrize_timer(view.get("timers")))):
         return timer, time.monotonic()
     return None
 
@@ -414,6 +415,13 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
                 await funrize_casino(ctx, driver, channel)
                 return
             break
+        if kind == "promotion" and (locked := _observe_locked_streak(driver, tomorrow_only=True)):
+            # A recognized receipt still wins over a next-claim restriction.
+            if before is not None and _receipt_signatures(_surface(driver, "claim")) - before:
+                await _confirmed_collect(driver, channel, vanish=vanish, prior=locked)
+                return
+            if await _report_locked_reward(driver, channel, locked):
+                return
         if kind == "promotion":
             if not dismissed:
                 _remember_screenshot(driver)
@@ -440,15 +448,8 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
         # classifier calls it an overlay or clear. Probe before navigating.
         if (route != "off-site" and state in {"idle", "overlay", "claimed", "pending"} and
                 (attempt % 4 == 0 or not visited)):
-            if locked := _observe_locked_streak(driver):
-                timer = _remaining(locked)
-                if timer:
-                    checkpoint_wallet("funrize", driver)
-                    print("[Funrize] Daily Rewards streak locked; reporting the observed unlock.")
-                    record_claim_countdown("funrize", timer)
-                    await channel.send("Funrize Daily Bonus Unavailable.")
-                    await channel.send(f"Next Funrize Bonus Available in: {timer}")
-                    return
+            if await _report_locked_reward(driver, channel, _observe_locked_streak(driver)):
+                return
 
         if not visited and state not in {"collect", "collect-scroll", "claimed", "pending", "ambiguous", "overlay"}:
             _remember_screenshot(driver)
@@ -525,6 +526,17 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
     await _report_countdown(driver, channel, tries=4, prior=popup_unlock or prior, vanish=vanish)
 
 
+async def _report_locked_reward(driver, channel, observation):
+    if not (timer := _remaining(observation)):
+        return False
+    checkpoint_wallet("funrize", driver)
+    print("[Funrize] Daily reward locked; reporting the observed unlock.")
+    record_claim_countdown("funrize", timer)
+    await channel.send("Funrize Daily Bonus Unavailable.")
+    await channel.send(f"Next Funrize Bonus Available in: {timer}")
+    return True
+
+
 async def _confirmed_collect(driver, channel, *, vanish=None, prior=None):
     checkpoint_wallet("funrize", driver)
     print("[Funrize] Confirmed today's claim.")
@@ -547,6 +559,7 @@ async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=No
     last_lock = None
     dismissed = set()
     checked_promotions = False
+    tomorrow = None
     for attempt in range(28):
         if await _report_access_stop(driver, channel):
             return
@@ -559,12 +572,17 @@ async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=No
         popup = _surface(driver, "popup")
         if popup.get("state") in {"daily", "overlay"}:
             popup_unlock = _observe_popup_unlock(driver) or popup_unlock
-        if attempt % 4 == 0:
-            popup_unlock = _observe_locked_streak(driver) or popup_unlock
+        if attempt % 4 == 0 or popup.get("state") == "promotion":
+            tomorrow = _observe_locked_streak(driver, tomorrow_only=True) or tomorrow
+            popup_unlock = tomorrow or _observe_locked_streak(driver) or popup_unlock
         if state == "claimed" or _receipt_signatures(view) - seen:
             emit_casino_event("fun_reward_receipt", "funrize")
             await _confirmed_collect(driver, channel, vanish=vanish, prior=popup_unlock)
             return
+        if tomorrow and state in {"idle", "overlay", "pending"}:
+            # Confirms availability, not that this run received a reward.
+            if await _report_locked_reward(driver, channel, tomorrow):
+                return
         if popup.get("state") == "promotion":
             _dismiss_offer(popup, dismissed)
             last_lock = None

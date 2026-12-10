@@ -95,18 +95,52 @@ class RewardsFlowTests(unittest.TestCase):
 
     def test_claim_attempt_is_native_and_not_retried(self):
         sb = Mock()
-        candidate = {"id": "safe", "score": 900}
-        sb.find_element.return_value.click.side_effect = RuntimeError("stale")
-        with patch.object(api, "_select_daily_claim_candidate", return_value=candidate), \
+        target = Mock()
+        target.click.side_effect = RuntimeError("stale")
+        with patch.object(api, "_safe_js", side_effect=[True, target]) as scan, \
              patch.object(api, "_rewards_dialog_open", return_value=True), \
              patch.object(api, "_visible_checkout_detected", return_value=False):
-            self.assertIsNone(api._click_daily_collect(sb))
-        sb.find_element.return_value.click.assert_called_once()
+            self.assertFalse(api._click_daily_collect(sb))
+        self.assertEqual([c.args[2] for c in scan.call_args_list], ["daily-focus", "daily-target"])
+        target.click.assert_called_once()
+        sb.find_element.assert_not_called()
         sb.js_click.assert_not_called()
 
 
 @unittest.skipUnless(CHROMIUM, "Chromium is required for rendered Sportzino fixtures")
 class RewardsDOMTests(unittest.TestCase):
+    def test_identical_collect_text_cannot_select_facebook_friendly(self):
+        js = r"""
+const f=document.querySelector('main');
+const make=(id,title,asset='',attrs='')=>'<section class="coin-store-free-rewards-row-item" '+attrs+'>'+
+  '<h3>'+title+'</h3>'+asset+'<p>20,000 GC + FREE 1.00 SC</p><button id="'+id+'">Collect</button></section>';
+const daily=make('daily','Progressive Daily Bonus');
+const facebook=make('facebook','Facebook Friendly','<img src="facebook-friendly.png" alt="">');
+const deceptive=make('deceptive','Progressive Daily Bonus','', 'data-sentry-component="FacebookFriendly"');
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const probe=(cards,overlay='')=>{
+    f.innerHTML='<section class="coin-store" role="dialog"><h2>Claim Free Rewards</h2><div>'+cards+'</div></section>'+overlay;
+    return [scan('daily').enabledCollectCount ?? null,scan('daily-target')?.id ?? null];
+};
+document.querySelector('pre').textContent=JSON.stringify([
+    probe(daily+facebook),probe(facebook+daily),probe(facebook),probe(deceptive),
+    probe(daily+deceptive),probe(daily+make('other','Progressive Daily Bonus')),
+    probe(daily.replace('id="daily"','id="daily" disabled')+facebook),
+    probe(daily+facebook,'<div role="dialog" style="position:fixed;inset:0">Verify that you are human</div>'),
+    probe(daily+facebook,'<div style="position:fixed;inset:0;background:#001"></div>'),
+]);
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp, "sportzino-facebook.html")
+            path.write_text("<!doctype html><main></main><pre></pre><script>const FORM="
+                            + json.dumps(REWARDS_DOM) + ";\n" + js + "</script>")
+            output = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", path.as_uri()],
+                                    check=True, capture_output=True, text=True, timeout=30)
+        payload = json.loads(re.search(r"<pre>(.*?)</pre>", output.stdout, re.S)[1])
+        self.assertEqual(payload, [[1,"daily"], [1,"daily"], [0,None], [0,None], [1,"daily"],
+                                   [2,None], [0,None], [None,None], [1,None]])
+
     def test_store_top_reaches_lazy_rewards_without_clicking_paid_controls(self):
         js = r"""
 const root=document.querySelector('main');

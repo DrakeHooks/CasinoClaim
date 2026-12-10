@@ -11,7 +11,7 @@ WALLET_DOM = (
     "const safety = (function () {\n" + REWARDS_DOM + "\n}).call(null,'wallet-guard');\n"
     + r"""
 if (safety?.stage !== 'wallet-safe') return {state:'protected'};
-if (!/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:(?:lobby|casino|coin[-_]?store|free[-_]?rewards)\/?)?$/i.test(location.pathname))
+if (!/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:(?:lobby|slots|games|casino(?:\/(?:lobby|slots|games))?|coin[-_]?store|free[-_]?rewards)\/?)?$/i.test(location.pathname))
     return {state:'fallback'};
 const normalize=value=>String(value||'').replace(/\s+/g,' ').trim();
 const query=(root,selector)=>[...root.querySelectorAll(selector)];
@@ -26,12 +26,14 @@ const visible=el=>{
 };
 const privateArea='footer,article,form,a,[role="dialog"],[aria-modal="true"],[role="alertdialog"],dialog,'+
     '[class*="promo" i],[class*="package" i],[class*="jackpot" i],[class*="payment" i],[class*="checkout" i]';
-const roots='header,nav,[role="banner"],[class*="header-auth" i],[data-sentry-component="HeaderAuth"]';
+const roots='header,nav,[role="banner"],[class*="header-auth" i],[data-sentry-component="HeaderAuth"],'+
+    '[data-sentry-component="BalanceSwitcher"],[data-testid="balance-switcher"]';
 const control='button,[role="button"],[role="switch"],[role="tab"],[role="radio"]';
 const container='[class*="balance-switcher" i],[data-sentry-component*="BalanceSwitcher" i],'+
     '[role="tablist"],[role="radiogroup"],[data-testid*="currency-switch" i]';
-const exactButton='button.balance-switcher-button[data-sentry-component="BalanceSwitcherButton"]';
-const counters='.balance-switcher-button-number-count-up,[data-sentry-component="FitBalance"],'+
+const exactButton='button.balance-switcher-button,button[data-sentry-component="BalanceSwitcherButton"]';
+const liveCounter='.balance-switcher-button-number-count-up';
+const counters='[data-sentry-component="FitBalance"],'+
     '[data-testid="sc-wallet-balance"],[data-testid="balance-number"],[class~="textDecimals"],output';
 const placeholder='[class*="placeholder" i],[data-placeholder="true"],[aria-busy="true"]';
 const danger=/\b(?:buy|purchase|payment|deposit|checkout|redeem|cashier|withdraw|confirm|claim|collect|play|offer|promo|bonus|package)\b/i;
@@ -74,7 +76,24 @@ const number=raw=>{
     return Number.isFinite(value) && value>=0 && value<=100000000 ? value : null;
 };
 const parsed=raw=>number(normalize(raw).replace(/(\d)\s*\.\s*(\d)/g,'$1.$2'));
+const liveNumber=el=>{
+    const seen=new Set();
+    for(const n of query(el,liveCounter)){
+        if(!visible(n) || n.closest(placeholder)) continue;
+        const value=parsed(word(n));
+        if(value!==null) {seen.add(value);continue;}
+        const fragments=query(n,'span,output').filter(child=>visible(child) && !child.children.length &&
+            !child.closest(placeholder)).map(child=>parsed(word(child))).filter(v=>v!==null);
+        if(new Set(fragments).size>1) return {value:null,conflict:true};
+    }
+    return {value:seen.size===1?[...seen][0]:null,conflict:seen.size>1};
+};
 const markedNumber=el=>{
+    // The active count-up is authoritative; the sizing placeholder may be
+    // present with another value during React's animation.
+    const live=liveNumber(el);
+    if(live.conflict || live.value!==null) return live;
+    if(query(el,liveCounter).length) return {value:null,conflict:false};
     const seen=new Set();
     const known=query(el,counters).slice(0,25);
     for(const n of known){
@@ -124,13 +143,19 @@ const signOut=/^(?:log in|login|sign in|sign up|register|join now)$/i;
 const account=/^(?:coin store|inbox|my account|profile|account menu|logout|log out|sign out|open account)$/i;
 if(all.some(root=>query(root,control+',a').slice(0,100).some(el=>visible(el) && texts(el).some(t=>signOut.test(t)))))
     return {state:'protected'};
-const pairs=[], solitary=new Map();
+const pairs=[], solitary=new Map(), nativeSC=new Map();
 for(const root of all){
     const controls=query(root,control).slice(0,150).filter(isSafe);
     const signedIn=controls.some(el=>texts(el).some(t=>account.test(t))) ||
         query(root,'a').slice(0,50).some(el=>visible(el) && texts(el).some(t=>account.test(t)));
     const sweep=controls.filter(el=>badgeKind(el)==='sc');
     const gold=controls.filter(el=>badgeKind(el)==='gc');
+    for(const sc of sweep){
+        if(!sc.matches(exactButton) || !sc.querySelector(liveCounter) ||
+            selected(sc,sc.parentElement)!==true ||
+            gold.some(el=>selected(el,el.parentElement)===true)) continue;
+        nativeSC.set(sc,liveNumber(sc));
+    }
     for(const sc of sweep) for(const gc of gold){
         let group=sc.parentElement;
         for(let i=0;group && root.contains(group) && !group.contains(gc) && i<5;i++) group=group.parentElement;
@@ -156,16 +181,20 @@ for(const root of all){
             selected(sc,sc.parentElement)===true) solitary.set(sc,markedNumber(sc));
     }
 }
-if(pairs.length>1 || (!pairs.length && solitary.size>1)) return {state:'conflict'};
+if(pairs.length>1 || nativeSC.size>1 || (!pairs.length && solitary.size>1)) return {state:'conflict'};
 if(pairs.length===1){
     const row=pairs[0];
-    if(row.conflict) return {state:'conflict'};
+    if(row.conflict || nativeSC.size && !nativeSC.has(row.sc)) return {state:'conflict'};
     const button=row.active==='gc' ? row.sc : row.gc;
     // An overlaid or offscreen control can be observed but not changed.
     // Never use a generic toggle or click through an unknown dialog.
     const overlay=query(document,'[role="dialog"],[aria-modal="true"],dialog[open]').some(visible);
     return {state:'ready',active:row.active,amount:row.value ?? null,
         switchable:!overlay && hit(button) ? button : null};
+}
+if(nativeSC.size===1){
+    const row=[...nativeSC.values()][0];
+    return row.conflict ? {state:'conflict'} : {state:'ready',active:'sc',amount:row.value,switchable:null};
 }
 if(solitary.size===1){
     const row=[...solitary.values()][0];

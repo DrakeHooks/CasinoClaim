@@ -25,12 +25,6 @@ load_dotenv()
 
 LOGIN_URL = "https://sportzino.com/login"
 HOME_URL = "https://sportzino.com/"
-# Observed Nov 16, 2026. Layout-based XPath: diagnostic fallback only, never
-# enough on its own to authorize a claim click.
-CURRENT_DAILY_CLAIM_XPATH = (
-    "/html/body/div[1]/div[1]/div/div/div[2]/div[3]/div[2]/"
-    "div/div[1]/div/div[3]/div/div[1]/button"
-)
 
 EMAIL_LOCATORS: Tuple[str, ...] = (
     # Exact current Sportzino login field from the supplied DevTools markup.
@@ -1276,150 +1270,18 @@ def _visible_checkout_detected(sb: SB) -> bool:
     )
 
 
-def _daily_claim_candidates(sb: SB) -> list[Dict[str, Any]]:
-    """Rank visible *daily* claim buttons only inside an opened Coin Store.
-
-    Absolute XPath is included as a candidate source but never bypasses
-    contextual scoring. Header/inbox/checkout controls are always rejected.
-    """
-    store_root = _safe_js(sb, REWARDS_DOM, "root")
-    if store_root is None or isinstance(store_root, dict):
-        print('[Sportzino] Claim scan blocked: active Coin Store not confirmed.')
-        return []
-
-    result = _safe_js(sb, r"""
-        const xpath = arguments[0], coinRoot = arguments[1];
-        const visible = el => {
-            if (!el || el.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
-            const s = getComputedStyle(el), r = el.getBoundingClientRect();
-            return s.display !== 'none' && s.visibility === 'visible' &&
-                Number(s.opacity)>0 && r.width > 0 && r.height > 0;
-        };
-        const norm = x => (x || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        const controls = new Set([...coinRoot.querySelectorAll('button, [role="button"]')]);
-        let inspected = null;
-        try { inspected = document.evaluate(xpath, document, null,
-            XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; }
-        catch (_) { /* changed DOM; dynamic candidate discovery still works */ }
-        if (inspected && coinRoot.contains(inspected) &&
-            inspected.matches('button, [role="button"]')) controls.add(inspected);
-        const candidates = [];
-        for (const button of controls) {
-            if (!visible(button)) continue;
-            if (button.closest('header, nav, [class*="inbox" i], ' +
-                '[class*="checkout" i], [class*="payment" i]')) continue;
-            const own = norm(button.innerText || button.textContent ||
-                button.getAttribute('aria-label') || button.getAttribute('title') || '');
-            if (!/^(collect|claim)(?: now| (?:daily )?(?:bonus|reward))?$/.test(own)) continue;
-            const disabled = Boolean(button.disabled || button.closest('form,a') ||
-                button.closest('[disabled],[aria-disabled="true"],[aria-busy="true"]') ||
-                getComputedStyle(button).pointerEvents === 'none' ||
-                norm(button.className).includes('disabled'));
-            const dailyRoot = button.closest(
-                '.coin-store-free-rewards-row-item.daily-bonus, [class~="daily-bonus"], ' +
-                '[class*="serial-daily-bonus" i], [class*="progressive-daily" i], .daily-bonus-box-wrap, ' +
-            '[data-testid="new-daily-bonus"], [data-sentry-component="DailyBonusBox"]');
-            const rewardCard = button.closest(
-                '.coin-store-free-rewards-card, .coin-store-free-rewards-row-item, ' +
-                '[class*="free-rewards-card" i]');
-            // React can change wrappers. Look only at compact ancestors,
-            // not the entire store, to avoid borrowing another card's label.
-            let contextual = null;
-            for (let node = button.parentElement, depth = 0;
-                 node && depth < 10 && node !== coinRoot; node = node.parentElement, depth++) {
-                const t = norm(node.innerText || node.textContent || '');
-                const heading = [...node.querySelectorAll('h1,h2,h3,h4,[role="heading"],span,p,div')].some(el=>
-                    visible(el) && /^(?:(?:progressive|serial) )?daily (?:bonus|reward)$/.test(norm(el.innerText)));
-                const localClaims = [...node.querySelectorAll('button,[role="button"]')].filter(el=>
-                    visible(el) && /^(?:collect|claim)(?:\s|$)/.test(norm(el.innerText || el.getAttribute('aria-label'))));
-                if (t.length <= 800 && heading && localClaims.length===1 && localClaims[0]===button) {
-                    contextual = node; break;
-                }
-            }
-            const root = dailyRoot || contextual || rewardCard || button.parentElement;
-            const local = norm(root?.innerText || root?.textContent || '');
-            const art = [...root.querySelectorAll('img[alt], [role="img"][aria-label]')]
-                .slice(0,16).map(el=>el.getAttribute('alt') || el.getAttribute('aria-label')).join(' ');
-            const unrelated = /facebook|extra coins|connect (?:with|account)|link (?:your )?account|google grab|purchase|checkout|pay using|buy now|\$\s*\d/i.test(local+' '+art);
-            const cls = norm(button.className);
-            const component = norm(button.getAttribute('data-sentry-component'));
-            const hasDaily = Boolean(dailyRoot || contextual);
-            const inspectedPath = button === inspected;
-            const reasons = [];
-            let score = own === 'collect' ? 120 : own === 'claim' ? 100 : 50;
-            if (cls.includes('coin-store-collect-button')) {
-                score += 220; reasons.push('Coin Store collect class');
-            }
-            if (component.includes('coinstorecollectbutton')) {
-                score += 220; reasons.push('Coin Store component');
-            }
-            if (dailyRoot) { score += 650; reasons.push('daily bonus DOM ancestor'); }
-            if (contextual) { score += 525; reasons.push('unique claim with a local Daily Bonus heading'); }
-            if (local.includes('progressive daily bonus')) {
-                score += 320; reasons.push('Progressive Daily Bonus label');
-            } else if (local.includes('daily bonus')) {
-                score += 250; reasons.push('Daily Bonus label');
-            }
-            if (inspectedPath) { score += 80; reasons.push('user-inspected XPath match'); }
-            if (/\bday [1-7]\b/.test(local)) { score += 60; reasons.push('daily progression'); }
-            if (unrelated) {
-                score -= 1500; reasons.push('unrelated/purchase context');
-            }
-            if (disabled) { score -= 2000; reasons.push('disabled'); }
-            const id = `sportzino-daily-claim-${candidates.length}`;
-            button.setAttribute('data-sportzino-daily-claim-id', id);
-            candidates.push({ id, score, text:own, localText:local.slice(0,260),
-                className:cls, component, disabled, hasDailyRoot:Boolean(dailyRoot),
-                hasDailyContext:hasDaily, inspectedPath, unrelated, reasons });
-        }
-        return candidates.sort((a,b) => b.score - a.score);
-    """, CURRENT_DAILY_CLAIM_XPATH, store_root, default=[])
-    return result if isinstance(result, list) else []
-
-def _select_daily_claim_candidate(sb: SB) -> Optional[Dict[str, Any]]:
-    if _daily_claim_observation(sb).get("dailyRootCount") != 1:
-        print("[Sportzino] No single verified Coin Store Daily Bonus card to rank.")
-        return None
-    candidates = _daily_claim_candidates(sb)
-    if not candidates:
-        print('[Sportzino] No eligible visible Daily Bonus claim candidates.')
-        return None
-    print('[Sportzino] Daily claim candidate ranking:')
-    for index, candidate in enumerate(candidates[:8], 1):
-        print(f"  #{index} score={candidate.get('score')} "
-              f"disabled={bool(candidate.get('disabled'))} "
-              f"reasons={candidate.get('reasons')}")
-
-    best = candidates[0]
-    if (int(best.get('score', 0)) < 800 or not best.get('hasDailyContext')
-            or best.get('unrelated') or best.get('disabled')):
-        print('[Sportzino] Rejected candidate without strong local daily evidence.')
-        return None
-    if len(candidates) > 1:
-        runner_up = int(candidates[1].get('score', 0))
-        if int(best.get('score', 0)) - runner_up < 100:
-            print('[Sportzino] Ambiguous top candidates; refusing to click.')
-            return None
-    return best
-
-
-def _click_daily_collect(sb: SB) -> Optional[Dict[str, Any]]:
-    candidate = _select_daily_claim_candidate(sb)
-    if not candidate:
-        return None
-    locator = f"[data-sportzino-daily-claim-id='{candidate['id']}']"
-    # Revalidate before acting: stale controls / a different modal may now exist.
+def _click_daily_collect(sb: SB) -> bool:
     if not _rewards_dialog_open(sb) or _visible_checkout_detected(sb):
-        print('[Sportzino] Claim canceled: Coin Store no longer exclusively open.')
-        return None
-    try:
-        sb.find_element(locator, timeout=2).click()
-    except Exception as error:
-        print(f'[Sportzino] Daily Bonus click was not confirmed: {type(error).__name__}. Not retrying.')
-        return None
-    print('[Sportzino] Clicked the verified Progressive Daily Bonus candidate.')
+        print("[Sportzino] Claim canceled: Coin Store is not exclusively open.")
+        return False
+    _safe_js(sb, REWARDS_DOM, "daily-focus", default=False)
+    # Select again on the current DOM, not by XPath or a recycled marker.
+    if not _click_rewards_control(sb, "daily-target"):
+        print("[Sportzino] No unique, unobstructed Progressive Daily Bonus control.")
+        return False
+    print("[Sportzino] Clicked the verified Progressive Daily Bonus control.")
     emit_casino_event("sport_rewards_clicked", "sportzino")
-    return candidate
+    return True
 
 def _daily_claim_observation(sb: SB) -> Dict[str, Any]:
     data = _safe_js(sb, REWARDS_DOM, "daily", default={})
@@ -1524,7 +1386,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
     - Detailed scoring and errors are printed locally.
 
     Claim safety:
-    - Scores every visible Collect/Claim control.
+    - Requires one visible and enabled Collect/Claim on the named daily card.
     - Requires a strong Progressive Daily Bonus / daily-bonus DOM signal.
     - Rejects Facebook, Google, purchase, checkout, and ambiguous candidates.
     - Verifies success using a scoped confirmation or a persistent daily card change.
@@ -1672,11 +1534,9 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                 )
                 return
 
-            # ── Step 4: candidate scoring and guarded click ──
+            # ── Step 4: scoped daily card and guarded click ──
 
-            clicked_candidate = _click_daily_collect(sb)
-
-            if clicked_candidate is None:
+            if not _click_daily_collect(sb):
                 after_scan = _daily_claim_observation(sb)
 
                 print(

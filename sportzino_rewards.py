@@ -10,7 +10,7 @@ const visible=el=>{
 const query=(root,sel)=>[...root.querySelectorAll(sel)];
 const clean=s=>(s||'').replace(/\s+/g,' ').trim();
 const words=el=>clean(el.innerText);
-const dailyTitle=/^(?:(?:progressive|serial) )?daily (?:bonus|reward)$/i;
+const dailyTitle=/^(?:(?:progressive|serial) )?daily (?:bonus|rewards?|prize)[!.]?$/i;
 const labels=el=>[el.getAttribute('aria-label'),el.title,words(el)].map(clean).filter(Boolean);
 const controls='button,[role="button"]';
 const dialogs='dialog[open],[role="dialog"],[aria-modal="true"],[role="alertdialog"],.dialog-modal';
@@ -54,7 +54,7 @@ const stores=panels.filter(el=>{
     const knownShell=el.matches(storeShell);
     const headings=query(el,'h1,h2,h3,h4,[role="heading"],[class*="section-title" i]')
         .slice(0,80).filter(visible).map(words);
-    const named=headings.some(line=>/^(?:coin store|free rewards)$/i.test(line));
+    const named=headings.some(line=>/^(?:coin store|(?:claim )?free rewards)$/i.test(line));
     // The Coin Store can open at its paid-pack landing section before the
     // Daily Bonus card mounts. These two exact headings identify that layout
     // only inside the established store shell, not a random marketing modal.
@@ -76,8 +76,8 @@ const socialCTA=/^(?:connect (?:my |your )?(?:facebook )?account(?: now)?|connec
 const socialCopy=/\b(?:want some extra coins|facebook|connect with (?:your )?(?:facebook )?account to get)\b/i;
 // Never use social marketing copy, CTA labels, amounts or notifications as a receipt.
 const unrelatedReward=/\b(?:facebook|social connect|extra coins|connect (?:with|account)|link (?:your )?(?:account|facebook)|google grab|purchase|checkout|unclaimed|failed to claim)\b/i;
-const assetCopy=el=>query(el,'img[alt],[role="img"][aria-label]').slice(0,16)
-    .map(img=>img.getAttribute('alt') || img.getAttribute('aria-label') || '').join(' ');
+const assetCopy=el=>query(el,'img[alt],img[src],[role="img"][aria-label]').slice(0,20)
+    .map(img=>[img.getAttribute('alt'),img.getAttribute('aria-label'),img.getAttribute('src')].join(' ')).join(' ');
 const crossesStore=el=>stores.some(store=>el===store || el.contains(store));
 const inStore=el=>crossesStore(el) || stores.some(store=>store.contains(el));
 const portal=el=>{
@@ -207,26 +207,57 @@ if(stores.length){
         scroll.scrollTop=Math.min(scroll.scrollHeight-scroll.clientHeight,old+Math.max(120,scroll.clientHeight*0.7));
         return scroll.scrollTop>old;
     }
-    if(act==='daily'){
-        const isSafe=el=>visible(el) && !unrelatedReward.test(words(el)+' '+assetCopy(el));
-        let cards=query(root,dailyCard).filter(isSafe);
-        if(!cards.length){
-            for(const heading of query(root,'h1,h2,h3,h4,[role="heading"],span,p,div').filter(h=>visible(h)&&dailyTitle.test(words(h)))){
-                for(let node=heading.parentElement,depth=0;node && node!==root && depth<6;node=node.parentElement,depth++){
-                    const copy=words(node);
-                    if(copy.length>800 || !isSafe(node)) break;
-                    if(query(node,controls).some(b=>visible(b) && labels(b).some(t=>/^(?:collect|claim)\b/i.test(t))) ||
-                       /\b(?:already (?:claimed|collected)|unavailable|next (?:daily )?(?:bonus|reward)|available in|come back tomorrow)\b/i.test(copy)){
-                        cards.push(node); break;
-                    }
+    if(['daily','daily-target','daily-focus'].includes(act)){
+        const collection=/^(?:collect|claim)(?: now| (?:daily )?(?:bonus|reward))?[!.]?$/i;
+        const tile='.coin-store-free-rewards-row-item,.coin-store-free-rewards-card,'+
+            '[class*="free-rewards-card" i],[data-sentry-component*="FreeRewardsCard" i],article';
+        const identity=el=>[el.id,el.getAttribute('class'),el.getAttribute('aria-label'),el.title,
+            ...['data-testid','data-tid','data-sentry-component','data-action','href','data-href'].map(k=>el.getAttribute(k))].join(' ');
+        const forbidden=/(?:facebook|social.?connect|social.?reward|fb[-_ ]friendly|google.?grab|oauth|checkout|purchase|buy now|extra coins|connect (?:with|account))/i;
+        const headingSelector='h1,h2,h3,h4,[role="heading"],span,p,div,[aria-label]';
+        const named=el=>labels(el).some(t=>dailyTitle.test(t));
+        const localProof=el=>named(el) || query(el,headingSelector).some(h=>visible(h) && named(h));
+        const blocked=el=>forbidden.test(identity(el)+' '+words(el)+' '+assetCopy(el)) ||
+            query(el,'img[src],use[href],a[href],[data-testid],[data-action]').slice(0,38).some(n=>
+                forbidden.test(identity(n)+' '+(n.getAttribute('src') || '')));
+        const isSafe=el=>visible(el) && !blocked(el) && !unrelatedReward.test(words(el)+' '+assetCopy(el));
+        const isCollect=el=>visible(el) && labels(el).some(t=>collection.test(t));
+        const owned=(btn,card)=>{
+            for(let n=btn;n && n!==card;n=n.parentElement){
+                if(forbidden.test(identity(n)) || n.matches(tile) && blocked(n)) return false;
+            }
+            const wrapper=btn.closest(tile);
+            return !wrapper || !root.contains(wrapper) || !blocked(wrapper);
+        };
+        const foundCards=new Set(query(root,dailyCard).filter(c=>isSafe(c) && localProof(c)));
+        for(const heading of query(root,headingSelector).filter(h=>visible(h) && named(h))){
+            for(let node=heading.parentElement,depth=0;node && node!==root && depth<7;node=node.parentElement,depth++){
+                const copy=words(node);
+                if(copy.length>800 || !isSafe(node)) break;
+                const own=query(node,controls).filter(isCollect);
+                if(own.length===1 || /\b(?:already (?:claimed|collected)|unavailable|next (?:daily )?(?:bonus|reward)|available in|come back tomorrow)\b/i.test(copy)){
+                    foundCards.add(node);break;
                 }
+                if(own.length>1 || node.matches(tile)) break;
             }
         }
-        cards=[...new Set(cards)].filter(el=>!cards.some(parent=>parent!==el && parent.contains(el)));
-        const buttons=cards.flatMap(card=>query(card,controls)).filter(el=>visible(el) &&
-            labels(el).some(t=>/^(?:collect|claim)(?: now| (?:daily )?(?:bonus|reward))?$/i.test(t)));
-        const enabled=buttons.filter(btn=>!btn.disabled && !btn.closest('[aria-disabled="true"],[disabled],[aria-busy="true"]') &&
+        // Prefer the innermost independently named card. An outer free-rewards
+        // lane can contain a Facebook card with an identical Collect button.
+        const bounded=[...foundCards].filter(c=>![...foundCards].some(other=>other!==c && c.contains(other) &&
+            (query(other,controls).some(isCollect) || /\b(?:claimed|unavailable|available in|come back)\b/i.test(words(other)))));
+        const buttons=[...new Set(bounded.flatMap(card=>query(card,controls).filter(b=>isCollect(b) && owned(b,card))))];
+        const enabled=buttons.filter(btn=>buttonOK(btn) && !btn.closest('[aria-busy="true"],[disabled],[aria-disabled="true"]') &&
             getComputedStyle(btn).pointerEvents!=='none');
+        if(act!=='daily'){
+            if(bounded.length!==1 || enabled.length!==1 || root.closest('[aria-busy="true"]')) return null;
+            const button=enabled[0];
+            if(act==='daily-focus'){
+                if(!atPoint(button)) button.scrollIntoView({block:'nearest',inline:'nearest'});
+                return true;
+            }
+            return atPoint(button) ? button : null;
+        }
+        const cards=bounded;
         const busy=root.closest('[aria-busy="true"]') || cards.some(card=>card.closest('[aria-busy="true"]') ||
             query(card,'[aria-busy="true"]').some(visible));
         const empty=!cards.length && query(root,'[role="status"],h2,h3,p').some(el=>visible(el) &&

@@ -79,6 +79,11 @@ const changed='<nav><div role="tablist">'+
     '<button id="other-sc" role="tab" aria-selected="true"><img alt="SC">'+
     '<div class="completely-renamed"><span>1.19</span><span hidden>1234</span></div></button>'+
     '</div><button aria-label="Inbox">✉</button></nav>';
+const compact='<nav><div>'+gc.replace('data-sentry-component="BalanceSwitcherButton"','')+
+    sc.replace('<span>SC</span>','<img src="sc-mobile.svg" alt="">')
+      .replace('<span>1.00</span>','<span>1.65</span>')
+      .replace('data-sentry-component="BalanceSwitcherButton"','')+'</div></nav>';
+const one='<nav>'+sc.replace('<span>1.00</span>','<span>1.65</span>')+'</nav>';
 const cases=[
     probe(page),probe(gold),probe(page+modal),probe(gold+modal),probe(changed),
     probe(page.replace('<span>1.00</span>', '<span>1.00</span><span>2.00</span>')),
@@ -86,6 +91,8 @@ const cases=[
     probe(page+'<div role="dialog">Verify that you are human</div>'),
     probe(page+'<header><a href="/login">Log in</a></header>'),probe(page, '/checkout'),
     probe(page,'/','other.example'),
+    probe(compact,'/casino/lobby'),probe(one,'/slots'),
+    probe(one.replace('count-up','placeholder')),
 ];
 document.querySelector('pre').textContent=JSON.stringify(cases);
 """
@@ -103,4 +110,6 @@ document.querySelector('pre').textContent=JSON.stringify(cases);
             ["ready", "sc", 1.19, "other-gc"],
             ["conflict", None, None, None], ["fallback", None, None, None],
             *[["protected", None, None, None]] * 4,
+            ["ready", "sc", 1.65, "gc"], ["ready", "sc", 1.65, None],
+            ["fallback", None, None, None],
         ])
