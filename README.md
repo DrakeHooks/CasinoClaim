@@ -118,7 +118,7 @@ These are listed separately for a known access issue, a sourced advisory, missin
 | Stormrush | `!stormrush` | Auto · 24h | — | Daily bonus; check the account for the amount | — | — | — |
 | Sweepico | `!sweepico` | Auto · 24h | — | [Daily rewards](https://sweepico.com/); check the account for the amount | — | — | — |
 | Sweepshark | `!sweepshark` | Auto · 24h | — | [Daily SC when eligible](https://sweepshark.com/page/play-through-policy); 24h from last claim | [25 SC prize floor](https://sweepshark.com/page/play-through-policy); no method-specific floor verified | — | — |
-| TaoFortune | `!taofortune` | Auto · 24h | — | Daily bonus; check the account for the amount | — | — | — |
+| TaoFortune | `!taofortune` | Auto · 24h | ✓ | Daily bonus; check the account for the amount | — | — | — |
 | Stake.us | `!stake` | Command only; [site prohibits automated claims](https://stake.us/policies/terms) | ✓ | [Daily Stake Cash + GC](https://stake.us/policies/terms); check the account for the amount | [$50](https://sweepsgrail.com/casino/stake)† / —; $50 crypto† | High | [S](https://sweepsgrail.com/casino/stake) · instant (520) |
 | Gleaming | — | No command or schedule | — | [Daily GC + SC](https://www.gleamingcasino.com/how/); [resets at 00:00 UTC](https://www.gleamingcasino.com/sr/) | [$100](https://gleamingcasino.com/tos.html) / — | — | — |
 | DingDingDing | `!dingdingding` | Legacy command; current claim flow unverified | — | — | — | — | — |
