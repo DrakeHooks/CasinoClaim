@@ -1,5 +1,20 @@
-# Casino Claim 🎰
-Never miss a casino bonus again! A discord app for claiming social casino bonuses.
+# CasinoClaim
+
+A self-hosted Discord bot and private web dashboard for checking and collecting supported social casino bonuses.
+
+[Quick start](#installation) · [Supported casinos](#supported-casinos) · [Discord setup](discordBot.md) · [Deployment guide](dashboard/DEPLOY.md)
+
+## Private web dashboard
+
+![CasinoClaim dashboard showing account and redeemable balances, scheduler controls, and upcoming unlocks](docs/dashboard-preview.webp)
+
+*CasinoClaim running with sample data in the Ocean theme.*
+
+- **Balances and unlocks:** See recorded account and redeemable SC separately. Edit balances manually, or let supported integrations record them. See the next 24 hours of observed unlocks.
+- **Bot controls:** Start, pause, or stop scheduled checks, restart the bot, review recent logs, and edit its schedule from Settings. Discord commands still work.
+- **Your workspace:** Move, resize, and pin panels, choose a theme, and log purchases and redemptions in a separate manual ledger. The dashboard does not submit transactions.
+
+The dashboard is optional and designed for private access.
 
 <p>
 <img src="https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54"/>
@@ -14,15 +29,136 @@ Never miss a casino bonus again! A discord app for claiming social casino bonuse
 </p>
 
 
-# About 
-Casino Claim is a discord bot for claiming social casino bonuses. The bot will automatically claim your bonus, provide a countdown for the next, and authenticate if needed.
+## Installation
+
+**New install:** Install Git and [Docker with Compose](https://docs.docker.com/compose/install/). The published container targets **Linux amd64**; the dashboard needs Compose **2.24.4+**. These steps use the stable `main` branch and image. For preview builds, use the `testing` branch with its matching Compose file. If you already run CasinoClaim, use the [existing-install guide](dashboard/DEPLOY.md#enable-the-dashboard-on-an-existing-install) instead of cloning a second copy.
+
+### 1. Clone the project and set up Discord
+
+Run these on the computer that will host the bot:
+
+```sh
+git clone --branch main https://github.com/DrakeHooks/CasinoClaim.git
+cd CasinoClaim
+```
+
+[Create a Discord bot and invite it to your server](discordBot.md). Keep its token and the target channel ID handy.
+
+### 2. Create your private settings file
+
+```sh
+umask 077
+mkdir -p dashboard-secrets
+test -e dashboard-secrets/.env || cp .env.example dashboard-secrets/.env
+```
+
+On the host, open **`dashboard-secrets/.env`** in a text editor. Fill in `DISCORD_TOKEN` and `DISCORD_CHANNEL`, then add these dashboard settings:
+
+```dotenv
+DASHBOARD_USERNAME=admin
+DASHBOARD_PASSWORD=
+DASHBOARD_ORIGIN=http://127.0.0.1:8787
+```
+
+Set a unique password of at least 16 characters (20+ recommended). Leave casino logins blank for now, or fill in only the sites you want to use. You can enter supported site credentials later in the dashboard. Never commit or share the secrets file.
+
+### 3. Start the bot and open the dashboard
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.dashboard.yml up -d --no-deps casino-bot
+```
+
+Open [http://127.0.0.1:8787](http://127.0.0.1:8787) **on the bot host** and sign in. This starts only the bot; it does not start Watchtower. The dashboard overlay binds the web UI to loopback and removes the base file’s VNC port. For a remote host, [use an SSH forward](dashboard/DEPLOY.md#open-the-dashboard-from-another-computer) rather than exposing either port.
+
+<details>
+<summary>Discord only, without the dashboard</summary>
+
+Copy `.env.example` to `.env` in the project directory, and put your Discord and site settings in that file instead. Before starting the base Compose service, remove its `ports` entry if you do not need VNC. If you do need it, change the mapping to `127.0.0.1:5900:5900` and access it locally or through SSH. VNC is not authenticated by default.
+
+```sh
+docker compose up -d --no-deps casino-bot
+```
+
+</details>
+
+## Usage 🎰🤖
+
+Check **Settings** in the dashboard for Discord connection status and the active schedule. In Discord, use `!help` for commands, `!start` / `!stop` for the scheduler, or a per-site command from the table below. Scheduled intervals vary by site and are not a promise of when the next reward becomes available.
+
+## Config File
+
+The standard Compose file already mounts `./config`. It holds scheduler settings in `config.toml` and, if enabled, dashboard state in `dashboard-state.json`. Back up that directory and keep a separate private backup of your active `.env` or `dashboard-secrets/.env`. Keep the same checkout and Compose project when updating so the bot also keeps its browser profile volume. See the [deployment guide](dashboard/DEPLOY.md) for remote access, backups, and optional updates.
+
+<a id="supported-casinos-"></a>
+
+## Supported Casinos
+
+**Bot support:** **Auto** runs scheduled checks and also accepts the listed Discord command; the interval is the default check frequency, not the site's reset time. **Command only** runs on demand. ✓ means the bot can report the site's countdown when it can read it. The bot attempts the listed claim; it doesn't redeem prizes or collect separate promo links, welcome offers, or VIP perks.
+
+Commands and aliases come from [`main.py`](main.py); a registered command is not proof of a live claim. Only aliases that work as a single `!` command are shown. Discord reads the command name up to the first space, so aliases containing spaces and config-only shortcuts are not listed as separate commands.
+
+**Rankings (Dec 4, 2026 snapshot):** Within the main table, lower cash minimums come first, then community payout rank. **Peak #** ranks published recurring SC ceilings, not typical payouts. **Grail daily** is SweepsGrail’s freebie rating, not what the bot reliably collects. **Payout #** uses [community tiers](https://sweepsgrail.com/tiers) (S → C), then median speed, fewer slow reports, and larger samples. Instant = same hour; fast = same day; normal = 1–3 days. The number in parentheses is payout reports, not proof of reliability.
+
+**Minimums** are **cash / gift card**. † means a [SweepsGrail](https://sweepsgrail.com/?deck=1) report. Where reports and rules differ, both are shown. — means unverified or not applicable. Check your account’s eligibility and playthrough rules. SC = sweepstakes coins or equivalent; GC = Gold Coins.
+
+| Casino | Discord command / aliases | Claim mode | Timer | Recurring claim | Cash / gift min. | Grail daily | Payout rank · tier · median (n) |
+| --- | --- | --- | :---: | --- | --- | :---: | --- |
+| Crown Coins Casino | `!crowncoins` | Command only | ✓ | [Daily coin bonus](https://crowncoinscasino.com/blog/slot-lingo-demystified-lines-win-amounts-wintables-and-more/); check the account for the amount | [$50](https://sweepsgrail.com/casino/crowncoins)† / — | High | #1 · [S](https://sweepsgrail.com/casino/crowncoins) · normal (940) |
+| SpinQuest | `!spinquest` | Auto · 2h | ✓ | [Daily free coins](https://spinquest.com/sweepstakes-rules); check the account for the amount | [$50](https://sweepsgrail.com/casino/spinquest)† / — | High | #2 · [A](https://sweepsgrail.com/casino/spinquest) · instant (356) |
+| Modo | `!modo` | Command only | ✓ | [Published schedule: 0.30–0.50 SC on non-wheel days](https://blog.modo.us/blog/new-daily-bonus-rewards-are-here); day-seven wheel varies and isn't included in the rank | [$50 / $20](https://modo.us/promo-rules.pdf#page=6) | Low | #3 · [A](https://sweepsgrail.com/casino/modo) · fast (443) |
+| Sportzino | `!sportzino` | Auto · 24h | — | **Peak #2** · [0.20–2 SC on a 7-day streak](https://sportzino.com/promotions/promo/daily-login-bonus) (~0.76 SC/day over the standard cycle; first streak starts at 1 SC) | [$50](https://sportzino.com/api/Document/ContentPage/sweeps-rules#page=7) / — | High | #5 · [A](https://sweepsgrail.com/casino/sportzino) · normal (302) |
+| Zula Casino | `!zula`<br>`!zulacasino` | Auto · 24h | ✓ | **Peak #3** · [Up to 1 SC/day](https://www.zulacasino.com/), subject to [eligibility](https://www.zulacasino.com/api/Document/ContentPage/sweeps-rules.pdf#page=4) | [$50](https://www.zulacasino.com/api/Document/ContentPage/sweeps-rules.pdf#page=7) / — | High | #6 · [A](https://sweepsgrail.com/casino/zula) · normal (341) |
+| Global Poker | `!globalpoker`<br>`!gp` | Auto · 2h | ✓ | [Daily SC for eligible verified accounts](https://media.globalpoker.com/vgwholdings89e8-vgw-prod-817c/media/261030-POL-POK-Sweeps-Rules-26-0.pdf#page=2); increases over seven consecutive claims, then resets | [$50 / $50](https://sweepsgrail.com/casino/globalpoker)† | Low | #13 · [B](https://sweepsgrail.com/casino/globalpoker) · normal (217) |
+| Win Bonanza | `!winbonanza`<br>`!wb`, `!win-bonanza`<br>`!winbonanzacasino` | Auto · 24h | — | [Daily GC + SC](https://winbonanza.com/promotions/daily-login-bonus); check the account for the amount | [$50](https://winbonanza.com/blog/how-sweeps-coin-redemptions-work) / — | High | #14 · [B](https://sweepsgrail.com/casino/winbonanza) · normal (209) |
+| American Luck | `!americanluck`<br>`!aluck`, `!a-luck` | Auto · 24h | — | [Progressive 24-hour login streak](https://americanluck.com/promotions/promo/login-bonus); missing a day resets it | [$50](https://sweepsgrail.com/casino/americanluck)† / — | High | #15 · [B](https://sweepsgrail.com/casino/americanluck) · normal (305) |
+| Fortune Wins | `!fortunewins`<br>`!fw`, `!fc`<br>`!fortunecoins` | Auto · 24h | — | [Daily GC + FC](https://fortunewins.com/promotions/promo/daily-bonus); bigger on day 7; missing a day resets the streak | [$50 (5,000 FC)](https://fortunewins.com/sweeps-rules) / — | High | #18 · [B](https://sweepsgrail.com/casino/fortunecoins) · normal (268) |
+| Luck Party | `!luckparty`<br>`!luckyparty`, `!lp`<br>`!luck-party`, `!lucky-party`<br>`!luckpartycasino`, `!luckypartycasino` | Auto · 24h | — | [Progressive daily GC + SC streak](https://luckparty.com/promotions/promo/daily-bonus); amount varies | [$100](https://sweepsgrail.com/casino/luckparty)† / —; [rules floor 50 SC](https://luckparty.com/api/Document/ContentPage/sweeps-rules.pdf#page=7) | High | #4 · [A](https://sweepsgrail.com/casino/luckparty) · normal (294) |
+| Chumba Casino | `!chumba` | Command only | ✓ | [Daily bonus](https://www.chumbacasino.com/promotions); [streak chests](https://www.chumbacasino.com/promotions/chests) are separate | [$100 / $10](https://sweepsgrail.com/casino/chumba)† | Med | #7 · [A](https://sweepsgrail.com/casino/chumba) · normal (397) |
+| RealPrize | `!realprize`<br>`!rp` | Auto · 24h | — | [Daily in-app prize every 24h](https://realprize.com/pages/ppr); excludes separate promo links | [$100 / $45](https://realprize.com/pages/ppr) | High | #10 · [A](https://sweepsgrail.com/casino/realprize) · normal (484) |
+| Chanced | `!chanced` | Command only | ✓ | [Daily Boost every 24h](https://chanced.com/sweeps-rules/); **not** the old hourly bonus | [$100](https://chanced.com/sweeps-rules/) / — | Med | #11 · [B](https://sweepsgrail.com/casino/chanced) · fast (261) |
+| Spree | `!spree` | Auto · 2h | ✓ | [Daily login bonus](https://spree.com/casino); [loyalty wheel](https://support.spree.com/hc/en-us/articles/37658329115154-Understanding-Loyalty-Tiers) is separate | [$100 / $10](https://spree.com/sweepstakes) | Med | #12 · [B](https://sweepsgrail.com/casino/spree) · normal (313) |
+| SpinPals | `!spinpals` | Command only | ✓ | [Daily login claim](https://assets.spinpals.com/production/assets/desktop/cms/sweepstake-rules-1749032322239.pdf#page=3); [separate promo wheel](https://sweepsgrail.com/casino-reviews/spinpals/) not counted | [$100](https://sweepsgrail.com/casino/spinpals)† / — | Med | #16 · [B](https://sweepsgrail.com/casino/spinpals) · normal (272) |
+| Jolly Sweeps | `!jollysweeps` | Auto · 24h | — | Daily bonus; check the account for the amount | [$100 / $50](https://sweepsgrail.com/casino/jollysweeps)† | Low | #17 · [B](https://sweepsgrail.com/casino/jollysweeps) · normal (145) |
+| Chip’n WIN | `!chipnwin` | Auto · 24h | ✓ | [Daily GC, SC and Crystals](https://chipnwin.com/promotions); Monday streak unlocks day-six reward; separate Crystal Wheel excluded | [$100](https://chipnwin.com/sweepstakes-rules) / [$50](https://sweepsgrail.com/casino/chipnwin)†; rules list a $100 prize floor | Low | #19 · [B](https://sweepsgrail.com/casino/chipnwin) · normal (336) |
+| Dara Casino | `!dara` | Auto · 24h | ✓ | [Free daily login reward](https://daracasino.com/blog/daily-login-bonus-rules-and-eligibility.html); timer and Special Coin wallet when visible. | [$100](https://sweepsgrail.com/casino/dara) / — | Low | #20 · [B](https://sweepsgrail.com/casino/dara) · normal (186) |
+| Gains | `!gains` | Auto · 24h | — | **Peak #1** · [0.10–2.50 SC / 24h by VIP tier](https://gains.com/vip); Iron+ only; [daily-claim lifetime redemption cap $100](https://help.gains.com/en/articles/15384833-why-is-my-redemption-under-review) | [$100](https://help.gains.com/en/articles/15384834-redemption-limits) / — | — | — |
+| JefeBet | `!jefebet`<br>`!jefe`, `!jb` | Auto · 2h | ✓ | Six-hour bonus; check the account for the amount | [$100](https://blog.jefebet.com/jefebet-promo-code/) / — | — | — |
+| Jumbo88 | `!jumbo` | Auto · 8h | ✓ | [Daily spin](https://jumbo88.com/faq); reward varies. Timer from the [Daily Rewards streak](https://jumbo88.com/challenges). | [$100](https://jumbo88.com/contact-us) / — | — | — |
+| Rolling Riches | `!rollingriches`<br>`!rr` | Auto · 24h | — | Daily GC + SC; [some VIP ranks increase the login reward](https://rollingricheshelp.zendesk.com/hc/en-us/articles/40879434549261-Loyalty-VIP-Program), with no public SC schedule | [$100](https://rollingricheshelp.zendesk.com/hc/en-us/articles/35847450199821-How-do-I-submit-a-redemption-request) / — | — | — |
+| Smiles Casino | `!smilescasino`<br>`!smiles` | Command only | — | [Daily wheel](https://smilescasino.com/frequently-asked-questions); Smile Coins or GC vary by spin | [$100](https://smilescasino.com/coins-guide) / — | — | — |
+| Wild World | `!wildworld` | Auto · 24h | — | **Peak #1** · [Up to 2.5 SC/day](https://wildworldcasino.com/sweepstakes-rules/); grows with daily logins | [$100 / $25](https://wildworldcasino.com/sweepstakes-rules/) | — | — |
+| Zumo | `!zumo` | Auto · 24h | — | [Daily bonus](https://zumo.us/); check the account for the amount | [$100](https://sweepsgrail.com/casino-reviews/zumo/)† / — | [Low†](https://sweepsgrail.com/casino-reviews/zumo/) | — |
+
+### Caution, limited data, or legacy support
+
+These are listed separately for a known access issue, a sourced advisory, missing payout data, or a command that is restricted, unwired, or not confirmed to work today. Missing data alone does not mean a casino is unsafe.
+
+| Casino | Discord command / aliases | Claim mode | Timer | Recurring claim | Cash / gift min. | Grail daily | Payout rank · tier · median (n) |
+| --- | --- | --- | :---: | --- | --- | :---: | --- |
+| Yay Casino | `!yaycasino`<br>`!yay` | Auto · 24h<br>Stops off-site; login rollback not live-verified | ✓ | [Daily reset; consecutive logins affect rewards](https://support.yaycasino.com/portal/en/kb/articles/yay-how-to-get-free-bonus-coins); amount not published | [$50](https://sweepsgrail.com/casino/yay)† / — | Med | #8 · [A](https://sweepsgrail.com/casino/yay) · normal (296) |
+| Funrize | `!funrize` | Auto · 24h<br>Stops at site block or human check | ✓ | Daily bonus; check the account for the amount | — | — | — |
+| Lone Star Casino | `!lonestar` | Auto · 24h<br>Site block observed; stops without claiming | — | [Daily reward every 24h](https://lonestarcasino.com/pages/ssr); [VIP boosts GC](https://blog.lonestarcasino.com/lonestar-vip-program-guide/); SC tier amounts not published | [$100 / $45](https://lonestarcasino.com/pages/ssr) | High | #9 · [A](https://sweepsgrail.com/casino/lonestar) · normal (509) |
+| SweepJungle | `!sweepjungle` | Auto · 24h<br>[SweepsGrail advisory](https://sweepsgrail.com/casino-reviews/sweepjungle/) | — | [Daily GC + SC at all listed VIP tiers](https://sweepjungle.com/); [variable per SweepsGrail](https://sweepsgrail.com/casino-reviews/sweepjungle/) | [$100](https://sweepsgrail.com/casino-reviews/sweepjungle/)† / — | — | — |
+| Cashoomo | `!cashoomo` | Auto · 12h | — | Daily reward; check the account for the amount | — | — | — |
+| Fortune Wheelz | `!fortunewheelz`<br>`!fortune-wheelz`, `!fzw` | Auto · 2h | ✓ | Daily bonus; check the account for the amount | — | — | — |
+| NoLimitCoins | `!nolimitcoins`<br>`!nlc` | Auto · 2h | ✓ | [Daily virtual coins](https://nolimitcoins.com/); no cash value assumed for this claim | — | — | — |
+| Playtana | `!playtana` | Auto · 24h | — | [Daily rewards](https://playtana.com/); no fixed SC amount verified | — | — | — |
+| Scarlet Sands | `!scarletsands` | Auto · 24h | ✓ | [Daily Blaze seven-day track](https://scarletsands.com/page/daily-blaze/); GC varies, no fixed SC amount verified | — | — | — |
+| Stormrush | `!stormrush` | Auto · 24h | — | Daily bonus; check the account for the amount | — | — | — |
+| Sweepico | `!sweepico` | Auto · 24h | — | [Daily rewards](https://sweepico.com/); check the account for the amount | — | — | — |
+| Sweepshark | `!sweepshark` | Auto · 24h | — | [Daily SC when eligible](https://sweepshark.com/page/play-through-policy); 24h from last claim | [25 SC prize floor](https://sweepshark.com/page/play-through-policy); no method-specific floor verified | — | — |
+| TaoFortune | `!taofortune` | Auto · 24h | ✓ | Daily bonus; check the account for the amount | — | — | — |
+| Stake.us | `!stake` | Command only; [site prohibits automated claims](https://stake.us/policies/terms) | ✓ | [Daily Stake Cash + GC](https://stake.us/policies/terms); check the account for the amount | [$50](https://sweepsgrail.com/casino/stake)† / —; $50 crypto† | High | [S](https://sweepsgrail.com/casino/stake) · instant (520) |
+| Gleaming | — | No command or schedule | — | [Daily GC + SC](https://www.gleamingcasino.com/how/); [resets at 00:00 UTC](https://www.gleamingcasino.com/sr/) | [$100](https://gleamingcasino.com/tos.html) / — | — | — |
+| DingDingDing | `!dingdingding` | Legacy command; current claim flow unverified | — | — | — | — | — |
+| LuckyLand Slots | `!luckyland` | Legacy login only; no claim | — | [U.S. operations ended](https://media.ark.org/ag/2026-11-04-VGW-Complaint.pdf#page=1) | — | — | — |
 
 
-# DISCLAIMER 
+# DISCLAIMER
 I am not responsible for any financial loss or gain incurred with the use of this tool. I have no relationship with any business or website. This tool is for educational purposes only and is provided as is with no warranty.
 
 
-# Having an Issue? 
+# Having an Issue?
 For direct support, feature/casino requests, and community access, please sponsor me below and I will help you on Discord (exclusive to Sponsors and Contributors only).
 
 
@@ -30,72 +166,10 @@ For direct support, feature/casino requests, and community access, please sponso
 [![ko-fi](https://img.shields.io/badge/Ko--fi-F16061?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/drakehooks)
 
 
-# Acknowledgement 
+# Acknowledgement
 This program is heavily inspired by auto-rsa from Nelson Dane. Go check it out and give it a star here: https://github.com/NelsonDane/auto-rsa
 
-
-# Installation 
-1. Install `git` for your operating system. Then, install `docker` and `docker-compose` for your operating system. You can follow this guide to install docker and docker-compose: https://docs.docker.com/get-docker/ Note: If you are using Windows, I strongly recommend docker desktop for Windows.
-
-2. Clone this repository and cd into it:
-```bash
-git clone https://github.com/DrakeHooks/CasinoClaim.git
-cd CasinoClaim
-```
-3. Create a discord bot and invite it to your server. You can follow this guide to create a discord bot: [guide](discordBot.md)
-
-4. Create the .env file in the root directory of the project by editing the .env.example file and add the following:
-    1. Add `DISCORD_TOKEN` and `DISCORD_CHANNEL` to your `.env` file.
-    2. Add your casino login credentials by editing the .env.example file. After editing, rename the file to .env and save. 
-5. run `docker compose up -d`
-6. The Bot should now appear in Discord and start the 24 hour loop.
-
-
-# Usage 🎰🤖
-The bot is designed to check most casinos automatically in 2-hour intervals, with commands to check status of bonus. Some casinos only check once every 24 hours, but this can be changed with `!config` command.`!start` and `!stop` will start and stop the main loop. Running `!help` at any time provides the available commands. `!cleardatadir` command is useful for sites giving location issues, as well as sites you need to re-authenticate with.
-
-
-# Config File
-To keep your config file persistent across container updates, bind mount the config file in docker-compose.yml 
-
-volumes:
-  - ./config.toml:/app/config.toml
-
-
-# Supported Casinos ✅
-| Casino            | Auto Claim | Countdown Timer | Backend API | Bonus (SC)            | Trusted? (payment proof) |
-|-------------------|------------|-----------------|-----------------------------|------------------|---------|
-| JefeBet           | ✓          | ✓              | No                          | $0.20 every 6 hours              | Yes     |
-| Global Poker      | ✓          | ✓              | No                          | $0.00-$4.00 Daily                | Yes     |
-| Jumbo             | ✓          | ✓              | No                          | Up to 5 SC Daily Spin            | No      |
-| Spree             | ✓          | ✓              | No                          | $0.30 Daily                      | Yes     |
-| FortuneWheelz     | ✓          | ✗              | No                          | $0.20 Average Daily              | Yes     |
-| Cashoomo          | ✓          | ✗              | No                          | $0.25 Daily                      | Yes     |
-| TaoFortune        | ✓          | ✗              | No                          | $0.14 Average Daily              | No      |
-| Gains             | ✓          | ✗              | No                          | $0.10 Daily                      | No      |
-| Stormrush         | ✓          | ✗              | No                          | $0.43 Average Daily              | No      |
-| Scarlet Sands     | ✓          | ✗              | No                          | $0.17 Average Daily              | No      |
-| Playtana          | ✓          | ✗              | No                          | Free Plays                       | No      |
-| RealPrize         | ✓          | ✗              | No                          | $0.20-$0.40 Daily                | Yes     |
-| LoneStar          | ✗          | ✗              | No                          | $0.20-$0.40 Daily                | Yes     |
-| Funrize           | ✓          | ✗              | No                          | $0.17 Average Daily              | Yes     |
-| Sweepico          | ✓          | ✗              | No                          | $0.24 Average Daily              | No      |
-| Sweepshark        | ✓          | ✗              | No                          | $0.06 Average Daily              | No      |
-| SweepJungle       | ✓          | ✗              | No                          | $0.07 Average Daily              | No      |
-| Zumo              | ✓          | ✗              | No                          | $0.11 Average Daily              | No      |
-| Jolly Sweeps      | ✓          | ✗              | No                          | $0.20 Daily                      | No      |
-| Rolling Riches    | ✓          | ✗              | No                          | $0.20 Daily                      | Yes     |
-| American Luck     | ✓          | ✗              | No                          | $0.60 Average Daily              | Yes     |
-| Fortune Wins      | ✓          | ✗              | No                          | $0.46 Average Daily              | Yes     |
-| Zula              | ✓          | ✗              | No                          | $1.00 Daily                      | Yes     |
-| Sportzino         | ✓          | ✗              | No                          | $0.76 Average Daily              | Yes     |
-| Yay Casino        | ✓          | ✗              | No                          | $0.50 Average Daily              | Yes     |
-| Chipnwin          | ✓          | ✓              | No                          | $0.29 Average Daily              | Yes     |
-| Luck Party        | ✓          | ✗              | No                          | $0.46 Average Daily              | Yes     |
-| Win Bonanza       | ✓          | ✗              | No                          | $0.50 Average Daily              | Yes     |
-
-
-# Support 🔮 
+# Support 🔮
 Casino Claim is the only free and open source social casino claim bot.  
 If you get value from this project and want to see it grow, consider sponsoring or donating via Ko-fi.  
 A free way to support the project is by using these [**referrals**](https://drakehooks.github.io/referrals/).  

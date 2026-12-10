@@ -9,6 +9,9 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
+from balance_gatherer import checkpoint_wallet, record_claim_countdown
+from taofortune_countdown import read_daily_streak_countdown
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -21,7 +24,6 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException,
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-TAOFORTUNE_CRED = os.getenv("TAOFORTUNE")  # format "username:password"
 
 SITE_URL = "https://taofortune.com"
 LOGIN_URL = "https://taofortune.com/signin"
@@ -115,11 +117,12 @@ async def _send_screenshot(channel, driver, message, filename):
 # ───────────────────────────────────────────────────────────
 
 async def taofortune_casino(ctx, driver, channel):
-    if not TAOFORTUNE_CRED:
+    credentials = read_login("TAOFORTUNE")
+    if not credentials:
         await channel.send("❌ Missing `TAOFORTUNE` as 'email:password' in your .env.")
         return
 
-    username, password = TAOFORTUNE_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[TaoFortune] Navigating to site...")
     driver.get(SITE_URL)
@@ -187,7 +190,26 @@ async def taofortune_casino(ctx, driver, channel):
 # 2) Claim Bonus
 # ───────────────────────────────────────────────────────────
 
+def _countdown_message(message, duration):
+    if not duration:
+        return message
+    record_claim_countdown("taofortune", duration)
+    return f"{message}\nNext TaoFortune Bonus Available in: {duration}"
+
+
+async def _report_locked_streak(driver, channel):
+    duration = read_daily_streak_countdown(driver)
+    if not duration:
+        return False
+    await _send_screenshot(
+        channel, driver, _countdown_message("TaoFortune Daily Bonus Unavailable.", duration),
+        "taofortune_claim_unavailable.png",
+    )
+    return True
+
+
 async def claim_taofortune_bonus(ctx, driver, channel):
+    checkpoint_wallet("taofortune", driver)
     print("[TaoFortune] Navigating to promotions...")
 
     try:
@@ -195,6 +217,11 @@ async def claim_taofortune_bonus(ctx, driver, channel):
         await asyncio.sleep(10)
     except Exception as e:
         print(f"[TaoFortune] Promotions navigation error: {e}")
+
+    # A streak may already be open on load. Read it before the generic
+    # popup close can discard it.
+    if await _report_locked_streak(driver, channel):
+        return
 
     try:
         popup = _wait_clickable(driver, By.XPATH, POPUP_BUTTON_XPATH, timeout=10)
@@ -210,6 +237,9 @@ async def claim_taofortune_bonus(ctx, driver, channel):
     except Exception as e:
         print(f"[TaoFortune] Reward failed: {e}")             
 
+    if await _report_locked_streak(driver, channel):
+        return
+
     print("[TaoFortune] Attempting to claim daily bonus...")
     try:
         claim = _wait_clickable(driver, By.XPATH, CLAIM_BUTTON_XPATH, timeout=10)
@@ -221,7 +251,8 @@ async def claim_taofortune_bonus(ctx, driver, channel):
         screenshot = "taofortune_claim.png"
         driver.save_screenshot(screenshot)
 
-        await channel.send("TaoFortune Daily Bonus Claimed!",file=discord.File(screenshot))
+        message = _countdown_message("TaoFortune Daily Bonus Claimed!", read_daily_streak_countdown(driver))
+        await channel.send(message, file=discord.File(screenshot))
 
         os.remove(screenshot)
 
@@ -232,6 +263,7 @@ async def claim_taofortune_bonus(ctx, driver, channel):
         screenshot = "taofortune_claim_error.png"
         driver.save_screenshot(screenshot)
 
-        await channel.send("TaoFortune Daily Bonus Unavailable.",file=discord.File(screenshot))
+        message = _countdown_message("TaoFortune Daily Bonus Unavailable.", read_daily_streak_countdown(driver))
+        await channel.send(message, file=discord.File(screenshot))
 
         os.remove(screenshot)                     

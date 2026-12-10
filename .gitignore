@@ -17,3 +17,6 @@ chrome-profile/
 # Live bot config, generated/edited by the bot
 config/*
 !config/.gitkeep
+# Private dashboard state and Compose env mount
+dashboard-secrets/
+dashboard-state.json

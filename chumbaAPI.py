@@ -4,6 +4,8 @@
 
 
 
+from balance_gatherer import checkpoint_wallet
+from casino_credentials import read_login
 import os
 import asyncio
 import discord
@@ -24,7 +26,7 @@ async def authenticate_chumba(driver, bot, channel):
     try:
         driver.maximize_window()
         # Load environment variables for login
-        creds = os.getenv("CHUMBA")
+        creds = read_login("CHUMBA")
         if not creds:
             await channel.send("CHUMBA credentials not found in environment variables.")
             return False
@@ -95,6 +97,7 @@ async def authenticate_chumba(driver, bot, channel):
 
 # Function to claim Chumba Casino bonus
 async def claim_chumba_bonus(driver, channel):
+    checkpoint_wallet("chumba", driver)
     try:
         getCoinsBtn = WebDriverWait(driver, 10).until(
             EC.element_to_be_clickable((By.XPATH, "/html/body/div[1]/div/div/nav/div[1]/div/div[2]/button[1]"))

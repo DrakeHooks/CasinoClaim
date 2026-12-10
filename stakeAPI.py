@@ -6,6 +6,7 @@
 # Then, run !googleauth followed by !stakeauth
 
 
+from balance_gatherer import checkpoint_wallet
 import re
 import os
 import asyncio
@@ -45,6 +46,7 @@ async def stake_claim(driver, bot, ctx, channel):
         # Open the initial website
         driver.get("https://stake.us/casino/home?tab=dailyBonus&currency=btc&modal=wallet")
         await asyncio.sleep(10)
+        checkpoint_wallet("stake", driver)
         try:
             await asyncio.sleep(20)
             claimBtn = WebDriverWait(driver, 30).until(EC.element_to_be_clickable((By.XPATH, "/html/body/div[1]/div[1]/div[2]/div[2]/div/div[1]/div/form/button")))

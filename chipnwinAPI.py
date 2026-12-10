@@ -21,12 +21,14 @@
 # - Countdown sends text only — no screenshot.
 # - Screenshots on successful claim, login failure, rewards-open failure, or no countdown/claim candidate.
 
+from balance_gatherer import checkpoint_wallet
 import re
 import os
 import time
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -46,7 +48,6 @@ from selenium.common.exceptions import (
 
 load_dotenv()
 
-CHIPNWIN_CRED = os.getenv("CHIPNWIN")  # format "email:password"
 
 SITE_URL = "https://chipnwin.com"
 LOGIN_URL = "https://chipnwin.com/#/login"
@@ -1182,11 +1183,12 @@ def _confirm_claim_succeeded(driver, clicked_element, timeout=8) -> bool:
 # ───────────────────────────────────────────────────────────
 
 async def chipnwin_casino(ctx, driver, channel):
-    if not CHIPNWIN_CRED:
+    credentials = read_login("CHIPNWIN")
+    if not credentials:
         await channel.send("❌ Missing `CHIPNWIN` as 'email:password' in your .env.")
         return
 
-    username, password = CHIPNWIN_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[Chipnwin] Starting flow...")
 
@@ -1217,6 +1219,7 @@ async def chipnwin_casino(ctx, driver, channel):
 
 
 async def claim_chipnwin_bonus(ctx, driver, channel, already_open: bool = False):
+    checkpoint_wallet("chipnwin", driver)
     print("[Chipnwin] Opening Daily Rewards...")
 
     opened = already_open

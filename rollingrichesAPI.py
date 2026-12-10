@@ -6,14 +6,16 @@
 # - More screenshots around open attempts
 # - Template thresholds relaxed to 0.80 for this site’s light variations
 
+from balance_gatherer import checkpoint_wallet, record_claim_countdown
+from rollingriches_countdown import ROLLING_RICHES_COUNTDOWN, RichesCountdown
 import os
-import re
 import time
 import asyncio
 import tempfile
 import traceback
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 
 # ───────────────────────────────────────────────────────────
 # ── PyAutoGUI / OpenCV ──────────────────────────────────────
@@ -39,6 +41,7 @@ from selenium.common.exceptions import (
     NoSuchElementException,
     StaleElementReferenceException,
     ElementClickInterceptedException,
+    WebDriverException,
 )
 
 load_dotenv()
@@ -304,31 +307,50 @@ async def _close_rr_popup_via_cv(driver,
 # ───────────────────────────────────────────────────────────
 # Countdown helpers
 # ───────────────────────────────────────────────────────────
-def _normalize_hms_text(txt: str) -> str | None:
-    if not txt:
-        return None
-    m = re.search(r"(\d{1,2}\s*:\s*\d{2}\s*:\s*\d{2})", txt)
-    if not m:
-        return None
-    hh, mm, ss = [p.strip() for p in m.group(1).split(":")]
-    return f"{hh.zfill(2)}:{mm.zfill(2)}:{ss.zfill(2)}"
-
 def _read_rr_countdown(driver):
-    XPATHS = [
-        COUNTDOWN_XPATH,
-        "/html/body/div/div[3]/div/div[1]//div[contains(text(),':')][1]",
-        "//div[contains(@class,'modal') or contains(@class,'popup') or contains(@class,'drawer') or contains(@class,'dialog')]//div[contains(text(),':')]",
-        "//*[contains(text(),':')]",
-    ]
-    for xp in XPATHS:
-        try:
-            el = WebDriverWait(driver, 4).until(EC.presence_of_element_located((By.XPATH, xp)))
-            hms = _normalize_hms_text((el.text or "").strip())
-            if hms:
-                return hms
-        except Exception:
-            continue
+    try:
+        value = driver.execute_script(ROLLING_RICHES_COUNTDOWN, COUNTDOWN_XPATH)
+    except WebDriverException:
+        return None
+    if not isinstance(value, dict):
+        return None
+    seconds, locked = value.get("seconds"), value.get("locked")
+    if type(seconds) is int and 0 <= seconds <= 48 * 3600 and type(locked) is bool:
+        return RichesCountdown(seconds, locked, time.monotonic())
     return None
+
+
+async def _read_rr_outcome_countdown(driver, fallback):
+    # The outcome screenshot can show the timer before or after the modal
+    # finishes updating. Read before Discord I/O and allow a short DOM settle.
+    for delay in (0, 0.25, 0.50, 0.75):
+        if delay:
+            await asyncio.sleep(delay)
+        reading = _read_rr_countdown(driver)
+        if reading is not None and reading.remaining():
+            return reading
+    return fallback if fallback is not None and fallback.remaining() else None
+
+
+def _record_rr_countdown(reading):
+    if reading is not None and (timer := reading.remaining()):
+        record_claim_countdown("rollingriches", timer)
+        return timer
+    return None
+
+
+async def _report_locked_daily_bonus(driver, channel, reading):
+    if reading is None or not reading.locked:
+        return False
+    await _log("⏳ Daily SC bonus is locked; skipping the claim buttons.")
+    shot = await _driver_shot(driver, "ℹ️ Bonus unavailable — daily SC is locked")
+    timer = _record_rr_countdown(reading)
+    message = "[Rolling Riches] Bonus unavailable."
+    if timer:
+        message += f" Next bonus in: {timer}"
+    await _send_one_shot(channel, message, shot)
+    return True
+
 
 # ───────────────────────────────────────────────────────────
 # Auth helpers (6 tries)
@@ -452,7 +474,7 @@ async def rolling_riches_casino(ctx, driver, channel):
     popup_task = asyncio.create_task(_popup_closer_task(driver, stop_popup))
 
     try:
-        creds = os.getenv("ROLLING_RICHES")
+        creds = read_login("ROLLING_RICHES")
         if not creds or ":" not in creds:
             await _log("⚠️ ROLLING_RICHES not set (email:pass).")
             return
@@ -478,6 +500,7 @@ async def rolling_riches_casino(ctx, driver, channel):
             await _close_popup(driver)
         await _driver_shot(driver, "📸 After 2× pre-Riches refresh")
 
+        checkpoint_wallet("rollingriches", driver)
         # Open Your Riches
         await _log("💰 Opening Your Riches panel…")
         riches_btn = WebDriverWait(driver, 12).until(EC.element_to_be_clickable((By.XPATH, HEADER_RICHES_BTN)))
@@ -522,22 +545,30 @@ async def rolling_riches_casino(ctx, driver, channel):
             await asyncio.sleep(2.0)
             await _driver_shot(driver, "📸 After CV Daily Bonus open attempt")
 
-        # Probe countdown / presence (don’t bail if missing)
+        # Read the SC card without changing the existing claim sequence.
         cd_probe = _read_rr_countdown(driver)
-        if cd_probe:
-            await _log(f"✅ Daily Bonus section detected (countdown {cd_probe}).")
-        else:
-            await _log("ℹ️ Could not positively confirm Daily Bonus; proceeding with claim attempts.")
+        if cd_probe is None or (cd_probe.locked and not cd_probe.seconds):
+            # Let a delayed card or a zeroed timer settle before choosing a path.
+            await asyncio.sleep(0.35)
+            cd_probe = _read_rr_countdown(driver) or cd_probe
+        if await _report_locked_daily_bonus(driver, channel, cd_probe):
+            return
+        if cd_probe and (timer := cd_probe.remaining()):
+            await _log(f"✅ Daily SC bonus countdown detected ({timer}).")
 
         # ── Claim step 1: DOM or template ──
         clicked_primary = False
         try:
             claim = WebDriverWait(driver, 4).until(EC.element_to_be_clickable((By.XPATH, XPATH_CLAIM_BTN)))
+            if await _report_locked_daily_bonus(driver, channel, _read_rr_countdown(driver)):
+                return
             driver.execute_script("arguments[0].click();", claim)
             clicked_primary = True
             await asyncio.sleep(1.0)
             await _log("🖱️ Clicked primary claim (DOM).")
         except TimeoutException:
+            if await _report_locked_daily_bonus(driver, channel, _read_rr_countdown(driver)):
+                return
             ok1, conf1, dbg1 = _click_template_with_retries(RR_CLAIM_TEMPLATE, tries=3, delay=0.8)
             if dbg1:
                 await _log(f"🧪 Claim button template conf={conf1:.3f}, debug={dbg1}")
@@ -560,16 +591,22 @@ async def rolling_riches_casino(ctx, driver, channel):
         # ── Outcome ──
         if claimed:
             shot = await _driver_shot(driver, "✅ Claimed — final state")
+            reading = await _read_rr_outcome_countdown(driver, cd_probe)
+            cd = _record_rr_countdown(reading)
             await _send_one_shot(channel, "Rolling Riches Daily Bonus Claimed!", shot)
-            cd = _read_rr_countdown(driver)
             if cd:
                 await _log(f"🕒 Next bonus in: {cd}")
+                await channel.send(f"Next Rolling Riches Bonus Available in: {cd}")
+            else:
+                await _log("ℹ️ No confirmed daily SC unlock timer after claim.")
         else:
-            cd = _read_rr_countdown(driver)
             shot = await _driver_shot(driver, "ℹ️ Bonus unavailable — current state")
+            reading = await _read_rr_outcome_countdown(driver, cd_probe)
+            cd = _record_rr_countdown(reading)
             if cd:
                 await _send_one_shot(channel, f"[Rolling Riches] Bonus unavailable. Next bonus in: {cd}", shot)
             else:
+                await _log("ℹ️ No confirmed daily SC unlock timer on the outcome page.")
                 await _send_one_shot(channel, "[Rolling Riches] Bonus unavailable.", shot)
 
     except Exception as e:

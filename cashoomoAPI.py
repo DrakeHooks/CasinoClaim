@@ -8,7 +8,9 @@ import re
 import os
 import asyncio
 import discord
+from balance_gatherer import checkpoint_wallet
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -21,7 +23,6 @@ from selenium.webdriver.common.action_chains import ActionChains
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-CASHOOMO_CRED = os.getenv("CASHOOMO")  # format "username:password"
 
 SITE_URL = "https://cashoomo.com"
 MAIN_URL = "https://cashoomo.com/main"
@@ -56,11 +57,12 @@ def _is_logged_in(driver) -> bool:
 # ───────────────────────────────────────────────────────────
 
 async def cashoomo_casino(ctx, driver, channel):
-    if not CASHOOMO_CRED:
+    credentials = read_login("CASHOOMO")
+    if not credentials:
         await channel.send("❌ Missing `CASHOOMO` as 'email:password' in your .env.")
         return
 
-    username, password = CASHOOMO_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[Cashoomo] Navigating to site...")
     try:
@@ -127,6 +129,9 @@ async def claim_cashoomo_bonus(ctx, driver, channel):
     except Exception as e:
         print(f"Error: {e}")
 
+    # Record session context only. The shared runner scans after reporting.
+    checkpoint_wallet("cashoomo", driver)
+
     print("[Cashoomo] Attempting to click widget...")
     try:
         widget = WebDriverWait(driver, 10).until((EC.element_to_be_clickable((By.XPATH, REWARD_WIDGET_XPATH))))
@@ -164,4 +169,4 @@ async def claim_cashoomo_bonus(ctx, driver, channel):
 
         await channel.send("Cashoomo Daily Bonus Unavailable.",file=discord.File(screenshot))
 
-        os.remove(screenshot)         
+        os.remove(screenshot)

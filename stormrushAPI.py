@@ -9,6 +9,8 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -20,7 +22,6 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException,
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-STORMRUSH_CRED = os.getenv("STORMRUSH")  # format "username:password"
 
 SITE_URL = "https://stormrush.com"
 LOGIN_URL = "https://stormrush.com/signin"
@@ -57,11 +58,12 @@ def _is_logged_in(driver) -> bool:
 # ───────────────────────────────────────────────────────────
 
 async def stormrush_casino(ctx, driver, channel):
-    if not STORMRUSH_CRED:
+    credentials = read_login("STORMRUSH")
+    if not credentials:
         await channel.send("❌ Missing `STORMRUSH` as 'email:password' in your .env.")
         return
 
-    username, password = STORMRUSH_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[Stormrush] Navigating to site...")
     driver.get(SITE_URL)
@@ -117,6 +119,7 @@ async def stormrush_casino(ctx, driver, channel):
 # ───────────────────────────────────────────────────────────
 
 async def claim_stormrush_bonus(ctx, driver, channel):
+    checkpoint_wallet("stormrush", driver)
     print("[Stormrush] Navigating to promotions...")
     try:
         driver.get(PROMOTIONS_URL)

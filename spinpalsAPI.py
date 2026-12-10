@@ -7,6 +7,8 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -17,7 +19,6 @@ from selenium.common.exceptions import TimeoutException
 # Config & Constants
 # ───────────────────────────────────────────────────────────
 load_dotenv()
-SPINPALS_CRED = os.getenv("SPINPALS")  # format "username:password"
 STORE_URL     = "https://www.spinpals.com/user/store"
 
 # The “Daily Bonus” card you click first
@@ -90,11 +91,12 @@ async def spinpals_flow(ctx, driver, channel):
 # 2) Login & then hand off to claim
 # ───────────────────────────────────────────────────────────
 async def spinpals_casino(ctx, driver, channel):
-    if not SPINPALS_CRED:
+    credentials = read_login("SPINPALS")
+    if not credentials:
         await channel.send("SpinPals credentials not found in environment variables.")
         return
 
-    username, password = SPINPALS_CRED.split(":")
+    username, password = credentials.split(":", 1)
 
     driver.get("https://www.spinpals.com")
     await asyncio.sleep(5)
@@ -135,6 +137,7 @@ async def spinpals_casino(ctx, driver, channel):
 # 3) After login: click the daily card + claim buttons
 # ───────────────────────────────────────────────────────────
 async def claim_spinpals_bonus(ctx, driver, channel):
+    checkpoint_wallet("spinpals", driver)
     driver.get(STORE_URL)
     await asyncio.sleep(5)
 
