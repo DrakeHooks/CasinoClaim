@@ -10,7 +10,9 @@ from typing import Optional, Tuple, List
 
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from seleniumbase import SB
+from balance_gatherer import balance_browser, checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 
@@ -29,55 +31,20 @@ SCREENSHOT_DIR.mkdir(exist_ok=True)
 # ENV
 # ───────────────────────────────────────────────────────────
 
-def first_env(*names: str) -> str:
-    for name in names:
-        value = os.getenv(name, "").strip()
-        if value:
-            return value
-    return ""
-
-
 def get_luckparty_credentials() -> Tuple[str, str]:
-    """
-    Supports:
-      LUCKPARTY_LOGIN=email:password
-
-    Also accepts:
-      LUCKPARTY_EMAIL=email
-      LUCKPARTY_PASSWORD=password
-
-    And LUCKYPARTY_* variants for compatibility.
-    """
-    combined = first_env(
-        "LUCKPARTY_LOGIN",
-        "LUCK_PARTY_LOGIN",
-        "LUCKYPARTY_LOGIN",
-        "LUCKY_PARTY_LOGIN",
+    combined = read_login(
+        "LUCKPARTY_LOGIN", "LUCK_PARTY_LOGIN", "LUCKYPARTY_LOGIN", "LUCKY_PARTY_LOGIN",
+        split=(
+            ("LUCKPARTY_EMAIL", "LUCKPARTY_PASSWORD"),
+            ("LUCK_PARTY_EMAIL", "LUCK_PARTY_PASSWORD"),
+            ("LUCKYPARTY_EMAIL", "LUCKYPARTY_PASSWORD"),
+            ("LUCKY_PARTY_EMAIL", "LUCKY_PARTY_PASSWORD"),
+            ("LUCKPARTYEMAIL", "LUCKPARTYPASSWORD"),
+            ("LUCKYPARTYEMAIL", "LUCKYPARTYPASSWORD"),
+        ),
     )
-
-    if combined and ":" in combined:
-        email, password = combined.split(":", 1)
-        return email.strip(), password.strip()
-
-    email = first_env(
-        "LUCKPARTY_EMAIL",
-        "LUCK_PARTY_EMAIL",
-        "LUCKYPARTY_EMAIL",
-        "LUCKY_PARTY_EMAIL",
-        "LUCKPARTYEMAIL",
-        "LUCKYPARTYEMAIL",
-    )
-
-    password = first_env(
-        "LUCKPARTY_PASSWORD",
-        "LUCK_PARTY_PASSWORD",
-        "LUCKYPARTY_PASSWORD",
-        "LUCKY_PARTY_PASSWORD",
-        "LUCKPARTYPASSWORD",
-        "LUCKYPARTYPASSWORD",
-    )
-
-    return email, password
+    username, _, password = combined.partition(":")
+    return username.strip(), password
 
 
 # ───────────────────────────────────────────────────────────
@@ -752,6 +719,7 @@ def run_claim_flow(sb: SB) -> str:
     sleep(2)
 
     close_popups(sb)
+    checkpoint_wallet("luckparty", sb)
 
     if not open_coin_store(sb):
         return "store_failed"
@@ -788,7 +756,7 @@ async def luckparty_casino(ctx=None, driver=None, channel: Optional[discord.abc.
     await channel.send("Launching **Luck Party** (UC)...")
 
     try:
-        with SB(uc=True, headed=True) as sb:
+        with balance_browser(SB(uc=True, headed=True), "luckparty") as sb:
             try:
                 result = run_claim_flow(sb)
 
@@ -861,7 +829,7 @@ async def luckyparty_uc(ctx=None, channel: Optional[discord.abc.Messageable] = N
 
 
 if __name__ == "__main__":
-    with SB(uc=True, headed=True) as sb:
+    with balance_browser(SB(uc=True, headed=True), "luckparty") as sb:
         opened = open_url(sb, LOGIN_URL, "luckparty.com")
         print("Opened:", opened, current_url(sb))
         sleep(10)

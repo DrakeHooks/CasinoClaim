@@ -7,6 +7,8 @@ import asyncio
 from typing import Optional, List
 
 from dotenv import load_dotenv
+from casino_credentials import read_login
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -135,7 +137,7 @@ async def send_screenshot(channel: discord.abc.Messageable, driver, name="jefe.p
 # Main JefeBet Flow
 # ────────────────────────────────────────────────────────────
 async def jefebet_casino(ctx, driver, channel):
-    creds = os.getenv("JEFEBET")
+    creds = read_login("JEFEBET")
     if not creds:
         await channel.send("JefeBet credentials not found in environment variables.")
         return
@@ -205,6 +207,7 @@ async def jefebet_casino(ctx, driver, channel):
 # Claim Function
 # ────────────────────────────────────────────────────────────
 async def claim_jefebet_bonus(ctx, driver, channel):
+    checkpoint_wallet("jefebet", driver)
     try:
         print("[JefeBet] Checking popups before claim…")
         # Quick best-effort close

@@ -6,6 +6,8 @@ import re
 import os
 import asyncio
 from dotenv import load_dotenv
+from casino_credentials import read_login
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -66,7 +68,7 @@ async def login_to_global_poker(driver, channel):
                 EC.presence_of_element_located((By.XPATH, "/html/body/main/div/div[2]/form/div/div/div/div/div[2]/div[2]/span/div/div/div/div/div/div/div/div/div[2]/div[3]/div[1]/div/input"))
             )
             # If found, proceed with login
-            creds = os.getenv("GLOBAL_POKER")
+            creds = read_login("GLOBAL_POKER")
             if not creds:
                 await channel.send("GLOBAL_POKER credentials not found in environment variables.")
                 return False
@@ -105,6 +107,7 @@ async def login_to_global_poker(driver, channel):
 
 # Function to claim Global Poker bonus after clicking "Get Coins" button
 async def claim_global_poker_bonus(ctx, driver, channel):
+    checkpoint_wallet("globalpoker", driver)
     try:
         # NEW: dismiss alert if it appears before we try clicking claim buttons
         await gp_dismiss_webgl_alert(driver, channel)

@@ -4,11 +4,13 @@
 # Version 3.2
 # Updated 2026.04.26
 
+from balance_gatherer import checkpoint_wallet
 import re
 import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -20,7 +22,6 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException,
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-GAINS_CRED = os.getenv("GAINS")  # format "username:password"
 
 SITE_URL = "https://gains.com"
 PROMOTIONS_URL = "https://gains.com/promotions"
@@ -56,11 +57,12 @@ def _is_logged_in(driver) -> bool:
 # ───────────────────────────────────────────────────────────
 
 async def gains_casino(ctx, driver, channel):
-    if not GAINS_CRED:
+    credentials = read_login("GAINS")
+    if not credentials:
         await channel.send("❌ Missing `GAINS` as 'email:password' in your .env.")
         return
 
-    username, password = GAINS_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[Gains] Navigating to site...")
     driver.get(SITE_URL)
@@ -108,6 +110,7 @@ async def gains_casino(ctx, driver, channel):
 # 2) Claim Bonus
 # ───────────────────────────────────────────────────────────
 async def claim_gains_bonus(ctx, driver, channel):
+    checkpoint_wallet("gains", driver)
     # 2a) Navigate to promotions
     print("[Gains] Navigating to promotions...")
     try:

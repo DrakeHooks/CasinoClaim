@@ -9,6 +9,8 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -21,7 +23,6 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException,
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-SWEEPSHARK_CRED = os.getenv("SWEEPSHARK")  # format "username:password"
 
 SITE_URL = "https://sweepshark.com"
 LOGIN_URL = "https://sweepshark.com/signin"
@@ -115,11 +116,12 @@ async def _send_screenshot(channel, driver, message, filename):
 # ───────────────────────────────────────────────────────────
 
 async def sweepshark_casino(ctx, driver, channel):
-    if not SWEEPSHARK_CRED:
+    credentials = read_login("SWEEPSHARK")
+    if not credentials:
         await channel.send("❌ Missing `SWEEPSHARK` as 'email:password' in your .env.")
         return
 
-    username, password = SWEEPSHARK_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     print("[Sweepshark] Navigating to site...")
     driver.get(SITE_URL)
@@ -188,6 +190,7 @@ async def sweepshark_casino(ctx, driver, channel):
 # ───────────────────────────────────────────────────────────
 
 async def claim_sweepshark_bonus(ctx, driver, channel):
+    checkpoint_wallet("sweepshark", driver)
 
     print("[Sweepshark] Navigating to promotions...")
     try:

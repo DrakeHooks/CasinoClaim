@@ -9,14 +9,15 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
 from seleniumbase import SB
+from balance_gatherer import balance_browser, checkpoint_wallet
 
 # ───────────────────────────────────────────────────────────
 # Config & Constants
 # ───────────────────────────────────────────────────────────
 
 load_dotenv()
-SPREE_CRED = os.getenv("SPREE")  # format "username:password"
 
 SITE_URL = "https://spree.com"
 LOBBY_URL = "https://spree.com/slots"
@@ -56,14 +57,15 @@ async def spree_uc(ctx, channel: discord.abc.Messageable):
 
     await channel.send("Launching **Spree** (UC)...")
 
-    if ":" not in SPREE_CRED:
+    credentials = read_login("SPREE")
+    if ":" not in credentials:
         await channel.send("❌ Missing `SPREE` as 'email:password' in your .env.")
         return
 
-    username, password = SPREE_CRED.split(":", 1)
+    username, password = credentials.split(":", 1)
 
     try:
-        with SB(uc=True, headed=True) as sb:
+        with balance_browser(SB(uc=True, headed=True), "spree") as sb:
 
             # 1a) Navigate to site
             print("[Spree] Navigating to site...")
@@ -116,6 +118,8 @@ async def spree_uc(ctx, channel: discord.abc.Messageable):
                 sb.wait(10)
             except Exception:
                 print("[Spree] Unable to refresh site.")
+
+            checkpoint_wallet("spree", sb)
 
             # 1d) Claim daily bonus
             print("[Spree] Attempting to claim daily bonus...")

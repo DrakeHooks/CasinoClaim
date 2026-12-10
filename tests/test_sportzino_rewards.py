@@ -1,0 +1,315 @@
+"""Sportzino lobby, delayed Coin Store, and one-shot claim boundaries."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import sportzinoAPI as api
+from sportzino_rewards import REWARDS_DOM
+
+CHROMIUM = os.environ.get("BALANCE_CHROMIUM") or shutil.which("chromium")
+
+
+class RewardsFlowTests(unittest.TestCase):
+    def test_one_store_click_waits_for_slow_modal_without_reload(self):
+        sb = Mock()
+        stages = ["lobby", "loading", "overlay", "overlay", "loading", "rewards"]
+        with patch.object(api, "_rewards_stage", side_effect=stages), \
+             patch.object(api, "_click_rewards_control", return_value=True) as click:
+            self.assertTrue(api._open_rewards(sb))
+        click.assert_called_once_with(sb, "store")
+        sb.open.assert_not_called()
+
+    def test_dismisses_known_promo_then_uses_header_not_inbox(self):
+        sb = Mock()
+        with patch.object(api, "_rewards_stage", side_effect=["promo", "inbox", "lobby", "rewards"]), \
+             patch.object(api, "_click_rewards_control", return_value=True) as click:
+            self.assertTrue(api._open_rewards(sb))
+        self.assertEqual([c.args[1] for c in click.call_args_list], ["dismiss", "dismiss", "store"])
+
+    def test_protected_state_never_clicks_or_reloads(self):
+        sb = Mock()
+        with patch.object(api, "_rewards_stage", return_value="protected"), \
+             patch.object(api, "_click_rewards_control") as click:
+            self.assertFalse(api._open_rewards(sb))
+        click.assert_not_called()
+        sb.open.assert_not_called()
+
+    def test_late_offer_is_cleared_before_scanning_the_daily_card(self):
+        sb = Mock()
+        with patch.object(api, "_rewards_stage", side_effect=["promo", "overlay", "rewards", "rewards"]), \
+             patch.object(api, "_click_rewards_control", return_value=True) as click, \
+             patch.object(api, "_daily_claim_observation", side_effect=[{}, {"dailyRootCount": 1, "enabledCollectCount": 1}]) as scan:
+            api._wait_for_daily_surface(sb)
+        click.assert_called_once_with(sb, "dismiss")
+        self.assertEqual(scan.call_count, 2)
+        sb.open.assert_not_called()
+
+    def test_waits_for_daily_collect_to_enable_even_with_other_collect_visible(self):
+        sb = Mock()
+        disabled = {"dailyRootCount": 1, "enabledCollectCount": 0, "disabledCollectCount": 1}
+        enabled = dict(disabled, enabledCollectCount=1, disabledCollectCount=0)
+        with patch.object(api, "_rewards_stage", return_value="rewards"), \
+             patch.object(api, "_daily_claim_observation", side_effect=[disabled] * 30 + [enabled]) as scan, \
+             patch.object(api, "_click_rewards_control") as click:
+            api._wait_for_daily_surface(sb)
+        self.assertEqual(scan.call_count, 31)
+        click.assert_not_called()
+
+    def test_late_gate_stops_the_daily_scan(self):
+        sb = Mock()
+        with patch.object(api, "_rewards_stage", return_value="protected"), \
+             patch.object(api, "_click_rewards_control") as click, \
+             patch.object(api, "_daily_claim_observation") as scan:
+            api._wait_for_daily_surface(sb)
+        click.assert_not_called()
+        scan.assert_not_called()
+
+    def test_social_popup_during_confirmation_can_never_report_claimed(self):
+        sb = Mock()
+        with patch.object(api, "_current_state", return_value={"status": "promo"}), \
+             patch.object(api, "_click_rewards_control", return_value=True) as click, \
+             patch.object(api, "_daily_receipts") as scan:
+            result = api._wait_for_claim_result(sb, {}, timeout=0.5)
+        click.assert_called_once_with(sb, "dismiss")
+        self.assertEqual(result["status"], "unverified")
+        scan.assert_not_called()
+
+    def test_disabled_collect_is_not_enough_without_daily_lock(self):
+        observed = {"dailyRootCount": 1, "disabledCollectCount": 1,
+                    "dailyText": "Progressive Daily Bonus Collect"}
+        self.assertFalse(api._daily_unavailable(observed))
+        self.assertFalse(api._daily_unavailable(dict(observed, busy=True, dailyText="Already claimed")))
+        self.assertTrue(api._daily_unavailable(dict(observed, dailyText="Next reward in 17:42:55")))
+        with patch.object(api, "_current_state", return_value={"status": "rewards"}), \
+             patch.object(api, "_daily_receipts", return_value=set()), \
+             patch.object(api, "_daily_claim_observation", return_value=observed):
+            result = api._wait_for_claim_result(Mock(), {"dailyRootCount": 1, "enabledCollectCount": 1}, timeout=1.5)
+        self.assertEqual(result["status"], "unverified")
+
+    def test_explicit_daily_card_transition_confirms_one_shot_claim(self):
+        with patch.object(api, "_current_state", return_value={"status": "unavailable"}), \
+             patch.object(api, "_daily_receipts", return_value={"pre-existing receipt"}), \
+             patch.object(api, "_daily_claim_observation", return_value={
+                 "dailyRootCount": 1, "enabledCollectCount": 0,
+                 "dailyText": "Progressive Daily Bonus Today's bonus is claimed",
+             }):
+            outcome = api._wait_for_claim_result(Mock(), {
+                "dailyRootCount": 1, "enabledCollectCount": 1, "successSignatures": {"pre-existing receipt"},
+            }, timeout=1.5)
+        self.assertEqual(outcome["status"], "success")
+
+    def test_claim_attempt_is_native_and_not_retried(self):
+        sb = Mock()
+        target = Mock()
+        target.click.side_effect = RuntimeError("stale")
+        with patch.object(api, "_safe_js", side_effect=[True, target]) as scan, \
+             patch.object(api, "_rewards_dialog_open", return_value=True), \
+             patch.object(api, "_visible_checkout_detected", return_value=False):
+            self.assertFalse(api._click_daily_collect(sb))
+        self.assertEqual([c.args[2] for c in scan.call_args_list], ["daily-focus", "daily-target"])
+        target.click.assert_called_once()
+        sb.find_element.assert_not_called()
+        sb.js_click.assert_not_called()
+
+
+@unittest.skipUnless(CHROMIUM, "Chromium is required for rendered Sportzino fixtures")
+class RewardsDOMTests(unittest.TestCase):
+    def test_identical_collect_text_cannot_select_facebook_friendly(self):
+        js = r"""
+const f=document.querySelector('main');
+const make=(id,title,asset='',attrs='')=>'<section class="coin-store-free-rewards-row-item" '+attrs+'>'+
+  '<h3>'+title+'</h3>'+asset+'<p>20,000 GC + FREE 1.00 SC</p><button id="'+id+'">Collect</button></section>';
+const daily=make('daily','Progressive Daily Bonus');
+const facebook=make('facebook','Facebook Friendly','<img src="facebook-friendly.png" alt="">');
+const deceptive=make('deceptive','Progressive Daily Bonus','', 'data-sentry-component="FacebookFriendly"');
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const probe=(cards,overlay='')=>{
+    f.innerHTML='<section class="coin-store" role="dialog"><h2>Claim Free Rewards</h2><div>'+cards+'</div></section>'+overlay;
+    return [scan('daily').enabledCollectCount ?? null,scan('daily-target')?.id ?? null];
+};
+document.querySelector('pre').textContent=JSON.stringify([
+    probe(daily.replace('id="daily"','id="daily" class="is-disabled"')+facebook),
+    probe(daily+facebook),probe(facebook+daily),probe(facebook),probe(deceptive),
+    probe(daily+deceptive),probe(daily+make('other','Progressive Daily Bonus')),
+    probe(daily.replace('id="daily"','id="daily" disabled')+facebook),
+    probe(daily+facebook,'<div role="dialog" style="position:fixed;inset:0">Verify that you are human</div>'),
+    probe(daily+facebook,'<div style="position:fixed;inset:0;background:#001"></div>'),
+]);
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp, "sportzino-facebook.html")
+            path.write_text("<!doctype html><main></main><pre></pre><script>const FORM="
+                            + json.dumps(REWARDS_DOM) + ";\n" + js + "</script>")
+            output = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", path.as_uri()],
+                                    check=True, capture_output=True, text=True, timeout=30)
+        payload = json.loads(re.search(r"<pre>(.*?)</pre>", output.stdout, re.S)[1])
+        self.assertEqual(payload, [[0,None], [1,"daily"], [1,"daily"], [0,None], [0,None], [1,"daily"],
+                                   [2,None], [0,None], [None,None], [1,None]])
+
+    def test_store_top_reaches_lazy_rewards_without_clicking_paid_controls(self):
+        js = r"""
+const root=document.querySelector('main');
+root.innerHTML='<header><button>Coin Store</button></header><section class="coin-store" role="dialog">'+
+    '<div role="tablist"><button role="tab" id="packs" aria-selected="true">Store Packages</button>'+
+    '<button role="tab" id="free">Free Rewards</button></div>'+
+    '<div id="pane" style="height:280px;width:540px;overflow-y:auto">'+
+    '<h2>Special Offers</h2><h2>Store Packages</h2><button id="buy">BUY $14.99</button>'+
+    '<div style="height:340px"></div></div></section>';
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const stage=scan('observe').stage;
+const tab=scan('daily-tab')?.id;
+const area=document.querySelector('#pane');
+const moved=scan('daily-scroll');
+const scrolled=area.scrollTop>0;
+if(scrolled){
+    area.insertAdjacentHTML('beforeend','<section class="daily-bonus"><h3>Progressive Daily Bonus</h3><button>Collect</button></section>');
+}
+const mounted=scan('daily').enabledCollectCount;
+root.innerHTML='<dialog open>Payment method <div role="tablist"><button role="tab">Free Rewards</button></div></dialog>';
+const protectedState=scan('daily-scroll').stage;
+document.querySelector('pre').textContent=JSON.stringify([stage,tab,moved,scrolled,mounted,protectedState]);
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp, "sportzino-store-fold.html")
+            fixture.write_text("<!doctype html><meta charset=utf-8><main></main><pre></pre><script>"
+                               + "const FORM=" + json.dumps(REWARDS_DOM) + ";\n" + js + "</script>", encoding="utf-8")
+            proc = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", fixture.as_uri()],
+                                  check=True, capture_output=True, text=True, timeout=30)
+        results = re.search(r"<pre>(.*?)</pre>", proc.stdout, re.S)
+        self.assertTrue(results and results[1], proc.stderr)
+        self.assertEqual(json.loads(results[1]), ["rewards", "free", True, True, 1, "protected"])
+
+    def test_screenshot_layout_store_is_not_mail_and_reward_view_is_not_checkout(self):
+        js = r"""
+let root=document.querySelector('main');
+const header='<header><button id="inbox" aria-label="Inbox">✉</button> '+
+    '<div class="header-auth-coin-store-button-hide-on-mobile"><button id="store">Coin Store</button></div> '+
+    '<button>Add Friend</button><button aria-label="Menu">☰</button></header>';
+const banner='<article>NEW PLAYERS GET 20 FREE SPINS! WELCOME BONUS <button>Join Now!</button></article>';
+const offer='<div role="dialog"><h2>Limited time offer</h2><button>Play Now</button>'+
+    '<button id="close" aria-label="Close offer">×</button></div>';
+const inbox='<div class="inbox-panel" style="height:150px">Inbox<button id="close-mail" aria-label="Close inbox">×</button></div>';
+const store='<div class="coin-store" role="dialog"><h2>Coin Store</h2><button>Purchase store packs</button>'+
+    '<section data-testid="new-daily-bonus"><h3>Progressive Daily Bonus</h3><button>Collect</button></section></div>';
+const stage=(html,act='observe',host='sportzino.com',path='/')=>{
+    root.innerHTML=html;
+    const fn=new Function('location','return function(){'+FORM+'};');
+    const value=fn({hostname:host,protocol:'https:',port:'',pathname:path}).call({},act);
+    if(act==='daily') return value?.dailyText || null;
+    if(act==='receipts') return Array.isArray(value) ? value : [];
+    return value?.id || value?.stage || null;
+};
+// Screenshot recreation: artwork contains the offer heading; the X is a
+// sibling of a custom (non-ARIA) centered card, and the header remains visible.
+const deal='<div style="position:fixed;inset:0;background:#0008;z-index:2">'+
+    '<div style="position:absolute;top:125px;left:170px;width:350px;height:300px;background:#101040;color:white">'+
+    '<img alt="We’ve got a great deal for you"><p>Hall of Fame</p>'+
+    '<p>2,000,000 + FREE <img alt="SC"> 55</p><button id="buy">BUY $49.99</button></div>'+
+    '<button id="deal-x" style="position:absolute;top:95px;left:490px">×</button></div>';
+const noWords=deal.replace('<p>Hall of Fame</p>','');
+const icon=deal.replace(/<button id="deal-x"(.*?)>×<\/button>/,
+    '<div id="deal-x" class="offer-close-icon"$1><svg width="20" height="20"><path d="M 2 2 L 18 18 M 2 18 L 18 2" stroke="black"/></svg></div>');
+const ambiguous=deal.replace('</button></div>', '</button>'+
+    '<button aria-label="Close" style="position:absolute;top:95px;left:170px">×</button></div>');
+const blocking=deal+'<div role="dialog" style="position:fixed;inset:0;z-index:4">Please verify that you are human</div>';
+root.innerHTML=header+deal;
+const openDealFixture=e=>{
+    if(e.target.id==='deal-x') e.target.parentElement.remove();
+    if(e.target.id==='store') root.innerHTML=header+store;
+};
+document.addEventListener('click',openDealFixture);
+const evalActive=act=>new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'}).call({},act);
+evalActive('dismiss')?.click();
+const afterDismiss=evalActive('observe').stage;
+evalActive('store')?.click();
+const afterStore=evalActive('observe').stage;
+document.removeEventListener('click',openDealFixture);
+// Social promo art: exact screenshot CTA, both currencies, and corner X.
+const social='<div style="position:fixed;inset:0;background:#0008;z-index:2">'+
+    '<section style="position:absolute;top:145px;left:185px;width:430px;height:330px;background:#226;color:white">'+
+    '<img alt="Facebook"><h2>Want some extra coins?</h2>'+
+    '<p>Connect with account to get GC 20000 + SC 1.00 right away!</p>'+
+    '<button id="link-fb">Connect Account Now</button></section>'+
+    '<button id="social-x" style="position:absolute;top:126px;left:606px">×</button></div>';
+const decoratedSocial=social
+    .replace('<button id="link-fb">Connect Account Now</button>',
+      '<div><img alt="Facebook"><div><button id="link-fb">Connect Account Now</button></div></div>')
+    .replace('>×</button></div>',
+      '><svg width="24" height="24"><path d="M 18 6 L 6 18 M 6 6 L 18 18" stroke="white"></path></svg></button></div>');
+const receipt='<section role="dialog" style="position:fixed;top:160px;left:180px;z-index:4">'+
+    "Congratulations! You have received free GC and SC! <button>Start Playing</button></section>";
+const socialReceipt='<section role="status">Facebook connected: Daily Bonus successfully claimed</section>';
+let storeClicks=0, socialClicks=0, dismissals=0;
+root.innerHTML=header+social;
+root.addEventListener('click',e=>{
+    if(e.target.id==='link-fb') socialClicks++;
+    if(e.target.id==='social-x') {
+        dismissals++;
+        e.target.parentElement.remove();
+    }
+    if(e.target.id==='store') {
+        storeClicks++;
+        root.innerHTML=header+store+social;
+    }
+});
+evalActive('dismiss')?.click();
+evalActive('store')?.click();
+const reappeared=evalActive('observe').stage;
+evalActive('dismiss')?.click();
+const afterSocial=evalActive('observe').stage;
+const cases=[
+    stage(header+decoratedSocial,'dismiss'),stage(header+decoratedSocial,'store'),
+    afterDismiss,afterStore,
+    reappeared,afterSocial,[storeClicks,socialClicks,dismissals],
+    stage(header+social),stage(header+social,'dismiss'),stage(header+social,'store'),stage(header+social,'receipts'),
+    stage(header+store.replace('</section></div>', '</section>'+social+'</div>'),'dismiss'),
+    stage(header+store+receipt,'receipts'),stage(header+store+socialReceipt,'receipts'),
+    stage(header+store,'daily'),stage(header+'<div role="dialog"><h2>Daily Bonus</h2><button>Collect</button></div>','daily'),
+    stage(header+social+'<div role="alert">Please verify that you are human</div>','dismiss'),
+    stage(header+deal),stage(header+deal,'dismiss'),stage(header+deal,'store'),
+    stage(header+store+deal),stage(header+store+deal,'dismiss'),
+    stage(header+noWords,'dismiss'),stage(header+icon,'dismiss'),
+    stage(header+ambiguous,'dismiss'),stage(header+blocking,'dismiss'),
+    stage(header+deal.replace('Hall of Fame','Order summary'),'dismiss'),
+    stage(header+'<article>Hall of Fame <button>BUY $49.99</button><button>Close</button></article>','dismiss'),
+    stage(header+banner),stage(header+banner,'store'),
+    stage(header+offer,'observe'),stage(header+offer,'dismiss'),stage(header+offer,'store'),
+    stage(header+inbox,'dismiss'),stage(header+inbox,'store'),
+    stage(header+store),stage(header+store,'store'),
+    stage(header+'<div role="dialog">Order summary <input autocomplete="cc-number"></div>','store'),
+    stage(header+'<div role="dialog">Please verify that you are human</div>','dismiss'),
+    stage(header+'<div role="dialog">Just an unrecognized dialog <button>Close</button></div>','dismiss'),
+    stage(header,'store','offsite.example'),stage(header,'store','sportzino.com','/checkout'),
+    stage(header.replace('>Coin Store<','>Purchase Coins<'),'store'),
+];
+document.querySelector('pre').textContent=JSON.stringify(cases);
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp) / "sportzino-rewards.html"
+            fixture.write_text("<!doctype html><meta charset=utf-8><main></main><pre></pre><script>"
+                               + "const FORM=" + json.dumps(REWARDS_DOM) + ";\n" + js + "</script>", encoding="utf-8")
+            proc = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", fixture.as_uri()],
+                                  check=True, capture_output=True, text=True, timeout=30)
+        results = re.search(r"<pre>(.*?)</pre>", proc.stdout, re.S)
+        self.assertTrue(results and results[1], proc.stderr)
+        self.assertEqual(json.loads(results[1]), [
+            "social-x", None, "lobby", "rewards",
+            "promo", "rewards", [1, 0, 2],
+            "promo", "social-x", None, [],
+            "social-x",
+            ["Congratulations! You have received free GC and SC! Start Playing"], [],
+            "Progressive Daily Bonus Collect", None, "protected",
+            "promo", "deal-x", None, "promo", "deal-x", "deal-x", "deal-x",
+            None, "protected", None, None,
+            "lobby", "store", "promo", "close", None, "close-mail", None,
+            "rewards", None, "protected", "protected", None, "protected", "protected", None,
+        ])

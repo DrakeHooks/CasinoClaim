@@ -1,0 +1,322 @@
+"""Read-only DOM evidence for first-party Sportzino rewards navigation."""
+
+REWARDS_DOM = r"""
+const act=arguments[0];
+const visible=el=>{
+    if(!el || !el.getClientRects().length || el.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
+    for(let n=el;n && n!==document.body;n=n.parentElement){
+        const s=getComputedStyle(n);
+        if(s.visibility!=='visible' || s.display==='none' || Number(s.opacity)===0) return false;
+    }
+    return true;
+};
+const query=(root,sel)=>[...root.querySelectorAll(sel)];
+const clean=s=>(s||'').replace(/\s+/g,' ').trim();
+const words=el=>clean(el.innerText);
+const dailyTitle=/^(?:(?:progressive|serial) )?daily (?:bonus|rewards?|prize)[!.]?$/i;
+const labels=el=>[el.getAttribute('aria-label'),el.title,words(el)].map(clean).filter(Boolean);
+const controls='button,[role="button"]';
+const dialogs='dialog[open],[role="dialog"],[aria-modal="true"],[role="alertdialog"],.dialog-modal';
+const storeShell='.coin-store,.coin-store-content,.new-coin-store-dialog,.coin-store-modal,'+
+    '[data-testid="coin-store-modal"],[data-sentry-component="CoinStoreDialog"],[data-sentry-component="CoinStoreModal"]';
+const dailyCard='.daily-bonus,[class*="progressive-daily" i],[class*="serial-daily-bonus" i],'+
+    '.daily-bonus-box-wrap,[data-testid="new-daily-bonus"],[data-sentry-component="DailyBonusBox"]';
+const inbox='[class*="inbox-panel" i],[class*="inbox-modal" i],[class*="header-inbox" i],'+
+    '[data-sentry-component*="Inbox" i]';
+const atPoint=el=>{
+    const r=el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+};
+const buttonOK=el=>visible(el) && !el.disabled && el.getAttribute('aria-disabled')!=='true' &&
+    !el.closest('form,a') && !el.hasAttribute('formaction') &&
+    (!el.hasAttribute('type') || el.type==='button');
+if(location.protocol!=='https:' || (location.port && location.port!=='443') ||
+    !['sportzino.com','www.sportzino.com'].includes(location.hostname) ||
+    /\/(?:login|log-in|sign-?in|auth|connect|checkout|purchase|payment|deposit|cashier|redeem|play|game|sportsbook|verify|verification|blocked|accessdenied|captcha)(?:\/|$)/i.test(location.pathname))
+    return {stage:'protected'};
+const layers=query(document,dialogs).filter(visible);
+const stopCopy=/\b(?:order summary|payment (?:method|details|processing)|confirm (?:your )?(?:payment|purchase|redemption)|billing information|verify (?:that you are human|your (?:identity|location|account|age))|(?:human|identity|age|security|location) verification|access denied|responsible (?:gaming|play)|reality check|self.exclusion|session (?:has )?expired|sign in to your account)\b/i;
+const stops='#challenge-form,input[type="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-" i],'+
+    'iframe[src*="challenges.cloudflare.com" i],iframe[src*="hcaptcha.com" i],iframe[src*="/recaptcha/api2/anchor" i],'+
+    'iframe[title*="captcha" i],iframe[title*="security challenge" i],iframe[title*="payment" i],'+
+    '[data-testid="checkout-modal"],[data-testid="payment-modal"],[data-testid="verification-modal"]';
+if(query(document,stops).some(visible) || layers.some(el=>stopCopy.test(words(el).slice(0,3500))) ||
+    /^(?:just a moment|access denied|403 forbidden|request blocked|security verification)\b/i.test(document.title) ||
+    query(document,'h1,h2,[role="alert"]').some(el=>visible(el) && (stopCopy.test(words(el)) ||
+        /^(?:sorry, you (?:have been|are) blocked|you are unable to access|please verify)/i.test(words(el)))))
+    return {stage:'protected'};
+if(act==='wallet-guard') return {stage:'wallet-safe'};
+const inboxes=query(document,inbox).filter(el=>visible(el) && !el.matches('button,a,[role="button"]') &&
+    el.getBoundingClientRect().height>100 &&
+    (/\b(?:inbox|messages?|notifications?)\b/i.test(words(el).slice(0,500)) || el.matches('[class*="inbox-panel" i],[class*="inbox-modal" i]')));
+const panels=[...new Set([...layers,...query(document,storeShell).filter(visible)])];
+const storePath=/\/(?:coin[-_]?store|free[-_]?rewards)(?:\/|$)/i.test(location.pathname);
+if(storePath) panels.push(...query(document,'main,[role="main"]').filter(visible));
+const stores=panels.filter(el=>{
+    const copy=words(el).slice(0,2500);
+    const knownShell=el.matches(storeShell);
+    const headings=query(el,'h1,h2,h3,h4,[role="heading"],[class*="section-title" i]')
+        .slice(0,80).filter(visible).map(words);
+    const named=headings.some(line=>/^(?:coin store|(?:claim )?free rewards)$/i.test(line));
+    // The Coin Store can open at its paid-pack landing section before the
+    // Daily Bonus card mounts. These two exact headings identify that layout
+    // only inside the established store shell, not a random marketing modal.
+    const packages=headings.some(line=>/^special offers$/i.test(line)) &&
+        headings.some(line=>/^store packages$/i.test(line));
+    const daily=query(el,dailyCard).some(visible) || /\b(?:progressive )?daily bonus\b/i.test(copy);
+    return knownShell && (daily || named || packages || /\bclaim free rewards\b/i.test(copy)) ||
+        named && (daily || /\bclaim free rewards\b/i.test(copy)) ||
+        storePath && daily;
+});
+// Sportzino also renders offers in a custom portal with no dialog role.
+const promoShell='[class*="promo-modal" i],[class*="promotion-modal" i],'+
+    '[class*="offer-modal" i],[class*="offer-popup" i],[class*="promo-popup" i],'+
+    '[data-testid*="offer-modal" i],[data-sentry-component*="OfferModal" i]';
+const promoCopy=/\b(?:offers? ends? in|limited.time offer|promotional offer|promotion ends|special offer|welcome bonus|choose your wheel)\b/i;
+const dealCopy=/\b(?:hall of fame|(?:we.ve got a )?great deal for you|exclusive (?:coin )?(?:offer|deal))\b/i;
+const buyPack=/^buy\s*\$\s*[\d,.]+(?:\s*usd)?$/i;
+const socialCTA=/^(?:connect (?:my |your )?(?:facebook )?account(?: now)?|connect with facebook|link (?:your )?facebook(?: account)?)(?:[!.])?$/i;
+const socialCopy=/\b(?:want some extra coins|facebook|connect with (?:your )?(?:facebook )?account to get)\b/i;
+const socialHeading=/\bwant some extra coins\b/i;
+// Never use social marketing copy, CTA labels, amounts or notifications as a receipt.
+const unrelatedReward=/\b(?:facebook|social connect|extra coins|connect (?:with|account)|link (?:your )?(?:account|facebook)|google grab|purchase|checkout|unclaimed|failed to claim)\b/i;
+const assetCopy=el=>query(el,'img[alt],img[src],[role="img"][aria-label]').slice(0,20)
+    .map(img=>[img.getAttribute('alt'),img.getAttribute('aria-label'),img.getAttribute('src')].join(' ')).join(' ');
+const crossesStore=el=>stores.some(store=>el===store || el.contains(store));
+const inStore=el=>crossesStore(el) || stores.some(store=>store.contains(el));
+const portal=el=>{
+    for(let n=el,depth=0;n && n!==document.body && depth<10;n=n.parentElement,depth++){
+        if(n.matches(dialogs+','+promoShell) || getComputedStyle(n).position==='fixed') return true;
+    }
+    return false;
+};
+const boundary='header,nav,main,article,footer,[role="banner"]';
+const promos=new Set(layers.filter(el=>!inStore(el) && promoCopy.test(words(el).slice(0,2000))));
+const socials=new Set();
+for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(el).some(t=>socialCTA.test(t))).slice(0,24)){
+    for(let el=cta.parentElement,depth=0;el && el!==document.body && depth<8;el=el.parentElement,depth++){
+        if(el.matches(boundary) || el.querySelector(boundary) || crossesStore(el)) break;
+        const copy=words(el)+' '+assetCopy(el);
+        if(copy.length>1600 || stopCopy.test(copy)) break;
+        const rect=el.getBoundingClientRect();
+        // A Facebook icon inside the CTA isn't the popup boundary. Require
+        // distinct offer copy outside the CTA and the card-sized panel.
+        const outside=words(el).replace(words(cta),'');
+        const offer=socialHeading.test(outside) ||
+            socialCopy.test(copy) && /\b(?:extra coins|account to get|right away|free coins)\b/i.test(outside);
+        if(offer && rect.width>=175 && rect.height>=105 && portal(el)){
+            promos.add(el);
+            socials.add(el);
+            break;
+        }
+    }
+}
+for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(el).some(t=>buyPack.test(t))).slice(0,24)){
+    for(let el=cta.parentElement,depth=0;el && el!==document.body && depth<7;el=el.parentElement,depth++){
+        if(el.matches(boundary) || inStore(el)) break;
+        const copy=words(el);
+        if(copy.length>1600 || el.querySelector(boundary)) break;
+        if(portal(el) && (dealCopy.test(copy+' '+assetCopy(el)) || promoCopy.test(copy)) &&
+            !stopCopy.test(copy)){
+            promos.add(el);
+            break;
+        }
+    }
+}
+const closeText=/^(?:close(?: (?:dialog|modal|offer|promotion|inbox|messages|popup))?|dismiss(?: (?:offer|inbox|popup))?|no thanks|not now|[×✕✖x✗⨯])$/i;
+const closeMarker=/^(?:[\w]+[-_ ]|[\w]+(?=Close))*(?:close|dismiss)(?:[-_ ](?:btn|button|icon|modal|dialog|popup|offer)|Button|Icon|Btn)?$/i;
+const closeIcon=btn=>{
+    const svg=btn.querySelector('svg');
+    if(!svg) return false;
+    if(query(svg,'use').some(node=>/(?:^|[#_-])(?:xmark|close|dismiss|times)(?:$|[-_])/i.test(
+        node.getAttribute('href') || node.getAttribute('xlink:href') || ''))) return true;
+    const lines=query(svg,'line');
+    const coords=lines.map(line=>['x1','y1','x2','y2'].map(attr=>Number(line.getAttribute(attr))));
+    if(!coords.length){
+        const path=query(svg,'path').map(el=>el.getAttribute('d')||'').join(' ');
+        const parts=[...path.matchAll(/M\s*(-?[\d.]+)[ ,]+(-?[\d.]+)\s*(?:L\s*|[ ,]+)(-?[\d.]+)[ ,]+(-?[\d.]+)\s*/g)];
+        if(parts.map(p=>p[0]).join('').trim()!==path.trim()) return false;
+        coords.push(...parts.map(p=>p.slice(1).map(Number)));
+    }
+    if(coords.length!==2) return false;
+    for(const tuple of coords) if(tuple[0]>tuple[2]) tuple.push(...tuple.splice(0,2));
+    return coords.every(([x1,y1,x2,y2])=>Math.abs(x2-x1)>4 && Math.abs(y2-y1)>4) &&
+        coords[0][0]===coords[1][0] && coords[0][2]===coords[1][2] &&
+        coords[0][1]===coords[1][3] && coords[0][3]===coords[1][1];
+};
+const closeControls=controls+',[tabindex],[aria-label],[title],[data-testid],[data-sentry-component],[class*="close" i]';
+const unrelatedLayer=(btn,scope)=>layers.some(layer=>layer.contains(btn) && !layer.contains(scope));
+const rankedClose=new Map();
+for(const scope of (socials.size ? socials : [...promos,...inboxes])){
+    const surface=scope.getBoundingClientRect();
+    for(let root=scope,depth=0;root && root!==document.body && depth<6;root=root.parentElement,depth++){
+        if(depth && (inboxes.includes(scope) || root.matches(boundary) ||
+            root.querySelector(boundary) || (socials.has(scope) ? inStore(root) && !stores.some(store=>store.contains(root) && store!==root) : inStore(root)) ||
+            stopCopy.test(words(root).slice(0,3500)))) break;
+        for(const hit of query(root,closeControls).slice(0,200)){
+            const native=hit.closest(controls);
+            const btn=native && root.contains(native) ? native : hit;
+            if(!buttonOK(btn) || !atPoint(btn) || unrelatedLayer(btn,scope) ||
+                /\b(?:buy|pay|confirm|purchase|continue|verify|accept|agree|submit|join|play|claim|collect)\b/i.test(labels(btn).join(' '))) continue;
+            const iconLabel=btn.querySelector('svg title')?.textContent;
+            const explicit=[...labels(btn),clean(iconLabel)].some(t=>closeText.test(t));
+            const marker=[btn.id,btn.getAttribute('data-testid'),btn.getAttribute('data-sentry-component'),...btn.classList]
+                .some(t=>t && closeMarker.test(t));
+            const icon=socials.has(scope) && closeIcon(btn);
+            if(!explicit && !marker && !icon) continue;
+            const r=btn.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+            const corner=Math.min(Math.abs(x-surface.left),Math.abs(x-surface.right))<=56 &&
+                y>=surface.top-170 && y<=surface.top+64 && r.width<=72 && r.height<=72;
+            // A sibling X is accepted only near the verified card's top corner.
+            // In a custom portal a non-button icon additionally needs a close marker.
+            if(depth && !scope.contains(btn) && !corner) continue;
+            if(socials.has(scope) && !corner &&
+               ![...labels(btn),clean(iconLabel)].some(t=>/^(?:not now|no thanks)$/i.test(t))) continue;
+            if(!native && (!(marker || explicit || icon) || !corner || !portal(scope))) continue;
+            const score=(socials.has(scope)?32:0)+(scope.contains(btn)?16:0)+(explicit?8:0)+(marker?4:0)+(native?2:0)+(corner?1:0);
+            rankedClose.set(btn,Math.max(score,rankedClose.get(btn) || 0));
+        }
+    }
+}
+if(act==='dismiss'){
+    const best=Math.max(...rankedClose.values());
+    const choices=[...rankedClose].filter(([,score])=>score===best);
+    return choices.length===1 ? choices[0][0] : null;
+}
+if(act==="store" && (inboxes.length || promos.size || stores.length)) return null;
+const path=location.pathname;
+const closeCount=rankedClose.size;
+if(promos.size){
+    return {stage:'promo',kind:socials.size?'social-connect':'offer',closeCount,path};
+}
+if(inboxes.length) return {stage:'inbox',closeCount,path};
+const covered=layers.some(layer=>!inStore(layer) && atPoint(layer));
+const receiptSelector=dialogs+',[role="status"],[role="alert"],[class*="toast" i],[class*="notification" i],[class*="receipt" i]';
+const receiptCopy=/\b(?:daily (?:bonus|reward) (?:has been |was |is )?(?:successfully )?(?:claimed|collected)|successfully (?:claimed|collected) (?:your |the )?daily (?:bonus|reward)|congratulations[!.]? you have received free (?:gc and sc|sc and gc|gc|sc)\b)/i;
+if(act==='receipts'){
+    const receipts=query(document,receiptSelector).filter(el=>{
+        if(!visible(el)) return false;
+        const copy=words(el);
+        const compact=copy && copy.length<=800 && receiptCopy.test(copy) &&
+            !unrelatedReward.test(copy+' '+assetCopy(el)) && !stopCopy.test(copy) &&
+            !/\b(?:already (?:claimed|collected)|not (?:claimed|collected)|unable to claim|try again)\b/i.test(copy);
+        if(!compact) return false;
+        // A generic free-coins receipt must also have the observed Daily Bonus
+        // receipt CTA; an explicit Daily Bonus receipt needs no secondary CTA.
+        return /daily (?:bonus|reward)/i.test(copy) ||
+            query(el,controls).some(btn=>visible(btn) && labels(btn).some(t=>/^start playing$/i.test(t)));
+    });
+    return [...new Set(receipts.filter(el=>!receipts.some(other=>other!==el && el.contains(other))).map(words))];
+}
+if(stores.length){
+    // An unrelated overlay must not promote an underlying Coin Store to active.
+    if(covered) return {stage:'overlay',path};
+    const root=stores.find(store=>stores.every(other=>other.contains(store)));
+    if(!root) return {stage:'ambiguous',path};
+    if(act==='root') return root;
+    if(act==='daily-tab'){
+        const candidates=query(root,'[role="tab"],[role="tablist"] button').filter(btn=>buttonOK(btn) && atPoint(btn) &&
+            !btn.matches('[aria-selected="true"],[data-state="active"],.active') &&
+            labels(btn).some(t=>/^(?:free rewards|claim free rewards|daily bonus|daily rewards)$/i.test(t)) &&
+            !labels(btn).some(t=>/\b(?:purchase|checkout|payment|buy|spin|play|spin now)\b/i.test(t)));
+        return candidates.length===1 ? candidates[0] : null;
+    }
+    if(act==='daily-scroll'){
+        // A React store may lazily mount sections near its fold. Only scroll
+        // the confirmed store (never the page or an identified paid card).
+        const wrappers=[root,...query(root,'[class*="scroll" i],[class*="content" i],[role="tabpanel"],section,div').slice(0,180)];
+        const areas=wrappers.filter(el=>{
+            if(!visible(el) || !atPoint(el) || el.closest('[class*="package-card" i],[class*="offer-card" i]')) return false;
+            const rect=el.getBoundingClientRect(), overflow=getComputedStyle(el).overflowY;
+            return /^(?:auto|scroll)$/.test(overflow) && rect.width>=220 && rect.height>=140 &&
+                el.scrollHeight-el.clientHeight-el.scrollTop>3;
+        });
+        const scroll=areas.find(el=>areas.every(other=>el.contains(other)));
+        if(!scroll) return false;
+        const old=scroll.scrollTop;
+        scroll.scrollTop=Math.min(scroll.scrollHeight-scroll.clientHeight,old+Math.max(120,scroll.clientHeight*0.7));
+        return scroll.scrollTop>old;
+    }
+    if(['daily','daily-target','daily-focus'].includes(act)){
+        const collection=/^(?:collect|claim)(?: now| (?:daily )?(?:bonus|reward))?[!.]?$/i;
+        const tile='.coin-store-free-rewards-row-item,.coin-store-free-rewards-card,'+
+            '[class*="free-rewards-card" i],[data-sentry-component*="FreeRewardsCard" i],article';
+        const identity=el=>[el.id,el.getAttribute('class'),el.getAttribute('aria-label'),el.title,
+            ...['data-testid','data-tid','data-sentry-component','data-action','href','data-href'].map(k=>el.getAttribute(k))].join(' ');
+        const forbidden=/(?:facebook|social.?connect|social.?reward|fb[-_ ]friendly|google.?grab|oauth|checkout|purchase|buy now|extra coins|connect (?:with|account))/i;
+        const headingSelector='h1,h2,h3,h4,[role="heading"],span,p,div,[aria-label]';
+        const named=el=>labels(el).some(t=>dailyTitle.test(t));
+        const localProof=el=>named(el) || query(el,headingSelector).some(h=>visible(h) && named(h));
+        const blocked=el=>forbidden.test(identity(el)+' '+words(el)+' '+assetCopy(el)) ||
+            query(el,'img[src],use[href],a[href],[data-testid],[data-action]').slice(0,38).some(n=>
+                forbidden.test(identity(n)+' '+(n.getAttribute('src') || '')));
+        const isSafe=el=>visible(el) && !blocked(el) && !unrelatedReward.test(words(el)+' '+assetCopy(el));
+        const isCollect=el=>visible(el) && labels(el).some(t=>collection.test(t));
+        const owned=(btn,card)=>{
+            for(let n=btn;n && n!==card;n=n.parentElement){
+                if(forbidden.test(identity(n)) || n.matches(tile) && blocked(n)) return false;
+            }
+            const wrapper=btn.closest(tile);
+            return !wrapper || !root.contains(wrapper) || !blocked(wrapper);
+        };
+        const foundCards=new Set(query(root,dailyCard).filter(c=>isSafe(c) && localProof(c)));
+        for(const heading of query(root,headingSelector).filter(h=>visible(h) && named(h))){
+            for(let node=heading.parentElement,depth=0;node && node!==root && depth<7;node=node.parentElement,depth++){
+                const copy=words(node);
+                if(copy.length>800 || !isSafe(node)) break;
+                const own=query(node,controls).filter(isCollect);
+                if(own.length===1 || /\b(?:already (?:claimed|collected)|unavailable|next (?:daily )?(?:bonus|reward)|available in|come back tomorrow)\b/i.test(copy)){
+                    foundCards.add(node);break;
+                }
+                if(own.length>1 || node.matches(tile)) break;
+            }
+        }
+        // Prefer the innermost independently named card. An outer free-rewards
+        // lane can contain a Facebook card with an identical Collect button.
+        const bounded=[...foundCards].filter(c=>![...foundCards].some(other=>other!==c && c.contains(other) &&
+            (query(other,controls).some(isCollect) || /\b(?:claimed|unavailable|available in|come back)\b/i.test(words(other)))));
+        const buttons=[...new Set(bounded.flatMap(card=>query(card,controls).filter(b=>isCollect(b) && owned(b,card))))];
+        const enabled=buttons.filter(btn=>buttonOK(btn) && !btn.closest('[aria-busy="true"],[disabled],[aria-disabled="true"],[data-disabled="true"],.disabled,.is-disabled') &&
+            getComputedStyle(btn).pointerEvents!=='none');
+        if(act!=='daily'){
+            if(bounded.length!==1 || enabled.length!==1 || root.closest('[aria-busy="true"]')) return null;
+            const button=enabled[0];
+            if(act==='daily-focus'){
+                if(!atPoint(button)) button.scrollIntoView({block:'nearest',inline:'nearest'});
+                return true;
+            }
+            return atPoint(button) ? button : null;
+        }
+        const cards=bounded;
+        const busy=root.closest('[aria-busy="true"]') || cards.some(card=>card.closest('[aria-busy="true"]') ||
+            query(card,'[aria-busy="true"]').some(visible));
+        const empty=!cards.length && query(root,'[role="status"],h2,h3,p').some(el=>visible(el) &&
+            /^(?:no (?:free rewards|daily (?:bonuses|rewards)) (?:available|at this time)|there are no (?:free|daily) rewards(?: available)?)[!.]?$/i.test(words(el)));
+        return {dailyRootCount:cards.length,dailyText:cards.map(words).join(' | ').slice(0,500),
+            collectCount:buttons.length,enabledCollectCount:enabled.length,disabledCollectCount:buttons.length-enabled.length,
+            busy:!!busy,empty};
+    }
+    return {stage:'rewards',path};
+}
+const headers='header,nav,[role="banner"],[data-sentry-component="HeaderAuth"],[class*="header-auth" i],[class*="headerAuth" i]';
+const anchor='[class*="header-auth-coin-store-button" i],button[data-testid="coin-store-entry"],'+
+    '[data-sentry-component="HeaderCoinStoreButton"]';
+const matches=query(document,anchor+','+headers).flatMap(el=>
+    el.matches(anchor) ? [el] : query(el,controls+','+anchor).slice(0,100));
+const ranked=new Map();
+for(const hit of matches){
+    const targeted=hit.closest(anchor) || hit;
+    const inner=targeted.matches(controls) ? [] : query(targeted,controls).filter(visible);
+    if(inner.length>1 || (!inner.length && !targeted.matches(controls) && targeted.querySelector('a,form'))) continue;
+    const el=inner[0] || targeted;
+    if(!buttonOK(el) || !atPoint(el) || el.closest(dialogs+',article,footer,[class*="inbox" i]') ||
+        !labels(targeted).some(t=>/^(?:coin store|get coins|free coins|open coin store)$/i.test(t))) continue;
+    if(!targeted.matches(anchor) && !targeted.closest(headers)) continue;
+    ranked.set(el,targeted.matches(anchor) ? 2 : 1);
+}
+const top=Math.max(...ranked.values());
+const choices=[...ranked].filter(([,score])=>score===top);
+if(act==='store') return choices.length===1 && !layers.length ? choices[0][0] : null;
+return {stage:layers.length ? 'overlay' : choices.length===1 ? 'lobby' : choices.length ? 'ambiguous' : 'loading',
+    storeCount:choices.length,path};
+"""

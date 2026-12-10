@@ -8,6 +8,8 @@ import os
 import asyncio
 import discord
 from dotenv import load_dotenv
+from casino_credentials import read_login
+from balance_gatherer import checkpoint_wallet
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -18,7 +20,6 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException,
 # Config & Constants
 # ───────────────────────────────────────────────────────────
 load_dotenv()
-SMILESCASINO_CRED = os.getenv("SMILESCASINO")  # format "username:password"
 SITE_URL = "https://smilescasino.com"
 LOBBY_URL = "https://smilescasino.com/lobby"
 
@@ -61,11 +62,12 @@ def _is_logged_in(driver) -> bool:
 # 2) Login & then hand off to claim
 # ───────────────────────────────────────────────────────────
 async def smilescasino_casino(ctx, driver, channel):
-    if not SMILESCASINO_CRED:
+    credentials = read_login("SMILESCASINO")
+    if not credentials:
         await channel.send("Smiles Casino credentials not found in environment variables.")
         return
 
-    username, password = SMILESCASINO_CRED.split(":")
+    username, password = credentials.split(":", 1)
 
     # 2a) Navigate to site
     print("[Smiles Casino] Navigating to site…")
@@ -111,6 +113,7 @@ async def smilescasino_casino(ctx, driver, channel):
 # 3) Click Get Coins -> Click Daily Bonus -> Claim
 # ───────────────────────────────────────────────────────────
 async def claim_smilescasino_bonus(ctx, driver, channel):
+    checkpoint_wallet("smilescasino", driver)
     try:
         # 3a) Navigate to store
         print("[Smiles Casino] Reloading lobby.")

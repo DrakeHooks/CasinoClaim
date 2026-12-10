@@ -1,0 +1,194 @@
+/* Cupertino is an independent web adaptation of Apple's HIG: materials belong
+   to navigation, content surfaces stay solid, and type uses the OS font.
+   https://developer.apple.com/design/human-interface-guidelines/materials
+   https://developer.apple.com/design/human-interface-guidelines/typography */
+:root[data-theme="cupertino"],[data-palette="cupertino"] {
+  --theme-scheme:light;
+  --theme-canvas:#f2f3f6; --theme-paper:#fff; --theme-wash:#ebedf2;
+  --theme-line:#d9dce3; --theme-ink:#1d1d1f; --theme-muted:#4f5663;
+  --theme-accent:#005bbf; --theme-alternate:#426aa3; --theme-on-accent:#fff;
+  --theme-positive:#1b6543; --theme-negative:#a22332; --theme-warning:#784807;
+  --cc-navigation:#fefeff; --cc-nav-glass:#fefeffc9; --cc-nav-selection:#fff;
+  --cc-shadow:0 1px 2px #18264508,0 7px 24px #18264508;
+  --cc-toolbar-shadow:0 1px 2px #13295711,0 8px 28px #13295712;
+  --cc-wash:radial-gradient(ellipse 760px 370px at 52% -124px,#d8e8ff 0%,transparent 100%);
+}
+@media(prefers-color-scheme:dark) {
+  :root[data-theme="cupertino"] {
+    --theme-scheme:dark;
+    --theme-canvas:#16171b; --theme-paper:#222329; --theme-wash:#2b2d35;
+    --theme-line:#41434d; --theme-ink:#f5f5f7; --theme-muted:#b7bdca;
+    --theme-accent:#88c2ff; --theme-alternate:#a4b9d9; --theme-on-accent:#12243c;
+    --theme-positive:#7bdbac; --theme-negative:#ff9ca8; --theme-warning:#f6c87d;
+    --cc-navigation:#24262c; --cc-nav-glass:#24262cd9; --cc-nav-selection:#3c414d;
+    --cc-shadow:0 1px 2px #0004;
+    --cc-toolbar-shadow:0 1px 2px #0005,0 8px 30px #0004;
+    --cc-wash:radial-gradient(ellipse 760px 370px at 52% -124px,#232e47 0%,transparent 100%);
+  }
+}
+:root[data-theme="cupertino"][data-theme] {
+  --cc-native:-apple-system,BlinkMacSystemFont,system-ui,"Segoe UI",sans-serif;
+  --mono:ui-monospace,"SFMono-Regular",Consolas,monospace;
+  --theme-chart-1:#0071e3; --theme-chart-2:#2e8d86; --theme-chart-3:#7565d4;
+  --theme-chart-4:#4069a8; --theme-chart-5:#bf691b; --theme-chart-6:#569bb7;
+  --theme-chart-7:#916587; --theme-chart-8:#677989;
+  accent-color:var(--theme-accent);
+}
+:root[data-theme="cupertino"][data-dashboard-font="original"] {--interface:var(--cc-native)}
+:root[data-theme="cupertino"][data-dashboard-font="system"] {--interface:var(--cc-native)}
+[data-palette="cupertino"] {
+  background-image:linear-gradient(127deg,#f5f7fb 52%,#23262e 52%);
+}
+
+/* A single floating material layer; don't blur the pages or widget faces. */
+[data-theme="cupertino"] .workspace-page {
+  background:var(--cc-wash),var(--theme-canvas);
+  padding-block-start:14px;
+}
+[data-theme="cupertino"] .mast.shell {
+  position:sticky;
+  top:max(10px,env(safe-area-inset-top));
+  z-index:8;
+  min-height:56px;
+  padding:7px 16px;
+  border:1px solid var(--theme-line);
+  border-radius:19px;
+  background:var(--cc-navigation);
+  box-shadow:var(--cc-toolbar-shadow);
+}
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
+  [data-theme="cupertino"] .mast.shell {
+    background:var(--cc-nav-glass);
+    -webkit-backdrop-filter:blur(18px) saturate(1.25);
+    backdrop-filter:blur(18px) saturate(1.25);
+  }
+}
+[data-theme="cupertino"] .mast .brand {font-size:17px;font-weight:660;letter-spacing:-.029em}
+[data-theme="cupertino"] .mast .section-nav {
+  align-self:center;
+  align-items:center;
+  gap:2px;
+  width:max-content;
+  max-width:100%;
+  padding:3px;
+  border-radius:999px;
+  background:color-mix(in srgb,var(--theme-wash) 85%,transparent);
+}
+[data-theme="cupertino"] .section-nav a {
+  justify-content:center;
+  min-height:31px;
+  padding:4px 14px;
+  border:0;
+  border-radius:999px;
+  font-size:12px;
+  font-weight:550;
+}
+[data-theme="cupertino"] .section-nav a:hover {background:var(--theme-selected)}
+[data-theme="cupertino"] .section-nav a[aria-current] {
+  background:var(--cc-nav-selection);
+  color:var(--theme-ink);
+  font-weight:650;
+  box-shadow:0 1px 3px #0002;
+}
+[data-theme="cupertino"] .repo-link {border:0;padding:0;gap:1px}
+[data-theme="cupertino"] .repo-link a {border-radius:8px}
+[data-theme="cupertino"] .repo-link a:hover {background:var(--theme-selected)}
+[data-theme="cupertino"] .release {font-size:10px;letter-spacing:0}
+html[data-theme="cupertino"] {scroll-padding-top:93px}
+[data-theme="cupertino"] .dashboard-head,[data-theme="cupertino"] .workspace-page .ledger-intro {
+  padding-block:30px 13px;
+}
+[data-theme="cupertino"] .workspace-page h1 {
+  font-size:clamp(31px,4.1vw,52px);
+  font-weight:650;
+  line-height:1.08;
+  letter-spacing:-.043em;
+}
+[data-theme="cupertino"] #dateline {font-family:var(--interface);font-size:12px;font-weight:550}
+[data-theme="cupertino"] :is(.widget,.settings-panel) {
+  background:var(--theme-paper);
+  border-radius:18px;
+  box-shadow:var(--cc-shadow);
+}
+[data-theme="cupertino"] .widget-heading {min-height:48px}
+[data-theme="cupertino"] :is(.widget-heading h2,.workspace-page .ledger-section-head h2) {
+  font-size:17px;font-weight:650;letter-spacing:-.024em;line-height:1.25;
+}
+[data-theme="cupertino"] :is(.widget-heading>span,.widget-summary .metric .eyebrow,.viz-eyebrow,.viz-caption,.viz-bin-label) {
+  font-family:var(--interface);font-size:11px;
+}
+[data-theme="cupertino"] :is(.widget-summary .metric .value,.viz-ring-value,.viz-headline,
+  .projection-stat strong,.workspace-page .ledger .widget .ledger-summary-number,#bot-state) {
+  font-family:var(--interface);font-variant-numeric:tabular-nums;
+  font-weight:650;letter-spacing:-.036em;
+}
+[data-theme="cupertino"] :is(.widget-summary .metric:first-child .value,#bot-state,.viz-headline) {color:var(--ink)}
+[data-theme="cupertino"] :is(.viz-clock,.row-time,.timer,.viz-bin-count) {
+  font-family:var(--interface);font-variant-numeric:tabular-nums;
+}
+[data-theme="cupertino"] .api-rows :is(.row-time,.timer) {white-space:normal;line-height:1.2}
+[data-theme="cupertino"] .widget .row-title {font-size:13px;line-height:1.22}
+[data-theme="cupertino"] :is(.widget .site-filter input, input[type="text"], input[type="number"], input[type="search"],
+  input[type="date"],input[type="password"],select,textarea) {
+  background:var(--theme-wash);
+  border:1px solid var(--theme-line);
+  border-radius:8px;
+}
+[data-theme="cupertino"] :is(button.primary, .workbench-actions button,.entry-buttons button) {
+  border-radius:999px;
+  font-weight:600;
+}
+[data-theme="cupertino"] :is(.chart-views,.settings-jumps a,.status-chip) {border-radius:999px}
+[data-theme="cupertino"] .chart-views button {border-radius:999px;padding-inline:9px;min-height:25px}
+[data-theme="cupertino"] .viz-bin-button {border-radius:10px}
+[data-theme="cupertino"] .log-row[data-level="critical"] .log-level {
+  color:var(--theme-negative);
+  background:color-mix(in srgb,var(--theme-negative) 13%,var(--theme-paper));
+}
+[data-theme="cupertino"] dialog {
+  background:var(--theme-paper);
+  border:1px solid var(--theme-line);
+  border-radius:20px;
+  box-shadow:0 18px 64px #0004;
+}
+[data-theme="cupertino"] dialog::backdrop {background:#14182370}
+[data-theme="cupertino"] .dialog-header h2 {font-size:21px;font-weight:650;letter-spacing:-.028em}
+[data-theme="cupertino"] :focus-visible {outline:2px solid var(--theme-accent);outline-offset:3px}
+
+@media(max-width:720px) {
+  html[data-theme="cupertino"] {scroll-padding-top:126px}
+  [data-theme="cupertino"] .workspace-page {padding-block-start:8px}
+  [data-theme="cupertino"] .mast.shell {
+    top:6px;gap:3px 8px;padding:6px 10px 8px;min-height:0;border-radius:16px;
+  }
+  [data-theme="cupertino"] .mast .section-nav {
+    grid-area:2 / 1 / 3 / 3;
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+    justify-self:stretch;width:auto;
+  }
+  [data-theme="cupertino"] .mast .section-nav a {min-height:36px;padding:2px;font-size:11px}
+  [data-theme="cupertino"] :is(.dashboard-head,.workspace-page .ledger-intro) {padding-block:20px 8px}
+  [data-theme="cupertino"] .workspace-page h1 {font-size:clamp(29px,8vw,43px)}
+  [data-theme="cupertino"] .workbench {gap:12px}
+}
+@media(pointer:coarse) {
+  [data-theme="cupertino"] .mast .section-nav a,
+  [data-theme="cupertino"] .scheduler-body .runner-buttons button {min-height:44px}
+  [data-theme="cupertino"] .scheduler-body .runner-buttons button {min-width:44px}
+}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more),(forced-colors:active) {
+  [data-theme="cupertino"] .mast.shell {
+    background:var(--cc-navigation);
+    backdrop-filter:none;-webkit-backdrop-filter:none;
+  }
+  [data-theme="cupertino"] .workspace-page {background:var(--theme-canvas)}
+}
+@media(prefers-contrast:more) {
+  :root[data-theme="cupertino"][data-theme] {
+    --theme-line:var(--theme-muted);
+    --theme-subline:var(--theme-muted);
+  }
+}
+@media(forced-colors:active) {
+  [data-theme="cupertino"] .section-nav a[aria-current] {outline:1px solid Highlight}
+}
