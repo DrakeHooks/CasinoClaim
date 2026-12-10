@@ -1804,6 +1804,9 @@ def _capture_sportzino_wallet(driver, *, checkpoint=None, before_claim=False):
     if state == "conflict":
         _emit_wallet_event("wallet_conflicting", "sportzino")
         return state
+    if state == "social-overlay":
+        _emit_wallet_event("wallet_sportzino_social_overlay", "sportzino")
+        return state
     values = _valid_amounts({"balance": amount})
     if "balance" not in values:
         return "fallback"

@@ -50,6 +50,17 @@ class RewardsFlowTests(unittest.TestCase):
         self.assertEqual(scan.call_count, 2)
         sb.open.assert_not_called()
 
+    def test_waits_for_daily_collect_to_enable_even_with_other_collect_visible(self):
+        sb = Mock()
+        disabled = {"dailyRootCount": 1, "enabledCollectCount": 0, "disabledCollectCount": 1}
+        enabled = dict(disabled, enabledCollectCount=1, disabledCollectCount=0)
+        with patch.object(api, "_rewards_stage", return_value="rewards"), \
+             patch.object(api, "_daily_claim_observation", side_effect=[disabled] * 30 + [enabled]) as scan, \
+             patch.object(api, "_click_rewards_control") as click:
+            api._wait_for_daily_surface(sb)
+        self.assertEqual(scan.call_count, 31)
+        click.assert_not_called()
+
     def test_late_gate_stops_the_daily_scan(self):
         sb = Mock()
         with patch.object(api, "_rewards_stage", return_value="protected"), \
@@ -124,6 +135,7 @@ const probe=(cards,overlay='')=>{
     return [scan('daily').enabledCollectCount ?? null,scan('daily-target')?.id ?? null];
 };
 document.querySelector('pre').textContent=JSON.stringify([
+    probe(daily.replace('id="daily"','id="daily" class="is-disabled"')+facebook),
     probe(daily+facebook),probe(facebook+daily),probe(facebook),probe(deceptive),
     probe(daily+deceptive),probe(daily+make('other','Progressive Daily Bonus')),
     probe(daily.replace('id="daily"','id="daily" disabled')+facebook),
@@ -138,7 +150,7 @@ document.querySelector('pre').textContent=JSON.stringify([
             output = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", path.as_uri()],
                                     check=True, capture_output=True, text=True, timeout=30)
         payload = json.loads(re.search(r"<pre>(.*?)</pre>", output.stdout, re.S)[1])
-        self.assertEqual(payload, [[1,"daily"], [1,"daily"], [0,None], [0,None], [1,"daily"],
+        self.assertEqual(payload, [[0,None], [1,"daily"], [1,"daily"], [0,None], [0,None], [1,"daily"],
                                    [2,None], [0,None], [None,None], [1,None]])
 
     def test_store_top_reaches_lazy_rewards_without_clicking_paid_controls(self):
@@ -228,6 +240,11 @@ const social='<div style="position:fixed;inset:0;background:#0008;z-index:2">'+
     '<p>Connect with account to get GC 20000 + SC 1.00 right away!</p>'+
     '<button id="link-fb">Connect Account Now</button></section>'+
     '<button id="social-x" style="position:absolute;top:126px;left:606px">×</button></div>';
+const decoratedSocial=social
+    .replace('<button id="link-fb">Connect Account Now</button>',
+      '<div><img alt="Facebook"><div><button id="link-fb">Connect Account Now</button></div></div>')
+    .replace('>×</button></div>',
+      '><svg width="24" height="24"><path d="M 18 6 L 6 18 M 6 6 L 18 18" stroke="white"></path></svg></button></div>');
 const receipt='<section role="dialog" style="position:fixed;top:160px;left:180px;z-index:4">'+
     "Congratulations! You have received free GC and SC! <button>Start Playing</button></section>";
 const socialReceipt='<section role="status">Facebook connected: Daily Bonus successfully claimed</section>';
@@ -250,6 +267,7 @@ const reappeared=evalActive('observe').stage;
 evalActive('dismiss')?.click();
 const afterSocial=evalActive('observe').stage;
 const cases=[
+    stage(header+decoratedSocial,'dismiss'),stage(header+decoratedSocial,'store'),
     afterDismiss,afterStore,
     reappeared,afterSocial,[storeClicks,socialClicks,dismissals],
     stage(header+social),stage(header+social,'dismiss'),stage(header+social,'store'),stage(header+social,'receipts'),
@@ -284,7 +302,7 @@ document.querySelector('pre').textContent=JSON.stringify(cases);
         results = re.search(r"<pre>(.*?)</pre>", proc.stdout, re.S)
         self.assertTrue(results and results[1], proc.stderr)
         self.assertEqual(json.loads(results[1]), [
-            "lobby", "rewards",
+            "social-x", None, "lobby", "rewards",
             "promo", "rewards", [1, 0, 2],
             "promo", "social-x", None, [],
             "social-x",

@@ -40,6 +40,24 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(read_sportzino_wallet(driver, pause=lambda _: None), (None, "fallback"))
         sc.click.assert_not_called()
 
+    def test_late_facebook_popup_is_closed_before_switching_and_reading(self):
+        driver, close, sc, gc = Mock(), Mock(), Mock(), Mock()
+        driver.execute_script.side_effect = [
+            {"state": "social-overlay", "dismiss": close},
+            {"state": "ready", "active": "gc", "switchable": sc},
+            *[{"state": "ready", "active": "sc", "amount": 1.65, "switchable": gc}] * 4,
+        ]
+        self.assertEqual(read_sportzino_wallet(driver, allow_display_switch=True, pause=lambda _: None), (1.65, "ready"))
+        close.click.assert_called_once_with()
+        sc.click.assert_called_once_with()
+        gc.click.assert_called_once_with()
+
+    def test_unrecognized_close_does_not_resume_wallet_guessing(self):
+        driver = Mock()
+        driver.execute_script.return_value = {"state": "social-overlay", "dismiss": None}
+        self.assertEqual(read_sportzino_wallet(driver, allow_display_switch=True, pause=lambda _: None),
+                         (None, "social-overlay"))
+
     def test_gate_appearing_after_switch_stops_and_does_not_restore_through_gate(self):
         driver, sc = Mock(), Mock()
         driver.execute_script.side_effect = [
@@ -84,7 +102,18 @@ const compact='<nav><div>'+gc.replace('data-sentry-component="BalanceSwitcherBut
       .replace('<span>1.00</span>','<span>1.65</span>')
       .replace('data-sentry-component="BalanceSwitcherButton"','')+'</div></nav>';
 const one='<nav>'+sc.replace('<span>1.00</span>','<span>1.65</span>')+'</nav>';
+const collapsed='<header><div>'+
+    '<button id="compact-gc" class="balance-switcher-button-gc">'+
+    '<span class="balance-switcher-button-number-count-up">266,978,650</span></button>'+
+    '<button id="compact-sc" class="balance-switcher-button-fc" aria-label="SC"></button>'+
+    '</div><button>Coin Store</button></header>';
+const floating='<header><button>Coin Store</button></header>'+
+    '<div class="relocated">'+gc.replace('class="balance-switcher-button ', 'class="')+
+    sc.replace('class="balance-switcher-button ', 'class="')+'</div>'+ad;
 const cases=[
+    probe(collapsed),probe(floating),probe(floating.replace('Coin Store','Help')),
+    probe(page.replace('button-fc balance-switcher-button-can-grow','button-fc')
+        .replace('>266,945,650<','>GC<')),
     probe(page),probe(gold),probe(page+modal),probe(gold+modal),probe(changed),
     probe(page.replace('<span>1.00</span>', '<span>1.00</span><span>2.00</span>')),
     probe(page.replace('header','article').replace('</header>','</article>')),
@@ -105,6 +134,8 @@ document.querySelector('pre').textContent=JSON.stringify(cases);
         results = re.search(r"<pre>(.*?)</pre>", proc.stdout, re.S)
         self.assertTrue(results and results[1], proc.stderr)
         self.assertEqual(json.loads(results[1]), [
+            ["ready", "gc", None, "compact-sc"], ["ready", "sc", 1, "gc"],
+            ["fallback", None, None, None], ["ready", "sc", 1, "gc"],
             ["ready", "sc", 1, "gc"], ["ready", "gc", None, "sc"],
             ["ready", "sc", 1, None], ["ready", "gc", None, None],
             ["ready", "sc", 1.19, "other-gc"],

@@ -4,8 +4,11 @@ REWARDS_DOM = r"""
 const act=arguments[0];
 const visible=el=>{
     if(!el || !el.getClientRects().length || el.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
-    const s=getComputedStyle(el);
-    return s.visibility==='visible' && s.display!=='none' && Number(s.opacity)>0;
+    for(let n=el;n && n!==document.body;n=n.parentElement){
+        const s=getComputedStyle(n);
+        if(s.visibility!=='visible' || s.display==='none' || Number(s.opacity)===0) return false;
+    }
+    return true;
 };
 const query=(root,sel)=>[...root.querySelectorAll(sel)];
 const clean=s=>(s||'').replace(/\s+/g,' ').trim();
@@ -74,6 +77,7 @@ const dealCopy=/\b(?:hall of fame|(?:we.ve got a )?great deal for you|exclusive 
 const buyPack=/^buy\s*\$\s*[\d,.]+(?:\s*usd)?$/i;
 const socialCTA=/^(?:connect (?:my |your )?(?:facebook )?account(?: now)?|connect with facebook|link (?:your )?facebook(?: account)?)(?:[!.])?$/i;
 const socialCopy=/\b(?:want some extra coins|facebook|connect with (?:your )?(?:facebook )?account to get)\b/i;
+const socialHeading=/\bwant some extra coins\b/i;
 // Never use social marketing copy, CTA labels, amounts or notifications as a receipt.
 const unrelatedReward=/\b(?:facebook|social connect|extra coins|connect (?:with|account)|link (?:your )?(?:account|facebook)|google grab|purchase|checkout|unclaimed|failed to claim)\b/i;
 const assetCopy=el=>query(el,'img[alt],img[src],[role="img"][aria-label]').slice(0,20)
@@ -81,7 +85,7 @@ const assetCopy=el=>query(el,'img[alt],img[src],[role="img"][aria-label]').slice
 const crossesStore=el=>stores.some(store=>el===store || el.contains(store));
 const inStore=el=>crossesStore(el) || stores.some(store=>store.contains(el));
 const portal=el=>{
-    for(let n=el,depth=0;n && n!==document.body && depth<6;n=n.parentElement,depth++){
+    for(let n=el,depth=0;n && n!==document.body && depth<10;n=n.parentElement,depth++){
         if(n.matches(dialogs+','+promoShell) || getComputedStyle(n).position==='fixed') return true;
     }
     return false;
@@ -94,7 +98,13 @@ for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(
         if(el.matches(boundary) || el.querySelector(boundary) || crossesStore(el)) break;
         const copy=words(el)+' '+assetCopy(el);
         if(copy.length>1600 || stopCopy.test(copy)) break;
-        if(portal(el) && socialCopy.test(copy)){
+        const rect=el.getBoundingClientRect();
+        // A Facebook icon inside the CTA isn't the popup boundary. Require
+        // distinct offer copy outside the CTA and the card-sized panel.
+        const outside=words(el).replace(words(cta),'');
+        const offer=socialHeading.test(outside) ||
+            socialCopy.test(copy) && /\b(?:extra coins|account to get|right away|free coins)\b/i.test(outside);
+        if(offer && rect.width>=175 && rect.height>=105 && portal(el)){
             promos.add(el);
             socials.add(el);
             break;
@@ -115,14 +125,33 @@ for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(
 }
 const closeText=/^(?:close(?: (?:dialog|modal|offer|promotion|inbox|messages|popup))?|dismiss(?: (?:offer|inbox|popup))?|no thanks|not now|[×✕✖x✗⨯])$/i;
 const closeMarker=/^(?:[\w]+[-_ ]|[\w]+(?=Close))*(?:close|dismiss)(?:[-_ ](?:btn|button|icon|modal|dialog|popup|offer)|Button|Icon|Btn)?$/i;
-const closeControls=controls+',[aria-label],[title],[data-testid],[data-sentry-component],[class*="close" i]';
+const closeIcon=btn=>{
+    const svg=btn.querySelector('svg');
+    if(!svg) return false;
+    if(query(svg,'use').some(node=>/(?:^|[#_-])(?:xmark|close|dismiss|times)(?:$|[-_])/i.test(
+        node.getAttribute('href') || node.getAttribute('xlink:href') || ''))) return true;
+    const lines=query(svg,'line');
+    const coords=lines.map(line=>['x1','y1','x2','y2'].map(attr=>Number(line.getAttribute(attr))));
+    if(!coords.length){
+        const path=query(svg,'path').map(el=>el.getAttribute('d')||'').join(' ');
+        const parts=[...path.matchAll(/M\s*(-?[\d.]+)[ ,]+(-?[\d.]+)\s*(?:L\s*|[ ,]+)(-?[\d.]+)[ ,]+(-?[\d.]+)\s*/g)];
+        if(parts.map(p=>p[0]).join('').trim()!==path.trim()) return false;
+        coords.push(...parts.map(p=>p.slice(1).map(Number)));
+    }
+    if(coords.length!==2) return false;
+    for(const tuple of coords) if(tuple[0]>tuple[2]) tuple.push(...tuple.splice(0,2));
+    return coords.every(([x1,y1,x2,y2])=>Math.abs(x2-x1)>4 && Math.abs(y2-y1)>4) &&
+        coords[0][0]===coords[1][0] && coords[0][2]===coords[1][2] &&
+        coords[0][1]===coords[1][3] && coords[0][3]===coords[1][1];
+};
+const closeControls=controls+',[tabindex],[aria-label],[title],[data-testid],[data-sentry-component],[class*="close" i]';
 const unrelatedLayer=(btn,scope)=>layers.some(layer=>layer.contains(btn) && !layer.contains(scope));
 const rankedClose=new Map();
-for(const scope of [...promos,...inboxes]){
+for(const scope of (socials.size ? socials : [...promos,...inboxes])){
     const surface=scope.getBoundingClientRect();
-    for(let root=scope,depth=0;root && root!==document.body && depth<4;root=root.parentElement,depth++){
+    for(let root=scope,depth=0;root && root!==document.body && depth<6;root=root.parentElement,depth++){
         if(depth && (inboxes.includes(scope) || root.matches(boundary) ||
-            root.querySelector(boundary) || (socials.has(scope) ? crossesStore(root) : inStore(root)) ||
+            root.querySelector(boundary) || (socials.has(scope) ? inStore(root) && !stores.some(store=>store.contains(root) && store!==root) : inStore(root)) ||
             stopCopy.test(words(root).slice(0,3500)))) break;
         for(const hit of query(root,closeControls).slice(0,200)){
             const native=hit.closest(controls);
@@ -133,7 +162,8 @@ for(const scope of [...promos,...inboxes]){
             const explicit=[...labels(btn),clean(iconLabel)].some(t=>closeText.test(t));
             const marker=[btn.id,btn.getAttribute('data-testid'),btn.getAttribute('data-sentry-component'),...btn.classList]
                 .some(t=>t && closeMarker.test(t));
-            if(!explicit && !marker) continue;
+            const icon=socials.has(scope) && closeIcon(btn);
+            if(!explicit && !marker && !icon) continue;
             const r=btn.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
             const corner=Math.min(Math.abs(x-surface.left),Math.abs(x-surface.right))<=56 &&
                 y>=surface.top-170 && y<=surface.top+64 && r.width<=72 && r.height<=72;
@@ -142,8 +172,8 @@ for(const scope of [...promos,...inboxes]){
             if(depth && !scope.contains(btn) && !corner) continue;
             if(socials.has(scope) && !corner &&
                ![...labels(btn),clean(iconLabel)].some(t=>/^(?:not now|no thanks)$/i.test(t))) continue;
-            if(!native && (!(marker || explicit) || !corner || !portal(scope))) continue;
-            const score=(scope.contains(btn)?16:0)+(explicit?8:0)+(marker?4:0)+(native?2:0)+(corner?1:0);
+            if(!native && (!(marker || explicit || icon) || !corner || !portal(scope))) continue;
+            const score=(socials.has(scope)?32:0)+(scope.contains(btn)?16:0)+(explicit?8:0)+(marker?4:0)+(native?2:0)+(corner?1:0);
             rankedClose.set(btn,Math.max(score,rankedClose.get(btn) || 0));
         }
     }
@@ -246,7 +276,7 @@ if(stores.length){
         const bounded=[...foundCards].filter(c=>![...foundCards].some(other=>other!==c && c.contains(other) &&
             (query(other,controls).some(isCollect) || /\b(?:claimed|unavailable|available in|come back)\b/i.test(words(other)))));
         const buttons=[...new Set(bounded.flatMap(card=>query(card,controls).filter(b=>isCollect(b) && owned(b,card))))];
-        const enabled=buttons.filter(btn=>buttonOK(btn) && !btn.closest('[aria-busy="true"],[disabled],[aria-disabled="true"]') &&
+        const enabled=buttons.filter(btn=>buttonOK(btn) && !btn.closest('[aria-busy="true"],[disabled],[aria-disabled="true"],[data-disabled="true"],.disabled,.is-disabled') &&
             getComputedStyle(btn).pointerEvents!=='none');
         if(act!=='daily'){
             if(bounded.length!==1 || enabled.length!==1 || root.closest('[aria-busy="true"]')) return null;

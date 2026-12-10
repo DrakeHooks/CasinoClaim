@@ -44,6 +44,7 @@ EVENTS = {
     "wallet_protected": ("DEBUG", "Balance gatherer", "Skipped wallet scan: the browser is on a protected or different site page."),
     "wallet_check": ("DEBUG", "Balance gatherer", "Wallet scan started."),
     "wallet_sportzino_header_missing": ("DEBUG", "Sportzino", "No stable SC reading before Coin Store; will check again after the run."),
+    "wallet_sportzino_social_overlay": ("WARNING", "Sportzino", "Wallet scan stopped: the Facebook offer stayed open."),
     "wallet_sportzino_precheck": ("DEBUG", "Sportzino", "Checking the signed-in SC header before opening Coin Store."),
     "wallet_sportzino_before": ("INFO", "Sportzino", "Saved the signed-in SC balance before checking the Daily Bonus."),
     "wallet_sportzino_after": ("INFO", "Sportzino", "Saved the SC balance after checking the Daily Bonus."),

@@ -1164,13 +1164,13 @@ def _rewards_dialog_open(sb: SB) -> bool:
 
 
 def _wait_for_daily_surface(sb: SB):
-    """Wait for hydration; recover one lobby reset without reloading."""
+    """Wait for the daily control to enable; recover one lobby reset."""
     previous = None
     revisited = False
     store_idle = 0
     used_daily_tab = False
     scroll_budget = 6
-    for _ in range(28):
+    for _ in range(40):
         state = _rewards_stage(sb)
         previous = _log_rewards_stage(sb, state, previous)
         if state == "protected":
