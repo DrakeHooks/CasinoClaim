@@ -3,7 +3,7 @@
 // Apply before first paint. Preferences are local to this browser and origin.
 (() => {
   const key = 'casinoclaim.appearance.v1';
-  const themes = new Set(['original', 'system', 'dark', 'graphite', 'dracula', 'nord',
+  const themes = new Set(['original', 'system', 'cupertino', 'dark', 'graphite', 'dracula', 'nord',
     'gruvbox', 'tokyo-night', 'catppuccin', 'one-dark', 'solarized-dark', 'github-dark',
     'rose', 'latte', 'solarized-light', 'paper', 'ocean', 'lavender', 'high-contrast',
     'hot-pink', 'pink-terminal', 'strawberry-milk', 'cloud-study', 'moss-station',
@@ -67,6 +67,8 @@
     const choices = [...panel.querySelectorAll('input[name="dashboard-theme"]')];
     renderControls = () => {
       font.value = state.font;
+      font.options[0].textContent = state.theme === 'cupertino'
+        ? 'Theme default (Apple system font)' : 'Original (Helvetica + IBM Plex Mono)';
       motion.hidden = state.theme !== 'rain-glass-live';
       pause.checked = state.rainPaused;
       for (const choice of choices) choice.checked = choice.value === state.theme;

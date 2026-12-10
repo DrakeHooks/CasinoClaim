@@ -106,6 +106,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertIn(b'/appearance.js', body)
                 self.assertIn(b'/appearance.css', body)
+                self.assertIn(b'/cupertino.css', body)
                 self.assertIn("font-src 'self'", headers["Content-Security-Policy"])
         status, _, stylesheet = self.request("GET", "/appearance.css")
         self.assertEqual(status, 200)
@@ -118,6 +119,16 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(headers["Content-Type"], "font/woff2")
                 self.assertEqual(binary[:4], b"wOF2")
         self.assertEqual(self.request("GET", "/appearance.js", header=False)[0], 401)
+
+    def test_cupertino_uses_the_system_font_without_packaged_apple_assets(self):
+        self.assertEqual(self.request("GET", "/cupertino.css", header=False)[0], 401)
+        status, headers, css = self.request("GET", "/cupertino.css")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Type"].startswith("text/css"))
+        self.assertIn(b"-apple-system", css)
+        self.assertNotIn(b"@font-face", css)
+        self.assertNotIn(b"url(", css)
+        self.assertIn(b'prefers-reduced-transparency:reduce', css)
 
     def test_rain_glass_assets_are_local_and_authenticated(self):
         for resource, mime in (("/rain-glass.js", "text/javascript"), ("/rain-glass.css", "text/css")):

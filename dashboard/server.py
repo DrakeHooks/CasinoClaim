@@ -39,6 +39,7 @@ STATIC_DIR = Path(__file__).with_name("static")
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/cupertino.css": ("cupertino.css", "text/css; charset=utf-8"),
     "/appearance.css": ("appearance.css", "text/css; charset=utf-8"),
     "/appearance.js": ("appearance.js", "text/javascript; charset=utf-8"),
     "/rain-glass.js": ("rain-glass.js", "text/javascript; charset=utf-8"),

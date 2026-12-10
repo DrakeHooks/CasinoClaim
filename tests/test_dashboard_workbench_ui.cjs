@@ -351,7 +351,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
 
     await page.waitForSelector('.appearance-panel:not([hidden])');
     assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');
-    assert.equal((await page.$$('[name=dashboard-theme]')).length, 30);
+    assert.equal((await page.$$('[name=dashboard-theme]')).length, 31);
     assert.equal((await page.$$('#dashboard-font option')).length, 10);
     const paletteIssues = await page.evaluate(() => {
       function luminance(hex) {
@@ -400,6 +400,37 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
     await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'light'}]);
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'original');
+    await page.select('#dashboard-font', 'original');
+    await page.click('label:has([value=cupertino])');
+    assert.match(await page.$eval('body', e=>getComputedStyle(e).fontFamily), /-apple-system.*system-ui/);
+    assert.equal(await page.$eval('html',e=>getComputedStyle(e).colorScheme),'light');
+    assert.equal(await page.$eval('body',e=>getComputedStyle(e).backgroundColor),'rgb(242, 243, 246)');
+    assert.notEqual(await page.$eval('.mast',e=>getComputedStyle(e).backdropFilter),'none');
+    for (const route of ['/', '/redemptions', '/settings']) {
+      await page.goto(origin + route, {waitUntil:'networkidle0'});
+      assert.equal(await page.$eval('html',e=>e.dataset.theme),'cupertino');
+      assert.equal(await page.$eval('.section-nav a[aria-current]',e=>e.getAttribute('href')),route);
+      assert.equal(await page.$eval('.mast',e=>getComputedStyle(e).position),'sticky');
+      if(route==='/' && process.env.CUPERTINO_SHOT)
+        await page.screenshot({path:process.env.CUPERTINO_SHOT+'-desktop.png'});
+    }
+    await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'dark'}]);
+    await page.waitForFunction(()=>getComputedStyle(document.documentElement).colorScheme==='dark');
+    assert.equal(await page.$eval('body',e=>getComputedStyle(e).backgroundColor),'rgb(22, 23, 27)');
+    // The navigation remains operable and fits with browser/device text scaling.
+    await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
+    await page.goto(origin, {waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('.section-nav a',e=>e.getBoundingClientRect().height>=44),true);
+    assert.equal(await page.$eval('html',e=>e.scrollWidth<=e.clientWidth),true);
+    assert.equal(await page.$eval('.widget',e=>getComputedStyle(e).backdropFilter),'none');
+    if(process.env.CUPERTINO_SHOT)
+      await page.screenshot({path:process.env.CUPERTINO_SHOT+'-mobile.png'});
+    await page.setViewport({width:1300,height:930,isMobile:false,hasTouch:false});
+    await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'light'}]);
+    await page.goto(origin + '/settings', {waitUntil:'networkidle0'});
+    await page.select('#dashboard-font','inter');
+    assert.match(await page.$eval('body',e=>getComputedStyle(e).fontFamily),/^Inter,/);
+    assert.equal(mutations.length,apiWrites);
     await page.click('label:has([value=rose])');
     assert.equal(await page.$eval('body', e => getComputedStyle(e).backgroundColor), 'rgb(253, 243, 247)');
     await page.click('label:has([value=hot-pink])');
