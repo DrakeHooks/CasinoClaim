@@ -68,7 +68,16 @@ def read_funrize_page_countdown(driver):
 
 
 def read_funrize_modal_countdown(driver):
+    if locked := _observe_locked_streak(driver):
+        return locked[0]
     return pick_funrize_timer(_surface(driver, "modal").get("timers"))
+
+
+def _observe_locked_streak(driver):
+    view = _surface(driver, "streak")
+    if view.get("state") == "locked" and (timer := pick_funrize_timer(view.get("timers"))):
+        return timer, time.monotonic()
+    return None
 
 
 def _observe_popup_unlock(driver):
@@ -392,7 +401,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
     visited = _reward_route(driver) == "promotions"
     dismissed = set()
     pre_dispatch_retries = 0
-    for _ in range(48):
+    for attempt in range(48):
         route = _reward_route(driver)
         if visited or route != "off-site":
             if await _report_access_stop(driver, channel):
@@ -422,17 +431,31 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             break
         if kind in {"daily", "overlay"}:
             popup_unlock = _observe_popup_unlock(driver) or popup_unlock
+        receipts = _receipt_signatures(view)
+        if before is not None and receipts - before:
+            await _confirmed_collect(driver, channel, vanish=vanish, prior=popup_unlock)
+            return
+
+        # This calendar can be screenshot-visible while the generic popup
+        # classifier calls it an overlay or clear. Probe before navigating.
+        if (route != "off-site" and state in {"idle", "overlay", "claimed", "pending"} and
+                (attempt % 4 == 0 or not visited)):
+            if locked := _observe_locked_streak(driver):
+                timer = _remaining(locked)
+                if timer:
+                    checkpoint_wallet("funrize", driver)
+                    print("[Funrize] Daily Rewards streak locked; reporting the observed unlock.")
+                    record_claim_countdown("funrize", timer)
+                    await channel.send("Funrize Daily Bonus Unavailable.")
+                    await channel.send(f"Next Funrize Bonus Available in: {timer}")
+                    return
+
         if not visited and state not in {"collect", "collect-scroll", "claimed", "pending", "ambiguous", "overlay"}:
             _remember_screenshot(driver)
             driver.get(STORE_URL)
             visited = True
             await asyncio.sleep(0.35)
             continue
-
-        receipts = _receipt_signatures(view)
-        if before is not None and receipts - before:
-            await _confirmed_collect(driver, channel, vanish=vanish, prior=popup_unlock)
-            return
         if route == "promotions" and vanish is None:
             vanish = _observe_vanish(driver, ("page",))
         if before is not None and kind == "clear" and state in {"idle", "claimed"}:
@@ -536,6 +559,8 @@ async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=No
         popup = _surface(driver, "popup")
         if popup.get("state") in {"daily", "overlay"}:
             popup_unlock = _observe_popup_unlock(driver) or popup_unlock
+        if attempt % 4 == 0:
+            popup_unlock = _observe_locked_streak(driver) or popup_unlock
         if state == "claimed" or _receipt_signatures(view) - seen:
             emit_casino_event("fun_reward_receipt", "funrize")
             await _confirmed_collect(driver, channel, vanish=vanish, prior=popup_unlock)

@@ -181,7 +181,7 @@ const sentry='input[autocomplete="one-time-code"],input[autocomplete^="cc-" i],'
     'input[type="file"],iframe[title*="captcha" i],iframe[title*="challenge" i],iframe[title*="payment" i],'+
     'iframe[src*="challenges.cloudflare.com" i],#challenge-form';
 const restricted=/\b(?:access denied|you have been blocked|verify (?:that )?you are human|captcha|security (?:check|verification)|(?:age|identity|location|account|phone|email) verification|verify (?:your )?(?:identity|account|age|location|email|phone)|verification (?:code|required)|confirm (?:your )?(?:age|identity|location)|(?:allow|enable) (?:location access|location services|geolocation)|responsible (?:gaming|play)|self.exclusion|reality check|updated terms|session (?:has )?expired|order summary|payment (?:method|details)|billing address|confirm (?:your )?(?:purchase|redemption)|checkout)\b/i;
-const passive=['wallet','page','modal','evidence'].includes(req);
+const passive=['wallet','page','modal','streak','evidence'].includes(req);
 const safetyShown = e => passive ? rendered(e) : visible(e);
 const safetyPanels = passive ? [...new Set([...surfaces,...query(document,popupSel).filter(rendered)])].slice(0,50) : surfaces;
 if (query(document,sentry).some(safetyShown) ||
@@ -195,6 +195,95 @@ if(req==='evidence') return {state:'safe'};
 if(loginRoute || query(document,'input[type="password"]').some(safetyShown) ||
     req!=='wallet' && all(document,'header button,header a,[role="banner"] button,.top-fixed button').some(e=>
         /^(?:log ?in|sign in)$/i.test(name(e)))) return {state:'login'};
+// Read the weekly streak cards independently of the claim/promotion classifier.
+// The title can be artwork and a locked week does not have a "Today" marker.
+if(req==='streak'){
+    const dayRx=/^day\s*([1-7])$/i;
+    const tagRx=/^log\s*in daily\b.{0,65}\b(?:guaranteed free rewards?|free daily rewards?)\b/i;
+    const unlockRx=/^unlocks?\s+in\s*:?\s*/i;
+    const clockRx=/^(?:\d{1,2}\s*:\s*[0-5]?\d\s*:\s*[0-5]?\d|\d{1,2}\s*h(?:ours?)?\s*[0-5]?\d\s*m(?:in(?:ute)?s?)?\s*[0-5]?\d\s*s(?:ec(?:ond)?s?)?)$/i;
+    const copy=e=>[text(e),clean(e.getAttribute('aria-label'))];
+    const leaves=(root,rx)=>query(root,'span,div,p,small,strong,b,em,output,time,label,[aria-label]')
+        .filter(e=>visible(e) && copy(e).some(t=>t.length<=120 && rx.test(t)));
+    const shown=e=>{
+        const b=e.getBoundingClientRect();
+        return b.width>0 && b.height>0 && e.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));
+    };
+    const hits=[];
+    for(const tag of leaves(document,tagRx).filter(e=>text(e).length<=120 && shown(e)).slice(0,16)){
+        for(let panel=tag.parentElement,depth=0;panel && panel!==document.body && depth<12;panel=panel.parentElement,depth++){
+            if(panel.matches('main,header,nav,footer') || panel.querySelector('main,header,nav,footer')) break;
+            const back=all(panel,'button,a,[role="button"],span,div')
+                .some(e=>copy(e).some(t=>/^back to (?:the )?game[!.]?$/i.test(t)) && shown(e));
+            if(!back) continue;
+            // A visible active collect control outweighs a future tile's clock.
+            if(all(panel,'button,a,[role="button"]').some(e=>
+                !e.closest(':disabled,[aria-disabled="true"],.disabled') &&
+                (modalCollect(e) || openLabel.test(name(e)) || /^claim$/i.test(name(e))))) break;
+            const days=new Map();
+            for(const node of leaves(panel,dayRx).filter(shown)){
+                const day=Number(copy(node).map(t=>dayRx.exec(t)).find(Boolean)?.[1]);
+                if(!days.has(day)) days.set(day,[]);
+                days.get(day).push(node);
+            }
+            if(days.size<3) break;
+            const priorClaimed=day=>{
+                for(const node of days.get(day)||[]){
+                    for(let e=node.parentElement,i=0;e && e!==panel && i<6;e=e.parentElement,i++){
+                        if([...days].some(([n,labels])=>n!==day && labels.some(label=>e.contains(label)))) break;
+                        if(leaves(e,/^claimed[!.]?$/i).some(shown)) return true;
+                    }
+                }
+                return false;
+            };
+            const tileTimers=[];
+            for(const [day,nodes] of days){
+                if(days.has(day-1) && !priorClaimed(day-1)) continue;
+                if(day>1 && !days.has(day-1)) continue;
+                for(const node of nodes){
+                    for(let tile=node.parentElement,i=0;tile && tile!==panel && i<7;tile=tile.parentElement,i++){
+                        if([...days].some(([n,labels])=>n!==day && labels.some(label=>tile.contains(label)))) break;
+                        const clocks=new Set();
+                        for(const label of leaves(tile,unlockRx).filter(shown)){
+                            for(let line=label,j=0;line && tile.contains(line) && j<5;line=line.parentElement,j++){
+                                // Read a full timer, including when digits and units are separate spans.
+                                const parts=[...line.childNodes].map(n=>n.nodeType===3?n.textContent:
+                                    visible(n)?text(n):'').filter(Boolean);
+                                const chunks=[...copy(line),clean(parts.join(' ')),clean(parts.join(''))];
+                                if(line===label.parentElement){
+                                    const after=[];
+                                    for(let n=label.nextElementSibling;n && after.length<9;n=n.nextElementSibling){
+                                        if(!visible(n)) continue;
+                                        const t=text(n);
+                                        if(unlockRx.test(t)) break;
+                                        if(t) after.push(t);
+                                    }
+                                    for(let k=1;k<=after.length;k++){
+                                        chunks.push('Unlocks in '+after.slice(0,k).join(''));
+                                    }
+                                }
+                                for(const chunk of chunks){
+                                    if(!unlockRx.test(chunk)) continue;
+                                    const value=chunk.replace(unlockRx,'').replace(/\s+/g,'');
+                                    if(clockRx.test(value)) clocks.add(value);
+                                }
+                                if(clocks.size) break;
+                            }
+                        }
+                        if(clocks.size){
+                            for(const value of clocks) tileTimers.push({day,text:value,rank:20});
+                            break;
+                        }
+                    }
+                }
+            }
+            hits.push(...tileTimers);
+            break;
+        }
+    }
+    const days=new Set(hits.map(x=>x.day));
+    return days.size===1 ? {state:'locked',timers:hits} : {state:'missing'};
+}
 const samples=e=>{
     const b=e.getBoundingClientRect(), x=Math.max(b.left,0), y=Math.max(b.top,0);
     const w=Math.min(b.right,innerWidth)-x, h=Math.min(b.bottom,innerHeight)-y;

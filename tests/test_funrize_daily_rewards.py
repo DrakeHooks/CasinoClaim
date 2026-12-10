@@ -18,6 +18,49 @@ CHROMIUM = os.environ.get("BALANCE_CHROMIUM") or shutil.which("chromium")
 
 @unittest.skipUnless(CHROMIUM, "Rendered fixtures require Chromium")
 class FunrizeDailyRewardsDOM(unittest.TestCase):
+    def test_locked_streak_without_a_text_heading_or_today_marker(self):
+        script = r"""
+const f=document.querySelector('#fixture');
+const tile=(n,body)=>'<article><span>Day '+n+'</span>'+body+'</article>';
+const clock='<section><strong>Unlocks in:</strong><output><span>0</span><span>2</span>'+
+    '<span>H</span><span>3</span><span>2</span><span>M</span><span>1</span><span>6</span><span>S</span></output></section>';
+const popup='<section class="panel"><img alt="" src="art.png"><p>Log in daily — get guaranteed free rewards</p>'+
+    '<div class="grid">'+[1,2,3].map(n=>tile(n,'<b>Claimed</b>')).join('')+tile(4,clock)+
+    tile(5,'<b>Secret Box</b>')+tile(6,'<b>7</b>')+tile(7,'<b>10 Free Plays</b>')+
+    '</div><button>BACK TO THE GAME</button></section>';
+const scan=(html,action='streak')=>{
+    f.innerHTML='<main><p>Adventure Map</p><div>Unlocks in: 09 H 35 M 15 S</div></main>'+html;
+    return new Function('location','return function(){'+SCRIPT+'};')(
+      {protocol:'https:',port:'',hostname:'funrize.com',pathname:'/lobby'})(action);
+};
+document.querySelector('#result').textContent=JSON.stringify({
+    oldClaim:scan(popup,'claim'), locked:scan(popup),
+    active:scan(popup.replace('</button>','</button><button>Collect</button>')),
+    hidden:scan(popup.replace(clock,'<div hidden>'+clock+'</div>')),
+    competing:scan(popup.replace('</output>','</output><b>Unlocks in: 09:12:14</b>')),
+    guarded:scan(popup+'<div role="dialog"><h1>Verify your identity</h1></div>'),
+    obscured:scan(popup+'<div style="position:fixed;inset:0;z-index:99;background:black"></div>'),
+    marketing:scan(popup.replace('guaranteed free rewards','premium rewards')),
+});
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            page = Path(folder) / "streak.html"
+            page.write_text(
+                '<!doctype html><meta charset=utf-8><style>.panel{position:fixed;top:10%;left:22%;width:54%;'
+                'background:#682891;color:white;padding:25px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}'
+                'article{height:72px}.grid output{display:block}.grid output span{display:inline-block}</style>'
+                '<div id=fixture></div><pre id=result></pre><script>const SCRIPT='
+                + json.dumps(FUNRIZE_SURFACE) + ';' + script + '</script>', encoding="utf-8")
+            output = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", page.as_uri()],
+                                    check=True, capture_output=True, text=True, timeout=30)
+        values = json.loads(re.search(r'<pre id="result">(.*?)</pre>', output.stdout, re.S)[1])
+        self.assertIn(values["oldClaim"]["state"], {"idle", "overlay"})
+        self.assertEqual(values["locked"]["state"], "locked")
+        self.assertEqual(pick_funrize_timer(values["locked"]["timers"]), "02:32:16")
+        self.assertEqual(values["guarded"]["state"], "protected")
+        for key in ("active", "hidden", "competing", "obscured", "marketing"):
+            self.assertIsNone(pick_funrize_timer(values[key].get("timers")), key)
+
     def test_screenshot_overlay_claim_candidate_today_proof_and_wallet(self):
         template = r"""
 const target=document.querySelector('#fixture');
@@ -174,6 +217,24 @@ class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
         countdown = "02:32:18" if popup_only else "03:50:29"
         self.assertEqual(trace,["click","Funrize Daily Bonus Claimed!" if verified else "unverified",
                                 "timer",f"Next Funrize Bonus Available in: {countdown}","wallet"])
+
+    async def test_visible_locked_popup_reports_unavailable_not_unverified(self):
+        driver = Mock(current_url=api.SITE_URL)
+        channel = Mock(send=AsyncMock())
+        fixtures = dict(popup={"state":"clear"}, claim={"state":"idle"},
+                        streak={"state":"locked","timers":[{"rank":20,"text":"02H32M16S"}]})
+        with (patch.object(api, "_surface", side_effect=lambda _, stage: fixtures[stage]),
+              patch.object(api, "_report_access_stop", new_callable=AsyncMock, return_value=False),
+              patch.object(api, "record_claim_countdown") as sink,
+              patch.object(api, "checkpoint_wallet") as wallet,
+              patch.object(api, "_send_unverified", new_callable=AsyncMock) as unverified):
+            await api.funrize_flow(None,driver,channel)
+        driver.get.assert_not_called()
+        wallet.assert_called_once_with("funrize", driver)
+        unverified.assert_not_awaited()
+        sink.assert_called_once_with("funrize", "02:32:16")
+        self.assertEqual([call.args[0] for call in channel.send.await_args_list],
+                         ["Funrize Daily Bonus Unavailable.", "Next Funrize Bonus Available in: 02:32:16"])
 
     async def test_existing_modal_claim_reports_before_timer_and_wallet(self):
         await self.run_scenario(True)
