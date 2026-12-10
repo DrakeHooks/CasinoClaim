@@ -1175,7 +1175,7 @@ def configure_claim_countdown_sink(sink):
 def record_claim_countdown(site, value, *, kind="unlock"):
     """Save a normalized timer from an explicitly supported casino module."""
     sink = _claim_countdown_sink
-    if not sink or site not in {"yaycasino", "funrize", "scarletsands"}:
+    if not sink or site not in {"yaycasino", "funrize", "scarletsands", "rollingriches"}:
         return
     if kind != "unlock" and (kind != "expiry" or site != "funrize"):
         return
