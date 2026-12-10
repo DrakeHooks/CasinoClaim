@@ -9,6 +9,7 @@
 from balance_gatherer import checkpoint_wallet, record_claim_countdown
 from rollingriches_countdown import ROLLING_RICHES_COUNTDOWN, RichesCountdown
 import os
+from pathlib import Path
 import time
 import asyncio
 import tempfile
@@ -70,14 +71,32 @@ XPATH_CLAIM_BTN = (
 
 COUNTDOWN_XPATH = "/html/body/div/div[3]/div/div[1]/div[3]/div[3]/div[1]/div/div[3]/div/div/div[2]"
 
-DAILY_BONUS_ICON     = os.environ.get("DAILY_BONUS_ICON",     "daily_bonus_icon.png")
-RR_CLAIM_TEMPLATE    = os.environ.get("RR_CLAIM_TEMPLATE",    "rr_claim_btn.png")
-RR_FINAL_TEMPLATE    = os.environ.get("RR_FINAL_TEMPLATE",    "rr_final_claim.png")
+_MODULE_DIR = Path(__file__).resolve().parent
+_TEMPLATE_DIR = _MODULE_DIR / "assets" / "rollingriches"
+
+
+def _template_path(env_key, filename):
+    bundled = str(_TEMPLATE_DIR / filename)
+    override = os.environ.get(env_key)
+    if override is None:
+        return bundled
+    if override:
+        # Keep existing custom paths, but accept a previous bundled filename
+        # in an .env carried forward from before the asset move.
+        path = Path(override)
+        if path in (Path(filename), _MODULE_DIR / filename) and not path.is_file():
+            return bundled
+    return override
+
+
+DAILY_BONUS_ICON     = _template_path("DAILY_BONUS_ICON", "daily_bonus_icon.png")
+RR_CLAIM_TEMPLATE    = _template_path("RR_CLAIM_TEMPLATE", "rr_claim_btn.png")
+RR_FINAL_TEMPLATE    = _template_path("RR_FINAL_TEMPLATE", "rr_final_claim.png")
 TEMPLATE_THRESHOLD   = float(os.environ.get("DAILY_BONUS_THRESHOLD", "0.60"))  # relaxed
 
 # Popup templates + thresholds
-RR_POPUP_TEMPLATE      = os.environ.get("RR_POPUP_TEMPLATE",      "rr_popup1.png")
-RR_POPUPCLOSE_TEMPLATE = os.environ.get("RR_POPUPCLOSE_TEMPLATE", "rr_popup1close.png")
+RR_POPUP_TEMPLATE      = _template_path("RR_POPUP_TEMPLATE", "rr_popup1.png")
+RR_POPUPCLOSE_TEMPLATE = _template_path("RR_POPUPCLOSE_TEMPLATE", "rr_popup1close.png")
 POPUP_DETECT_THRESHOLD = float(os.environ.get("POPUP_DETECT_THRESHOLD", "0.80"))
 POPUP_CLOSE_THRESHOLD  = float(os.environ.get("POPUP_CLOSE_THRESHOLD",  "0.80"))
 
