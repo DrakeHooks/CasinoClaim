@@ -1,5 +1,20 @@
-# Casino Claim 🎰
-Never miss a casino bonus again! A discord app for claiming social casino bonuses.
+# CasinoClaim
+
+A self-hosted Discord bot and private web dashboard for checking and collecting supported social casino bonuses.
+
+[Quick start](#installation) · [Supported casinos](#supported-casinos) · [Discord setup](discordBot.md) · [Deployment guide](dashboard/DEPLOY.md)
+
+## Private web dashboard
+
+![CasinoClaim dashboard showing account and redeemable balances, scheduler controls, and upcoming unlocks](docs/dashboard-preview.webp)
+
+*CasinoClaim running with sample data in the Ocean theme.*
+
+- **Balances and unlocks:** See recorded account and redeemable SC separately. Edit balances manually, or let supported integrations record them. See the next 24 hours of observed unlocks.
+- **Bot controls:** Start, pause, or stop scheduled checks, restart the bot, review recent logs, and edit its schedule from Settings. Discord commands still work.
+- **Your workspace:** Move, resize, and pin panels, choose a theme, and log purchases and redemptions in a separate manual ledger. The dashboard does not submit transactions.
+
+The dashboard is optional and designed for private access.
 
 <p>
 <img src="https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54"/>
@@ -14,55 +29,69 @@ Never miss a casino bonus again! A discord app for claiming social casino bonuse
 </p>
 
 
-# About 
-Casino Claim is a discord bot for claiming social casino bonuses. The bot will automatically claim your bonus, provide a countdown for the next, and authenticate if needed.
+## Installation
 
+**New install:** Install Git and [Docker with Compose](https://docs.docker.com/compose/install/). The published container targets **Linux amd64**; the dashboard needs Compose **2.24.4+**. These steps use the `testing` branch and image intentionally. If you already run CasinoClaim, use the [existing-install guide](dashboard/DEPLOY.md#enable-the-dashboard-on-an-existing-install) instead of cloning a second copy.
 
-# DISCLAIMER 
-I am not responsible for any financial loss or gain incurred with the use of this tool. I have no relationship with any business or website. This tool is for educational purposes only and is provided as is with no warranty.
+### 1. Clone the project and set up Discord
 
+Run these on the computer that will host the bot:
 
-# Having an Issue? 
-For direct support, feature/casino requests, and community access, please sponsor me below and I will help you on Discord (exclusive to Sponsors and Contributors only).
-
-
-[![Sponsor](https://img.shields.io/badge/sponsor-30363D?style=for-the-badge&logo=GitHub-Sponsors&logoColor=white)](https://github.com/sponsors/DrakeHooks)
-[![ko-fi](https://img.shields.io/badge/Ko--fi-F16061?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/drakehooks)
-
-
-# Acknowledgement 
-This program is heavily inspired by auto-rsa from Nelson Dane. Go check it out and give it a star here: https://github.com/NelsonDane/auto-rsa
-
-
-# Installation 
-1. Install `git` for your operating system. Then, install `docker` and `docker-compose` for your operating system. You can follow this guide to install docker and docker-compose: https://docs.docker.com/get-docker/ Note: If you are using Windows, I strongly recommend docker desktop for Windows.
-
-2. Clone this repository and cd into it:
-```bash
-git clone https://github.com/DrakeHooks/CasinoClaim.git
+```sh
+git clone --branch testing https://github.com/DrakeHooks/CasinoClaim.git
 cd CasinoClaim
 ```
-3. Create a discord bot and invite it to your server. You can follow this guide to create a discord bot: [guide](discordBot.md)
 
-4. Create the .env file in the root directory of the project by editing the .env.example file and add the following:
-    1. Add `DISCORD_TOKEN` and `DISCORD_CHANNEL` to your `.env` file.
-    2. Add your casino login credentials by editing the .env.example file. After editing, rename the file to .env and save. 
-5. run `docker compose up -d`
-6. The Bot should now appear in Discord and start the 24 hour loop.
+[Create a Discord bot and invite it to your server](discordBot.md). Keep its token and the target channel ID handy.
 
+### 2. Create your private settings file
 
-# Usage 🎰🤖
-The bot is designed to check most casinos automatically in 2-hour intervals, with commands to check status of bonus. Some casinos only check once every 24 hours, but this can be changed with `!config` command.`!start` and `!stop` will start and stop the main loop. Running `!help` at any time provides the available commands. `!cleardatadir` command is useful for sites giving location issues, as well as sites you need to re-authenticate with.
+```sh
+umask 077
+mkdir -p dashboard-secrets
+test -e dashboard-secrets/.env || cp .env.example dashboard-secrets/.env
+```
 
+On the host, open **`dashboard-secrets/.env`** in a text editor. Fill in `DISCORD_TOKEN` and `DISCORD_CHANNEL`, then add these dashboard settings:
 
-# Config File
-To keep your config file persistent across container updates, bind mount the config file in docker-compose.yml 
+```dotenv
+DASHBOARD_USERNAME=admin
+DASHBOARD_PASSWORD=
+DASHBOARD_ORIGIN=http://127.0.0.1:8787
+```
 
-volumes:
-  - ./config.toml:/app/config.toml
+Set a unique password of at least 16 characters (20+ recommended). Leave casino logins blank for now, or fill in only the sites you want to use. You can enter supported site credentials later in the dashboard. Never commit or share the secrets file.
 
+### 3. Start the bot and open the dashboard
 
-# Supported Casinos ✅
+```sh
+docker compose -f docker-compose.yml -f docker-compose.dashboard.yml up -d --no-deps casino-bot
+```
+
+Open [http://127.0.0.1:8787](http://127.0.0.1:8787) **on the bot host** and sign in. This starts only the bot; it does not start Watchtower. The dashboard overlay binds the web UI to loopback and removes the base file’s VNC port. For a remote host, [use an SSH forward](dashboard/DEPLOY.md#open-the-dashboard-from-another-computer) rather than exposing either port.
+
+<details>
+<summary>Discord only, without the dashboard</summary>
+
+Copy `.env.example` to `.env` in the project directory, and put your Discord and site settings in that file instead. Before starting the base Compose service, remove its `ports` entry if you do not need VNC. If you do need it, change the mapping to `127.0.0.1:5900:5900` and access it locally or through SSH. VNC is not authenticated by default.
+
+```sh
+docker compose up -d --no-deps casino-bot
+```
+
+</details>
+
+## Usage 🎰🤖
+
+Check **Settings** in the dashboard for Discord connection status and the active schedule. In Discord, use `!help` for commands, `!start` / `!stop` for the scheduler, or a per-site command from the table below. Scheduled intervals vary by site and are not a promise of when the next reward becomes available.
+
+## Config File
+
+The standard Compose file already mounts `./config`. It holds scheduler settings in `config.toml` and, if enabled, dashboard state in `dashboard-state.json`. Back up that directory and keep a separate private backup of your active `.env` or `dashboard-secrets/.env`. Keep the same checkout and Compose project when updating so the bot also keeps its browser profile volume. See the [deployment guide](dashboard/DEPLOY.md) for remote access, backups, and optional updates.
+
+<a id="supported-casinos-"></a>
+
+## Supported Casinos
 
 **Bot support:** **Auto** runs scheduled checks and also accepts the listed Discord command; the interval is the default check frequency, not the site's reset time. **Command only** runs on demand. ✓ means the bot can report the site's countdown when it can read it. The bot attempts the listed claim; it doesn't redeem prizes or collect separate promo links, welcome offers, or VIP perks.
 
@@ -125,7 +154,22 @@ These are listed separately for a known access issue, a sourced advisory, missin
 | LuckyLand Slots | `!luckyland` | Legacy login only; no claim | — | [U.S. operations ended](https://media.ark.org/ag/2026-11-04-VGW-Complaint.pdf#page=1) | — | — | — |
 
 
-# Support 🔮 
+# DISCLAIMER
+I am not responsible for any financial loss or gain incurred with the use of this tool. I have no relationship with any business or website. This tool is for educational purposes only and is provided as is with no warranty.
+
+
+# Having an Issue?
+For direct support, feature/casino requests, and community access, please sponsor me below and I will help you on Discord (exclusive to Sponsors and Contributors only).
+
+
+[![Sponsor](https://img.shields.io/badge/sponsor-30363D?style=for-the-badge&logo=GitHub-Sponsors&logoColor=white)](https://github.com/sponsors/DrakeHooks)
+[![ko-fi](https://img.shields.io/badge/Ko--fi-F16061?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/drakehooks)
+
+
+# Acknowledgement
+This program is heavily inspired by auto-rsa from Nelson Dane. Go check it out and give it a star here: https://github.com/NelsonDane/auto-rsa
+
+# Support 🔮
 Casino Claim is the only free and open source social casino claim bot.  
 If you get value from this project and want to see it grow, consider sponsoring or donating via Ko-fi.  
 A free way to support the project is by using these [**referrals**](https://drakehooks.github.io/referrals/).  
@@ -145,8 +189,3 @@ If you identify a fix, feel free to submit a pull request and I will review it.
 Gambling can become addictive. If you start feeling addicted, please seek help before it affects your life negatively. Always remember—you are not alone!
 
 <a href="https://www.ncpgambling.org/help-treatment/"><img src="https://www.ncpgambling.org/wp-content/themes/magneti/assets/build/images/800gamb-logo-header.svg"/></a>
-## Private web dashboard
-
-The optional dashboard uses the same bot and TOML scheduler, with write-only credentials, countdowns, balances, and a private interface. See the [host and Cloudflare setup guide](dashboard/DEPLOY.md).
-
-Preferences under **Settings → Appearance** apply across the Dashboard, Redemptions, and Settings. The original look remains the default, and theme and interface font are saved in your browser.

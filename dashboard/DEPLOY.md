@@ -3,9 +3,9 @@
 The dashboard runs in the bot process and uses the same scheduler and TOML
 file as the Discord commands. It is **off by default** and does not expose any
 public endpoint by itself. Settings shows the real Discord connection state
-and the update controls.
+and the update controls. For a fresh install, follow the [README quick start](../README.md#installation).
 
-## Run on the bot host
+## Enable the dashboard on an existing install
 
 These commands assume the host already runs CasinoClaim using its existing
 repository checkout, .env, and docker-compose.yml. Keep the existing directory
@@ -25,9 +25,9 @@ volume. Run the commands on the bot host, not on your laptop.
    deleting the existing bot settings:
 
    ~~~dotenv
-   DASHBOARD_USERNAME=drake
+   DASHBOARD_USERNAME=admin
    DASHBOARD_PASSWORD=<a unique randomly generated password>
-   DASHBOARD_NAME=Drake
+   DASHBOARD_NAME=Your name
    DASHBOARD_TIMEZONE=America/New_York
    DASHBOARD_ORIGIN=http://127.0.0.1:8787
    DASHBOARD_DISCORD_INVITE=<your bot invite or Discord server link>
@@ -40,40 +40,50 @@ volume. Run the commands on the bot host, not on your laptop.
    Discord invite or server link here to override it. The dashboard does not ask
    for a bot token or administer Discord servers.
 
-4. Recreate the existing service with the testing image and optional dashboard
-   overlay:
+4. Validate the merged Compose files and apply the dashboard overlay to the
+   existing service. This may replace the bot container, not its mounted data:
 
    ~~~sh
-   docker compose -f docker-compose.yml -f docker-compose.dashboard.yml pull casino-bot
-   docker compose -f docker-compose.yml -f docker-compose.dashboard.yml up -d --force-recreate casino-bot
+   docker compose -f docker-compose.yml -f docker-compose.dashboard.yml config --quiet
+   docker compose -f docker-compose.yml -f docker-compose.dashboard.yml up -d --no-deps casino-bot
    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/
    ~~~
 
-   The last command should return 401 without credentials. For a private
-   preview from your laptop, SSH-port-forward 8787 from the bot host and use
-   http://127.0.0.1:8787. The dashboard override stops publishing the base
-   Compose file's VNC port. Do not expose unauthenticated VNC to the internet.
+   Once the bot has started, the last command should return 401 without
+   credentials. The dashboard overlay removes the base Compose file’s VNC
+   port. Use both Compose files for future bot updates if the dashboard is
+   enabled.
 
-## Put it at casinoclaim.drakehooks.net
+## Open the dashboard from another computer
 
-1. Confirm you control drakehooks.net and that Cloudflare serves its DNS. If
-   you only have drakehooks.com on Cloudflare, you cannot publish a .net
-   hostname there without adding the .net zone or using a subdomain you
-   already control.
+From your own computer (replace `user@bot-host` with your SSH login):
+
+```sh
+ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 user@bot-host
+```
+
+Keep that session open and visit [http://127.0.0.1:8787](http://127.0.0.1:8787)
+locally. Keep the dashboard and VNC ports off the public internet.
+
+## Optional: use a domain with Cloudflare Access
+
+1. Choose a hostname in a Cloudflare-managed domain that you control. Use
+   your own hostname in place of `casinoclaim.example.com`. The SSH option
+   above does not require Cloudflare.
 2. **Before publishing the route**, create a Cloudflare Zero Trust **Access →
    Applications → Add an application → Self-hosted** app for
-   casinoclaim.drakehooks.net. Add an **Allow** policy for your sign-in email
+   casinoclaim.example.com. Add an **Allow** policy for your sign-in email
    only, with no bypass rule. Use your preferred identity provider or One-Time PIN.
 3. In your tunnel's **Published application routes**, add
-   casinoclaim.drakehooks.net to service **HTTP → 127.0.0.1:8787**.
+   casinoclaim.example.com to service **HTTP → 127.0.0.1:8787**.
    Enable **Protect with Access** for that route; select the Access application
    above. The tunnel daemon needs to run on the bot host for this loopback
    destination. If it runs in a separate container or LXC, localhost points to
    that container instead: use a private Docker network with the recognized
    service name, or run the daemon on the bot host. Do not expose 8787 publicly.
 4. Change the authoritative dashboard-secrets/.env entry to
-   DASHBOARD_ORIGIN=https://casinoclaim.drakehooks.net and run the same Compose
-   up --force-recreate command. The exact origin is required for browser writes.
+   DASHBOARD_ORIGIN=https://casinoclaim.example.com and rerun the Compose
+   `up -d --no-deps casino-bot` command with both files. The exact origin is required for browser writes.
 5. Check in a private browser window that Cloudflare blocks anonymous access,
    then check that your allowed sign-in reaches the dashboard's own password
    prompt. Keep both authentication layers on.
