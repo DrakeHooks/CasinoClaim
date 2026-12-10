@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import balance_gatherer as wallets
 import funrizeAPI as api
-from funrize_surfaces import FUNRIZE_SURFACE
+from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer
 
 CHROMIUM = os.environ.get("BALANCE_CHROMIUM") or shutil.which("chromium")
 
@@ -39,6 +39,10 @@ const scan=(html,action='claim',pathname='/promotions')=>{
 const withFooter=overlay.replace('class="changed-class"','class="changed-class modal"')
     .replace('<button id="collect" type="button">COLLECT</button>',
              '<footer class="popup"><button id="collect" type="button">COLLECT</button></footer>');
+const lock='<div class="whatever"><strong>Unlocks in:</strong><output>'+
+  '<span>02 H</span><span>32 M</span><span>18 S</span></output></div>';
+const timerOverlay=overlay.replace('<span>Today</span><span>3 FP</span>', '<span>Day 4</span>'+lock)
+  .replace('<button id="collect" type="button">COLLECT</button>','<button>BACK TO THE GAME</button>');
 document.querySelector('#result').textContent=JSON.stringify([
   scan(content+overlay), scan(content+overlay,'popup'), scan(content+overlay,'wallet'),
   scan(content+overlay.replace('id="collect"','id="collect" disabled').replace('>Claimed</small>','>Already claimed</small>')),
@@ -58,6 +62,11 @@ document.querySelector('#result').textContent=JSON.stringify([
   scan(content+withFooter.replace('</footer>','</footer><h2>Verify your identity</h2>'),'claim','/en-US/rewards'),
   scan(content+withFooter,'evidence','/en-US/rewards'),
   scan(content+withFooter,'evidence','/checkout'),
+  scan(content+timerOverlay,'modal','/'),
+  scan(content+timerOverlay.replace('whatever','whatever popup'),'modal','/'),
+  scan(content+timerOverlay.replace('DAILY REWARDS', 'Flash Sale').replace('guaranteed free rewards','exclusive package'),'modal','/'),
+  scan(content+timerOverlay.replace('class="whatever"','class="whatever" hidden'),'modal','/'),
+  scan(content+timerOverlay+'<div role="dialog"><h2>Verify your identity</h2></div>','modal','/'),
 ]);
 """
         with tempfile.TemporaryDirectory() as folder:
@@ -76,17 +85,23 @@ document.querySelector('#result').textContent=JSON.stringify([
         rows = json.loads(match[1])
         self.assertEqual([row["state"] for row in rows],
                          ["collect","daily","ready","pending","claimed","ambiguous","idle","idle","protected","idle",
-                          "collect","collect","collect","idle","protected","idle","collect","protected","safe","protected"])
+                          "collect","collect","collect","idle","protected","idle","collect","protected","safe","protected",
+                          "ready","ready","ready","ready","protected"])
         self.assertEqual(rows[0]["element"], "collect")
         self.assertEqual(rows[0]["receipts"], [])
         self.assertEqual(rows[2]["value"], .52)
         self.assertEqual(rows[7]["receipts"], ["Daily reward claimed successfully!"])
         self.assertEqual(rows[15]["receipts"], ["You’ve collected your daily rewards!"])
         self.assertEqual([rows[i]["element"] for i in (10,11,12)], ["collect"] * 3)
+        for row in rows[20:22]:
+            self.assertEqual(pick_funrize_timer(row["timers"]), "02:32:18")
+            self.assertTrue(any(timer.get("popupUnlock") for timer in row["timers"]))
+        for row in rows[22:]:
+            self.assertIsNone(pick_funrize_timer(row.get("timers")))
 
 
 class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
-    async def run_scenario(self, verified):
+    async def run_scenario(self, verified, *, popup_only=False):
         trace = []
         driver = Mock()
         channel = Mock(send=AsyncMock())
@@ -116,6 +131,9 @@ class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
                 return {"state":"collect","element":button,"receipts":[],"candidates":1}
             if action == "popup":
                 return {"state":"daily" if not pressed or verified else "clear"}
+            if popup_only:
+                timers = [{"rank":18,"text":"Unlocks in: 02 H 32 M 18 S", "popupUnlock":True}]
+                return {"state":"ready","timers":timers if action == "modal" and not pressed else []}
             if action == "page" and pressed:
                 countdown_reads += 1
                 return {"state":"ready","timers":[{"rank":5,"text":"03:50:29"}]}
@@ -147,16 +165,21 @@ class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
         with (patch.object(api.asyncio,"sleep",new_callable=AsyncMock),
               patch.object(api,"send_screenshot",new_callable=AsyncMock),
               patch.object(api,"_send_unverified",side_effect=unverified),
-              patch.object(api,"record_claim_countdown",side_effect=timer)):
+              patch.object(api,"record_claim_countdown",side_effect=timer),
+              patch.object(api.time, "monotonic", return_value=42)):
             with wallets.shared_balance_run("funrize",driver):
                 await api.funrize_flow(None,driver,channel)
         driver.get.assert_not_called()
-        self.assertEqual(countdown_reads,1)
+        self.assertEqual(countdown_reads,0 if popup_only else 1)
+        countdown = "02:32:18" if popup_only else "03:50:29"
         self.assertEqual(trace,["click","Funrize Daily Bonus Claimed!" if verified else "unverified",
-                                "timer","Next Funrize Bonus Available in: 03:50:29","wallet"])
+                                "timer",f"Next Funrize Bonus Available in: {countdown}","wallet"])
 
     async def test_existing_modal_claim_reports_before_timer_and_wallet(self):
         await self.run_scenario(True)
 
     async def test_disappearing_modal_is_not_claim_proof(self):
         await self.run_scenario(False)
+
+    async def test_popup_countdown_survives_disappearance_before_report(self):
+        await self.run_scenario(False, popup_only=True)

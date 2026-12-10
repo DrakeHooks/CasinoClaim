@@ -20,6 +20,8 @@ class FunrizeCandidatesTests(unittest.TestCase):
             "Next in 03 h 50 m 29 s": "03:50:29",
             "03:50:29": "03:50:29",
             "Available again in 11 M 7 S": "00:11:07",
+            "Unlocks in: 02 H 32 M 18 S": "02:32:18",
+            "Unlocking in 02:32:18": "02:32:18",
             "1 day 2 hours 3 minutes 4 seconds": "26:03:04",
             "0m 0s": None, "07 H 90 M": None, "H 7": None,
             "Ends in 03 H 50 M 29 S": None, "Today’s 0.30": None,

@@ -32,6 +32,7 @@ const promo=/\b(?:flash[\s_-]+sale|promotion|special offer|limited.time offer|ex
 const promoCopy=e=>[name(e),text(e),...all(e,'img[alt]').slice(0,12).map(img=>img.alt)].join(' ').slice(0,2400);
 const title=/^(?:daily (?:login |sign.in )?(?:rewards?|prizes?|bonuses)|login rewards?|daily login|daily (?:check[ -]?in|streak)(?: rewards?)?|(?:today[’']s|your daily) (?:login )?(?:reward|bonus))(?:\s+available daily)?(?:\s*[!:.])?$/i;
 const next=/^(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in)(?=\b|\d)/i;
+const popupUnlock=/^(?:(?:next (?:daily )?(?:reward|bonus) )?unlocks?|unlocking) in(?=\b|\d)/i;
 const expiry=/^(?:vanish(?:es)?|expires?) in(?=\b|\d)|^claim within(?=\b|\d)/i;
 const dailyTerminal=/^(?:already (?:claimed|collected)|(?:your )?(?:daily |login )?reward (?:was |has been )?(?:claimed|collected)|claimed today|collected today)[.!]?$/i;
 const dailyState=e=>query(e,'span,p,div,button,small,[role="status"]').slice(0,150)
@@ -108,7 +109,9 @@ const starts=[...dailyHeadings(document),
 for(const anchor of starts){
     for(let e=anchor.parentElement,i=0;e && e!==document.body && i<12;e=e.parentElement,i++){
         if(e.matches('header,main,nav,footer') || e.querySelector('header,main,nav,footer')) break;
-        if (!all(e,actionSelector).some(modalCollect) && !/\bclaimed\b/i.test(text(e).slice(0,2400))) continue;
+        const popupTimer=req==='modal' && /\bunlocks? in(?=\b|\d)/i.test(text(e).slice(0,2400));
+        if (!all(e,actionSelector).some(modalCollect) && !/\bclaimed\b/i.test(text(e).slice(0,2400)) &&
+            !popupTimer) continue;
         let floating=!!e.closest(popupSel);
         for(let a=e,k=0;!floating && a && a!==document.body && k<9;a=a.parentElement,k++){
             if(a.matches('header,main,nav,footer')) break;
@@ -117,6 +120,7 @@ for(const anchor of starts){
         }
         if(floating && !purchaseOffer(e) && !commercial.test(text(e)) && (panelCopy(e) ||
             dailyHeadings(e).length && (hasToday(e) || dailyArt(e) ||
+                popupTimer && (freeDaily.test(text(e)) || /\bday\s+\d{1,2}\b/i.test(text(e))) ||
                 all(e,actionSelector).filter(modalCollect).length===1))){
             custom.push(e);break;
         }
@@ -324,6 +328,14 @@ const roots=new Map();
 const timerSelector='.promo-timer,.promo.timer,[role="timer"],time,[data-testid*="countdown" i],'+
     '[data-tid*="countdown" i],.date-text,[class*="countdown" i]';
 if(req==='modal' && popup && isDaily(popup)) roots.set(popup,8);
+if(req==='modal' && popup && !isDaily(popup) && !safePromo(popup)){
+    // A nested timer-only footer can be a separate portal in the daily dialog.
+    const parent=activeLayers.filter(e=>e!==popup && e.contains(popup) && isDaily(e) &&
+        (popupUnlock.test(name(popup)) ||
+         all(popup,'span,small,p,div,output,strong,label,time,[aria-label]').some(n=>popupUnlock.test(name(n)))))
+        .reduce((best,e)=>!best || best.contains(e)?e:best,null);
+    if(parent) roots.set(parent,8);
+}
 if(['page','open','claim'].includes(req) && path==='/promotions'){
     const inCard=e=>!e.matches('main,header,nav,footer,form') && !e.closest(popupSel) &&
         !e.querySelector('main,header,nav,footer,form') && !foreignPromo.test(text(e)) &&
@@ -503,12 +515,46 @@ if(req==='popup'){
         !closers.some(other=>other!==row && other.rank===best && other.element.contains(row.element)));
     return {state:'promotion',element:top.length===1?top[0].element:null};
 }
-if(req==='modal' && (unrecognized || popup && !isDaily(popup))) return {state:'overlay'};
+if(req==='modal' && (unrecognized || popup && !roots.size)) return {state:'overlay'};
 if(req!=='modal' && (unrecognized || popup && !isDaily(popup)) && !harmlessOverlay)
     return {state:'overlay'};
 const timers=[];
 for(const [root,rank] of roots){
-    const localKind=value=>expiry.test(value)?'expiry':next.test(value)?'unlock':null;
+    const localKind=value=>expiry.test(value)?'expiry':
+        next.test(value) || req==='modal' && popupUnlock.test(value)?'unlock':null;
+    if(req==='modal'){
+        // The Daily Rewards grid can render “Unlocks in:” and H/M/S as
+        // siblings, or split every unit into a separate styled node.
+        const selector='span,small,p,div,output,strong,label,button,time,[role="timer"],[aria-label]';
+        const pieces=e=>clean([...e.childNodes].map(n=>
+            n.nodeType===3?n.textContent:inDailyView(n)?text(n):'').join(' '));
+        const unlockText=e=>[text(e),name(e),pieces(e)];
+        const remainingTime=/^(?:\d{1,2}\s*:\s*\d{1,2}(?:\s*:\s*\d{1,2})?|(?:\d{1,2}\s*[a-z]+\s*){1,4})$/i;
+        const found=new Set();
+        for(const label of dailyView(root,selector).filter(e=>unlockText(e).some(t=>popupUnlock.test(t))).slice(0,100)){
+            for(let e=label,depth=0;e && (root===e || root.contains(e)) && depth<4;e=e.parentElement,depth++){
+                const group=text(e);
+                if(group.length>125 || foreignPromo.test(group) || commercial.test(group) ||
+                   /\b(?:ends in|expires? in|finish(?:es)? in|vanish(?:es)? in|countdown sale)\b/i.test(group)) break;
+                const full=unlockText(e).filter(t=>popupUnlock.test(t) &&
+                    remainingTime.test(t.replace(popupUnlock,'').replace(/^\s*:\s*/, '').trim()));
+                if(!full.length && e===label.parentElement){
+                    // Handle a standalone label next to a timer or several digit groups.
+                    const tail=[...e.children].slice([...e.children].indexOf(label)+1).filter(inDailyView);
+                    const timeNodes=tail.filter(n=>text(n)).map(n=>text(n));
+                    const separated=tail.filter(n=>text(n)).map(pieces);
+                    for(const value of [timeNodes.join(' '),separated.join(' ')]){
+                        if(remainingTime.test(value)) full.push('Unlocks in '+value);
+                    }
+                }
+                if(full.length){
+                    for(const value of full) found.add(value);
+                    break;
+                }
+            }
+        }
+        for(const value of found) timers.push({text:value,rank:rank+10,kind:'unlock',popupUnlock:true});
+    }
     const isVanish=value=>/^vanish(?:es)? in(?=\b|\d)/i.test(value);
     for(const e of dailyView(root,timerSelector).slice(0,60)){
         const t=text(e);
@@ -547,7 +593,8 @@ def normalize_funrize_timer(value, *, kind="unlock"):
     """Parse only a complete, positive daily timer, never arbitrary body copy."""
     if not isinstance(value, str):
         return None
-    value = re.sub(r"^(?:(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in)\s*:?)\s*",
+    value = re.sub(r"^(?:(?:next (?:login )?(?:reward )?in|available (?:again )?in|try again in|"
+                   r"(?:(?:next (?:daily )?(?:reward|bonus) )?unlocks?|unlocking) in)\s*:?)\s*",
                    "", " ".join(value.split()), flags=re.I)
     if kind == "expiry":
         value = re.sub(r"^(?:vanish(?:es)? in|expires? in|claim within)\s*:?\s*", "", value, flags=re.I)

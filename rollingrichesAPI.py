@@ -320,6 +320,18 @@ def _read_rr_countdown(driver):
     return None
 
 
+async def _read_rr_outcome_countdown(driver, fallback):
+    # The outcome screenshot can show the timer before or after the modal
+    # finishes updating. Read before Discord I/O and allow a short DOM settle.
+    for delay in (0, 0.25, 0.50, 0.75):
+        if delay:
+            await asyncio.sleep(delay)
+        reading = _read_rr_countdown(driver)
+        if reading is not None and reading.remaining():
+            return reading
+    return fallback if fallback is not None and fallback.remaining() else None
+
+
 def _record_rr_countdown(reading):
     if reading is not None and (timer := reading.remaining()):
         record_claim_countdown("rollingriches", timer)
@@ -579,18 +591,22 @@ async def rolling_riches_casino(ctx, driver, channel):
         # ── Outcome ──
         if claimed:
             shot = await _driver_shot(driver, "✅ Claimed — final state")
+            reading = await _read_rr_outcome_countdown(driver, cd_probe)
+            cd = _record_rr_countdown(reading)
             await _send_one_shot(channel, "Rolling Riches Daily Bonus Claimed!", shot)
-            cd = _record_rr_countdown(_read_rr_countdown(driver) or cd_probe)
             if cd:
                 await _log(f"🕒 Next bonus in: {cd}")
                 await channel.send(f"Next Rolling Riches Bonus Available in: {cd}")
+            else:
+                await _log("ℹ️ No confirmed daily SC unlock timer after claim.")
         else:
-            reading = _read_rr_countdown(driver) or cd_probe
             shot = await _driver_shot(driver, "ℹ️ Bonus unavailable — current state")
+            reading = await _read_rr_outcome_countdown(driver, cd_probe)
             cd = _record_rr_countdown(reading)
             if cd:
                 await _send_one_shot(channel, f"[Rolling Riches] Bonus unavailable. Next bonus in: {cd}", shot)
             else:
+                await _log("ℹ️ No confirmed daily SC unlock timer on the outcome page.")
                 await _send_one_shot(channel, "[Rolling Riches] Bonus unavailable.", shot)
 
     except Exception as e:

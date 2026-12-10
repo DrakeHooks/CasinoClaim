@@ -48,10 +48,27 @@ class RollingRichesCountdownTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await report(driver, channel, RichesCountdown(0, True, time.monotonic())))
         scope["record_claim_countdown"].assert_not_called()
 
+    async def test_outcome_retries_until_timer_settles(self):
+        source = ast.parse(MODULE.read_text())
+        methods = ast.Module(body=[node for node in source.body
+            if getattr(node, "name", "") == "_read_rr_outcome_countdown"], type_ignores=[])
+        fresh = RichesCountdown(5482, False, time.monotonic())
+        old = RichesCountdown(12, False, time.monotonic())
+        scope = dict(asyncio=SimpleNamespace(sleep=AsyncMock()),
+                     _read_rr_countdown=Mock(side_effect=[None, RichesCountdown(0, True, 0), fresh]))
+        exec(compile(methods, str(MODULE), "exec"), scope)
+        read = scope["_read_rr_outcome_countdown"]
+        self.assertIs(await read("driver", old), fresh)
+        self.assertEqual(scope["asyncio"].sleep.await_count, 2)
+        scope["_read_rr_countdown"].side_effect = [None] * 4
+        self.assertIs(await read("driver", old), old)
+        scope["_read_rr_countdown"].side_effect = [None] * 4
+        self.assertIsNone(await read("driver", RichesCountdown(0, True, 0)))
+
     async def test_locked_screenshot_path_skips_both_claim_steps(self):
         code = ast.parse(MODULE.read_text())
-        methods = ast.Module(body=[node for node in code.body
-                                   if getattr(node, "name", "") == "rolling_riches_casino"], type_ignores=[])
+        methods = ast.Module(body=[node for node in code.body if getattr(node, "name", "") in
+                                   {"rolling_riches_casino", "_read_rr_outcome_countdown"}], type_ignores=[])
         wait = Mock()
         header, button = Mock(), Mock()
         wait.return_value.until.side_effect = [header, button]
@@ -81,12 +98,15 @@ class RollingRichesCountdownTests(unittest.IsolatedAsyncioTestCase):
 
         driver.execute_script.reset_mock()
         wait.return_value.until.side_effect = [header, button]
-        reading.side_effect = [None, None, None, None]
+        reading.side_effect = [None, None, None, None, RichesCountdown(5482, False, time.monotonic())]
+        scope["_record_rr_countdown"].return_value = "01:31:22"
         report.reset_mock()
         await scope["rolling_riches_casino"](None, driver, channel)
         self.assertEqual([call.args[-1] for call in driver.execute_script.call_args_list], [header, button])
         template.assert_called_once_with("confirm", tries=4, delay=0.9)
         self.assertEqual(scope["_send_one_shot"].await_args.args[1], "Rolling Riches Daily Bonus Claimed!")
+        self.assertEqual(scope["_record_rr_countdown"].call_args.args[0].seconds, 5482)
+        channel.send.assert_awaited_once_with("Next Rolling Riches Bonus Available in: 01:31:22")
 
     def test_dashboard_receives_an_unlock_not_an_expiry(self):
         from balance_gatherer import configure_claim_countdown_sink, record_claim_countdown
@@ -147,6 +167,19 @@ f.innerHTML='<div>'+sc+'<div hidden>'+sc.replace('03:19:46','19:55:00')+'</div><
 result.hidden=scan(xpath);
 f.innerHTML='<div>'+sc+sc.replace('03:19:46','19:55:00')+'</div>';
 result.ambiguous=scan(xpath);
+const liveCard=(title,tail,clock='01:31:22',asset='')=>
+    '<article><h3>'+title+'</h3><div><span>AVAILABLE IN</span> <b>'+clock+'</b></div>'+asset+tail+'</article>';
+const pointsLive=liveCard('Daily Bonus',claim);
+const gcLive=liveCard('Daily Login Bonus',claim);
+const scLive=liveCard('Daily Bonus','<div role="progressbar"></div>');
+f.innerHTML='<div role="dialog"><div>'+pointsLive+gcLive+scLive+'</div></div>';
+result.liveScreenshot=scan('//*[@id="changed"]');
+f.innerHTML='<div role="dialog"><div>'+pointsLive+gcLive+scLive.replace('01:31:22','03:20:12')+'</div></div>';
+result.differentClocks=scan(xpath);
+f.innerHTML='<div role="dialog"><div>'+liveCard('Daily Bonus','', '01:31:22', '<img src="coin_sc.webp">')+'</div></div>';
+result.movedExplicit=scan(xpath);
+f.innerHTML='<div role="dialog">'+scLive+'</div><div hidden>'+pointsLive+gcLive+'</div>';
+result.hiddenNeighbors=scan(xpath);
 document.querySelector('#result').textContent=JSON.stringify(result);
 """
         with tempfile.TemporaryDirectory() as directory:
@@ -164,5 +197,7 @@ document.querySelector('#result').textContent=JSON.stringify(result);
         self.assertEqual(result["claimable"], {"seconds": 11986, "locked": False})
         self.assertEqual(result["zero"], {"seconds": 0, "locked": True})
         self.assertEqual(result["hidden"], expected)
-        for key in ("foreign", "onlyOtherRewards", "expiry", "ambiguous"):
+        self.assertEqual(result["liveScreenshot"], {"seconds": 5482, "locked": False})
+        self.assertEqual(result["movedExplicit"], {"seconds": 5482, "locked": True})
+        for key in ("foreign", "onlyOtherRewards", "expiry", "ambiguous", "differentClocks", "hiddenNeighbors"):
             self.assertIsNone(result[key])
