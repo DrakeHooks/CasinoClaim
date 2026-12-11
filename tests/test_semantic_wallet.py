@@ -27,6 +27,7 @@ class SemanticRuntimeTests(unittest.TestCase):
         recover = wallet._recover_lobby_wallet
         with patch.multiple(wallet, _read_yay_wallet=Mock(return_value={}),
                             _read_realprize_wallet=Mock(return_value=({}, False)),
+                            read_entries_wallet=Mock(return_value=(None, "missing")),
                             _read_fortune_wins_wallet=Mock(return_value=({}, False))),              patch.object(wallet, "_stable_visible", return_value={}),              patch.object(wallet, "_recover_lobby_wallet",
                           side_effect=lambda *args, **kw: recover(*args, **kw, pause=lambda _: None)):
             for row in SITE_ROWS:

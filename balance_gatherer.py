@@ -1883,16 +1883,13 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                 return
         if site == "sweepico":
             amount, state = read_entries_wallet(driver)
-            if amount is None and state == "missing" and checkpoint is not None and checkpoint.post_claim:
-                if _prepare_post_claim_wallet(site, driver, lobby, checkpoint) is True:
-                    amount, state = read_entries_wallet(driver)
             if amount is not None:
                 _emit_wallet_event("wallet_not_tracked" if sink(site, balance=amount) is False
                                    else "wallet_account", site)
-            else:
-                _emit_wallet_event({"protected": "wallet_protected", "conflict": "wallet_conflicting"}
-                                   .get(state, "wallet_no_read"), site)
-            return
+                return
+            if state in {"protected", "conflict"}:
+                _emit_wallet_event("wallet_protected" if state == "protected" else "wallet_conflicting", site)
+                return
         if site == "sportzino" and _capture_sportzino_wallet(driver, checkpoint=checkpoint) != "fallback":
             return
         if checkpoint is not None and checkpoint.post_claim:
@@ -1903,6 +1900,15 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                 return
             if site == "sportzino" and _capture_sportzino_wallet(driver, checkpoint=checkpoint) != "fallback":
                 return
+            if site == "sweepico":
+                amount, state = read_entries_wallet(driver)
+                if amount is not None:
+                    _emit_wallet_event("wallet_not_tracked" if sink(site, balance=amount) is False
+                                       else "wallet_account", site)
+                    return
+                if state in {"protected", "conflict"}:
+                    _emit_wallet_event("wallet_protected" if state == "protected" else "wallet_conflicting", site)
+                    return
         if site == "dara":
             amounts, state = _read_dara_wallet(driver)
             if amounts:

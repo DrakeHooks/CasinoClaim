@@ -10,8 +10,7 @@ DAILY_LOGIN_XPATH = "/html/body/div[1]/div/div/main/div/div[1]/div[4]/div/div[7]
 SWEEPICO_OBSERVATION = r"""
 const [task, xpath] = arguments;
 if (location.protocol !== 'https:' || (location.port && location.port !== '443') ||
-    !['sweepico.com', 'www.sweepico.com'].includes(location.hostname) ||
-    !/^\/(?:lobby|promotions)?\/?$/.test(location.pathname)) return {state:'protected'};
+    !['sweepico.com', 'www.sweepico.com'].includes(location.hostname)) return {state:'protected'};
 const clean = v => String(v ?? '').replace(/\s+/g, ' ').trim();
 const shown = e => e && e.getClientRects().length &&
     !e.closest('[hidden],[inert],[aria-hidden="true"]') &&
@@ -28,6 +27,7 @@ if (gate.test(document.title) ||
 const modal = 'dialog,[role=dialog],[aria-modal=true],.modal,.popup';
 
 if (task === 'wallet') {
+    if (!/^\/(?:lobby|promotions)?\/?$/.test(location.pathname)) return {state:'missing'};
     const signIn = '[data-tid=header-login-btn],[data-testid=header-login-btn]';
     if (all(document, signIn).length) return {state:'protected'};
     const header = 'header,[role=banner],nav,.balance-switcher,[data-tid=balance-switcher],[data-testid=balance-switcher]';
