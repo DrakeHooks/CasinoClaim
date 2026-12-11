@@ -145,7 +145,7 @@ These are listed separately for a known access issue, a sourced advisory, missin
 | Playtana | `!playtana` | Auto · 24h | — | [Daily rewards](https://playtana.com/); no fixed SC amount verified | — | — | — |
 | Scarlet Sands | `!scarletsands` | Auto · 24h | ✓ | [Daily Blaze seven-day track](https://scarletsands.com/page/daily-blaze/); GC varies, no fixed SC amount verified | — | — | — |
 | Stormrush | `!stormrush` | Auto · 24h | ✓ | Daily Charger; check the account for the amount | — | — | — |
-| Sweepico | `!sweepico` | Auto · 24h | — | [Daily rewards](https://sweepico.com/); check the account for the amount | — | — | — |
+| Sweepico | `!sweepico` | Auto · 24h | ✓ | [Daily rewards](https://sweepico.com/); check the account for the amount | — | — | — |
 | Sweepshark | `!sweepshark` | Auto · 24h | — | [Daily SC when eligible](https://sweepshark.com/page/play-through-policy); 24h from last claim | [25 SC prize floor](https://sweepshark.com/page/play-through-policy); no method-specific floor verified | — | — |
 | TaoFortune | `!taofortune` | Auto · 24h | ✓ | Daily bonus; check the account for the amount | — | — | — |
 | Stake.us | `!stake` | Command only; [site prohibits automated claims](https://stake.us/policies/terms) | ✓ | [Daily Stake Cash + GC](https://stake.us/policies/terms); check the account for the amount | [$50](https://sweepsgrail.com/casino/stake)† / —; $50 crypto† | High | [S](https://sweepsgrail.com/casino/stake) · instant (520) |

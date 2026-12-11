@@ -12,6 +12,7 @@ import re
 
 from dara_surfaces import DARA_DOM
 from funrize_surfaces import FUNRIZE_SURFACE
+from sweepico_surfaces import read_entries_wallet
 from wallet_semantics import SEMANTIC_WALLET
 from wallet_coin_header import COIN_HEADER, COIN_HEADER_HOSTS
 from wallet_passive import PASSIVE_WALLET
@@ -1175,7 +1176,7 @@ def configure_claim_countdown_sink(sink):
 def record_claim_countdown(site, value, *, kind="unlock"):
     """Save a normalized timer from an explicitly supported casino module."""
     sink = _claim_countdown_sink
-    if not sink or site not in {"yaycasino", "funrize", "scarletsands", "rollingriches", "taofortune", "stormrush"}:
+    if not sink or site not in {"yaycasino", "funrize", "scarletsands", "rollingriches", "taofortune", "stormrush", "sweepico"}:
         return
     if kind != "unlock" and (kind != "expiry" or site != "funrize"):
         return
@@ -1880,6 +1881,18 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                 event = "wallet_both" if len(amounts) == 2 else "wallet_account"
                 _emit_wallet_event("wallet_not_tracked" if sink(site, **amounts) is False else event, site)
                 return
+        if site == "sweepico":
+            amount, state = read_entries_wallet(driver)
+            if amount is None and state == "missing" and checkpoint is not None and checkpoint.post_claim:
+                if _prepare_post_claim_wallet(site, driver, lobby, checkpoint) is True:
+                    amount, state = read_entries_wallet(driver)
+            if amount is not None:
+                _emit_wallet_event("wallet_not_tracked" if sink(site, balance=amount) is False
+                                   else "wallet_account", site)
+            else:
+                _emit_wallet_event({"protected": "wallet_protected", "conflict": "wallet_conflicting"}
+                                   .get(state, "wallet_no_read"), site)
+            return
         if site == "sportzino" and _capture_sportzino_wallet(driver, checkpoint=checkpoint) != "fallback":
             return
         if checkpoint is not None and checkpoint.post_claim:
