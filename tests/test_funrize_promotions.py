@@ -371,7 +371,12 @@ class TestPromotionsRun(unittest.IsolatedAsyncioTestCase):
                     await api._observe_collect_result(driver, channel, {"daily reward claimed"},
                                                       pre_open_deadline=api.time.monotonic()+remaining)
                 confirmed.assert_not_awaited()
-                unverified.assert_awaited_once()
+                if card == "locked":
+                    unverified.assert_not_awaited()
+                    self.assertEqual([c.args[0] for c in channel.send.await_args_list],
+                                     ["Funrize Daily Bonus Unavailable.", "Next Funrize Bonus Available in: 23:00:00"])
+                else:
+                    unverified.assert_awaited_once()
                 driver.get.assert_not_called()
 
     async def test_stale_collect_is_reselected_but_a_dispatched_click_is_not_retried(self):

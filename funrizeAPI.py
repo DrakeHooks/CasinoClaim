@@ -73,10 +73,9 @@ def read_funrize_modal_countdown(driver):
     return pick_funrize_timer(_surface(driver, "modal").get("timers"))
 
 
-def _observe_locked_streak(driver, *, tomorrow_only=False):
+def _observe_locked_streak(driver):
     view = _surface(driver, "streak")
-    if (view.get("state") == "locked" and (not tomorrow_only or view.get("source") == "tomorrow")
-            and (timer := pick_funrize_timer(view.get("timers")))):
+    if view.get("state") == "locked" and (timer := pick_funrize_timer(view.get("timers"))):
         return timer, time.monotonic()
     return None
 
@@ -393,6 +392,59 @@ def _dismiss_offer(view, dismissed):
         pass  # Do not replay a click that may already have dispatched.
 
 
+def _observe_promotions_lock(driver):
+    """Require a locked daily card, not a rollover or another promotion's timer."""
+    if _reward_route(driver) != "promotions":
+        return None
+    view = _surface(driver, "page")
+    timers = view.get("timers")
+    if view.get("card") == "locked" and not pick_funrize_timer(timers, kind="expiry"):
+        if timer := pick_funrize_timer(timers):
+            return timer, time.monotonic()
+    return None
+
+
+async def _last_lock_probe(driver, channel, *, allow_navigation=True):
+    """Try the current daily evidence, then one read-only Promotions recovery."""
+    route = _reward_route(driver)
+    if route not in {"lobby", "games", "casino", "promotions", "reward", "rewards", "bonus", "bonuses", "daily-rewards"}:
+        return False
+    popup = _surface(driver, "popup")
+    if popup.get("state") in {"protected", "login"}:
+        return False
+    if await _report_locked_reward(driver, channel, _observe_locked_streak(driver)):
+        return True
+    if popup.get("state") not in {"clear", "daily", "promotion"}:
+        return False  # Never navigate away from an unidentified blocking layer.
+    view = _surface(driver, "claim")
+    if view.get("state") in {"protected", "login", "collect", "collect-scroll", "ambiguous"}:
+        return False
+    if await _report_locked_reward(driver, channel, _observe_promotions_lock(driver)):
+        return True
+    if not allow_navigation or (route == "promotions" and popup.get("state") == "clear"):
+        return False
+    _remember_screenshot(driver)
+    if await _report_access_stop(driver, channel):
+        return True
+    try:
+        driver.get(STORE_URL)
+    except WebDriverException:
+        return False
+    for _ in range(6):
+        await asyncio.sleep(0.35)
+        if await _report_access_stop(driver, channel):
+            return True
+        popup = _surface(driver, "popup")
+        if popup.get("state") in {"protected", "login"}:
+            return False
+        observation = _observe_locked_streak(driver)
+        if not observation and popup.get("state") in {"clear", "promotion"}:
+            observation = _observe_promotions_lock(driver)
+        if await _report_locked_reward(driver, channel, observation):
+            return True
+    return False
+
+
 async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
     """Try the daily control before treating a timer as the result."""
     if await _report_access_stop(driver, channel, before_navigation=True):
@@ -415,7 +467,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
                 await funrize_casino(ctx, driver, channel)
                 return
             break
-        if kind == "promotion" and (locked := _observe_locked_streak(driver, tomorrow_only=True)):
+        if kind == "promotion" and (locked := _observe_locked_streak(driver)):
             # A recognized receipt still wins over a next-claim restriction.
             if before is not None and _receipt_signatures(_surface(driver, "claim")) - before:
                 await _confirmed_collect(driver, channel, vanish=vanish, prior=locked)
@@ -520,6 +572,8 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             checkpoint_wallet("funrize", driver)
         await asyncio.sleep(0.35)
 
+    if await _last_lock_probe(driver, channel):
+        return
     checkpoint_wallet("funrize", driver)
     emit_casino_event("fun_reward_control_missing", "funrize")
     await _send_unverified(driver, channel)
@@ -559,7 +613,6 @@ async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=No
     last_lock = None
     dismissed = set()
     checked_promotions = False
-    tomorrow = None
     for attempt in range(28):
         if await _report_access_stop(driver, channel):
             return
@@ -572,16 +625,17 @@ async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=No
         popup = _surface(driver, "popup")
         if popup.get("state") in {"daily", "overlay"}:
             popup_unlock = _observe_popup_unlock(driver) or popup_unlock
+        locked = None
         if attempt % 4 == 0 or popup.get("state") == "promotion":
-            tomorrow = _observe_locked_streak(driver, tomorrow_only=True) or tomorrow
-            popup_unlock = tomorrow or _observe_locked_streak(driver) or popup_unlock
+            locked = _observe_locked_streak(driver)
+            popup_unlock = locked or popup_unlock
         if state == "claimed" or _receipt_signatures(view) - seen:
             emit_casino_event("fun_reward_receipt", "funrize")
             await _confirmed_collect(driver, channel, vanish=vanish, prior=popup_unlock)
             return
-        if tomorrow and state in {"idle", "overlay", "pending"}:
+        if locked and state in {"idle", "overlay", "pending"}:
             # Confirms availability, not that this run received a reward.
-            if await _report_locked_reward(driver, channel, tomorrow):
+            if await _report_locked_reward(driver, channel, locked):
                 return
         if popup.get("state") == "promotion":
             _dismiss_offer(popup, dismissed)
@@ -599,6 +653,9 @@ async def _observe_collect_result(driver, channel, seen, *, pre_open_deadline=No
             last_lock = None
         await asyncio.sleep(0.4)
     # Closing a modal or seeing an isolated timer is not proof of a claim.
+    if await _last_lock_probe(driver, channel,
+                              allow_navigation=not checked_promotions and not _remaining(popup_unlock)):
+        return
     emit_casino_event("fun_reward_unconfirmed", "funrize")
     await _send_unverified(driver, channel)
     await _report_countdown(driver, channel, tries=8, page_first=True, prior=popup_unlock, vanish=vanish)

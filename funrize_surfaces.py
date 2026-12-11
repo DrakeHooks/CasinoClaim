@@ -49,6 +49,7 @@ const dailyState=e=>query(e,'span,p,div,button,small,[role="status"]').slice(0,1
     });
 const unsafePromo=/\b(?:terms(?: of (?:use|service))?|privacy policy|account (?:warning|notice)|responsible gaming|self.exclusion)\b/i;
 const todayLabel=/^today(?:[.!:]|\s+day\s+\d{1,2})?$/i;
+const backToGame=/^back to (?:the )?game[!.]?$/i;
 const freeDaily=/\blog\s*in daily\b.{0,65}\b(?:guaranteed free rewards?|free daily rewards?)\b/i;
 const collectLabel=/^(?:collect(?: now| (?:your )?(?:daily )?(?:reward|bonus))?|claim (?:your )?(?:daily )?(?:reward|bonus))[!.]?$/i;
 const openLabel=/^(?:claim now|claim(?: your| the)? (?:daily |login )?(?:reward|bonus)|(?:view|open) (?:daily |login )?(?:rewards?|bonus))[!.]?$/i;
@@ -94,7 +95,10 @@ const panelCopy=e=>{
             if(match && visible(item)) numbered.add(match[1]);
         }
     }
-    return freeDaily.test(copy) && (/\btoday\b/i.test(copy) || hasToday(e)) &&
+    const dailyTag=freeDaily.test(copy) || all(e,'[aria-label],p,span,div').slice(0,160)
+        .some(n=>freeDaily.test(name(n)));
+    if(dailyTag && numbered.size>=3 && all(e,clicks+',a').some(b=>backToGame.test(name(b)))) return true;
+    return dailyTag && (/\btoday\b/i.test(copy) || hasToday(e)) &&
         (numbered.size>=2 || dailyArt(e) || dailyHeadings(e).length>0);
 };
 const modalShapes=new Set();
@@ -105,11 +109,12 @@ const purchaseOffer=e=>all(e,clicks).some(b=>purchaseAction.test(name(b))) &&
     /\b(?:coin (?:pack|bundle)|packages?|buy coins|deposit bonus|purchase offer|bundle)\b/i.test(promoCopy(e));
 const starts=[...dailyHeadings(document),
     ...query(document,actionSelector).filter(e=>visible(e) && modalCollect(e)).slice(0,32),
-    ...query(document,'p,span').filter(e=>freeDaily.test(clean(e.textContent))).filter(visible).slice(0,20)];
+    ...all(document,'p,span,div,[aria-label]').filter(e=>name(e).length<=120 &&
+        freeDaily.test(name(e))).slice(0,20)];
 for(const anchor of starts){
     for(let e=anchor.parentElement,i=0;e && e!==document.body && i<12;e=e.parentElement,i++){
         if(e.matches('header,main,nav,footer') || e.querySelector('header,main,nav,footer')) break;
-        const popupTimer=req==='modal' && /\bunlocks? in(?=\b|\d)/i.test(text(e).slice(0,2400));
+        const popupTimer=/\bunlocks? in(?=\b|\d)/i.test(text(e).slice(0,2400));
         if (!all(e,actionSelector).some(modalCollect) && !/\bclaimed\b/i.test(text(e).slice(0,2400)) &&
             !popupTimer) continue;
         let floating=!!e.closest(popupSel);
@@ -151,7 +156,7 @@ const priceControl=e=>/^\$\s*\d{1,4}(?:[.,]\d{2})?$/.test(name(e));
 const flashCloseMarker='.close,.close-btn,.close-icon,[class*="close-button" i],'+
     '[data-testid$="-close"],[data-tid$="-close"]';
 const closeGlyph=/^[×✕✖x⨯]$/i;
-const closeLabel=/^(?:close|dismiss)(?: (?:dialog|modal|popup|offer|promotion|notification|flash sale))?$/i;
+const closeLabel=/^(?:close|dismiss)(?: (?:dialog|modal|popup|offer|promotion|notifications?|announcement|flash sale))?$/i;
 // BigBux is an ad for a box that costs Entries, not the free Login Reward.
 // Trust its known marker or corroborating product copy plus a priced Unbox CTA.
 const boxPromoMarker='#BigBuxPromo,[data-testid="bigbux-promo"],[data-tid="bigbux-promo"]';
@@ -233,14 +238,28 @@ if(req==='streak'){
         .filter(e=>visible(e) && copy(e).some(t=>t.length<=120 && rx.test(t)));
     const shown=e=>{
         const b=e.getBoundingClientRect();
-        return b.width>0 && b.height>0 && e.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));
+        if(!b.width || !b.height) return false;
+        const top=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);
+        if(!top) return false;
+        if(e.contains(top)) return true;
+        // Decorative labels and digit spans can be pointer-transparent even
+        // while their tile is visibly on top. Only accept the local painted
+        // owner, never a covering sibling or an outer overlay.
+        if(getComputedStyle(e).pointerEvents!=='none') return false;
+        let owner=e.parentElement;
+        for(let i=0;owner && i<4 && !owner.matches('body,main,header,nav,footer,'+popupSel);i++,owner=owner.parentElement){
+            if(getComputedStyle(owner).pointerEvents==='none') continue;
+            return top===owner;
+        }
+        return top===owner && owner?.matches(popupSel);
+
     };
     const hits=[];
     for(const tag of leaves(document,tagRx).filter(e=>text(e).length<=120 && shown(e)).slice(0,16)){
         for(let panel=tag.parentElement,depth=0;panel && panel!==document.body && depth<12;panel=panel.parentElement,depth++){
             if(panel.matches('main,header,nav,footer') || panel.querySelector('main,header,nav,footer')) break;
             const back=all(panel,'button,a,[role="button"],span,div')
-                .some(e=>copy(e).some(t=>/^back to (?:the )?game[!.]?$/i.test(t)) && shown(e));
+                .some(e=>copy(e).some(t=>backToGame.test(t)) && shown(e));
             if(!back) continue;
             // A visible active collect control outweighs a future tile's clock.
             if(all(panel,'button,a,[role="button"]').some(e=>
@@ -367,7 +386,13 @@ const foreignPromo=/\b(?:scratch mania|adventure map|invite friends|spin (?:&|an
 const isDaily=e=>!foreignPromo.test(text(e).slice(0,1300)) && !commercial.test(text(e)) && !purchaseOffer(e) && !mysteryOffer(e) &&
     (e.matches(dailySelector) || title.test(clean(e.getAttribute('aria-label'))) || heading(e) ||
      dailyHeadings(e).length>0 || dailyImage(e) || panelCopy(e));
-const safePromo=e=>!unsafePromo.test(promoCopy(e)) && (promo.test(promoCopy(e)) || purchaseOffer(e) || flashPanel(e) || mysteryOffer(e));
+const promoHeading=e=>[clean(e.getAttribute('aria-label')), ...all(e,'h1,h2,h3,h4,[role="heading"],.title')
+    .slice(0,12).map(name)].some(t=>promo.test(t));
+const safePromo=e=>!unsafePromo.test(promoCopy(e)) && !panelCopy(e) &&
+    (promoHeading(e) || purchaseOffer(e) || flashPanel(e) || mysteryOffer(e) ||
+        (promo.test(promoCopy(e)) && all(e,clicks).some(b=>purchaseAction.test(name(b)) ||
+            /^(?:learn more|find out more|view offer|see offer|join now)[!.]?$/i.test(name(b)))));
+
 const receipt=/^(?:(?:you(?: have|['’]ve)? (?:successfully )?(?:claimed|collected|received)|successfully (?:claimed|collected)) (?:your |the )?daily (?:login )?(?:bonuses?|rewards?|prizes?)|(?:your )?daily (?:login )?(?:bonuses?|rewards?|prizes?)(?: was| were| (?:has|have) been)? (?:successfully )?(?:claimed|collected)(?: successfully)?)[!.]?$/i;
 const knownPublicPanel=e=>isDaily(e) || safePromo(e) ||
     all(e,'h1,h2,h3,[role="heading"],[role="status"]').some(h=>receipt.test(text(h))) ||
@@ -651,8 +676,8 @@ if(req==='popup'){
     // Artwork-only close icons can be wrapped by a span/div in Flash Sale.
     // Accept a small, hit-tested close marker only inside that recognized panel.
     const flashClose=flashPanel(popup)?','+flashCloseMarker:'';
-    const boxClose=mysteryOffer(popup)?','+boxCloseMarker:'';
-    const closers=all(popup,clicks+',.modal-close,.popup-close,[data-testid="close-button"],[data-tid="close-button"],[data-dismiss="modal"],[data-bs-dismiss="modal"]'+flashClose+boxClose)
+    const iconClose=','+boxCloseMarker;
+    const closers=all(popup,clicks+',.modal-close,.popup-close,[data-testid="close-button"],[data-tid="close-button"],[data-dismiss="modal"],[data-bs-dismiss="modal"]'+flashClose+iconClose)
         .filter(e=>enabled(e) && hit(e) && !boxPurchase(e) && !e.closest('form,a') &&
             !['submit','reset'].includes(e.getAttribute('type'))).map(element=>{
             const t=name(element);
@@ -662,8 +687,8 @@ if(req==='popup'){
             const box=element.getBoundingClientRect();
             const flashIcon=!t && flashClose && box.width<=64 && box.height<=64 &&
                 element.matches(flashClose.slice(1));
-            const boxIcon=!t && boxClose && box.width<=64 && box.height<=64 && element.matches(boxCloseMarker);
-            return {element,rank:explicit?4:cross?3:marker||flashIcon||boxIcon?2:/^(?:no,? thanks|not now|maybe later)$/i.test(t)?1:0};
+            const scopedIcon=!t && box.width<=64 && box.height<=64 && element.matches(boxCloseMarker);
+            return {element,rank:explicit?5:cross?4:marker||flashIcon||scopedIcon?3:/^(?:no,? thanks|not now|maybe later)$/i.test(t)?1:0};
         }).filter(row=>row.rank);
     const best=Math.max(...closers.map(row=>row.rank));
     const top=closers.filter(row=>row.rank===best &&
