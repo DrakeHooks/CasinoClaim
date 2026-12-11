@@ -10,7 +10,8 @@ import asyncio
 import discord
 from dotenv import load_dotenv
 from casino_credentials import read_login
-from balance_gatherer import checkpoint_wallet
+from balance_gatherer import checkpoint_wallet, record_claim_countdown
+from stormrush_countdown import read_daily_charger_countdown
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -32,6 +33,8 @@ LOGIN_BUTTON_XPATH = "//button[@data-tid='header-login-btn']"
 EMAIL_INPUT_XPATH = "//input[@data-tid='login-email-input']"
 PASSWORD_INPUT_XPATH = "//input[@data-tid='login-password-input']"
 LOGIN_SUBMIT_XPATH = "//button[@data-tid='login-btn']"
+
+COUNTDOWN_XPATH = "/html/body/div[4]/div[1]/div[1]/div[2]/div[2]/div[2]"
 
 REWARD_BUTTON_XPATH = "//button[@data-tid='promotion-card-dailyrewards-btn']"
 CLAIM_BUTTON_XPATH = "//button[@data-tid='dailyRewards_modal_play_collect' or @data-tid='dailyRewards_modal_play_spin']"
@@ -118,8 +121,24 @@ async def stormrush_casino(ctx, driver, channel):
 # 2) Claim Bonus
 # ───────────────────────────────────────────────────────────
 
+async def _report_daily_charger_countdown(driver, channel, *, unavailable=False, attempts=1):
+    for attempt in range(attempts):
+        if attempt:
+            await asyncio.sleep(0.3)
+        if countdown := read_daily_charger_countdown(driver, COUNTDOWN_XPATH):
+            record_claim_countdown("stormrush", countdown)
+            if unavailable:
+                await channel.send("Stormrush Daily Bonus Unavailable.")
+            await channel.send(f"Next StormRush Bonus Available in: {countdown}")
+            return True
+    return False
+
+
 async def claim_stormrush_bonus(ctx, driver, channel):
     checkpoint_wallet("stormrush", driver)
+    # The lobby can auto-open Daily Charger. Read it before navigation closes it.
+    if await _report_daily_charger_countdown(driver, channel, unavailable=True):
+        return
     print("[Stormrush] Navigating to promotions...")
     try:
         driver.get(PROMOTIONS_URL)
@@ -127,21 +146,13 @@ async def claim_stormrush_bonus(ctx, driver, channel):
     except Exception as e:
         print(f"Error: {e}")
 
-    print("[Stormrush] Refreashing promotions once...")
-    driver.refresh()
-    await asyncio.sleep(10)
-
-    print("[Stormrush] Refreashing promotions twice...")
-    driver.refresh()
-    await asyncio.sleep(10)
-
-    print("[Stormrush] Refreashing promotions thrice...")
-    driver.refresh()
-    await asyncio.sleep(10)
-
-    print("[Stormrush] Refreashing promotions quarce...")
-    driver.refresh()
-    await asyncio.sleep(10)
+    for retry in range(5):
+        if await _report_daily_charger_countdown(driver, channel, unavailable=True):
+            return
+        if retry < 4:
+            print(f"[Stormrush] Refreshing promotions ({retry + 1}/4)...")
+            driver.refresh()
+            await asyncio.sleep(10)
 
     print("[Stormrush] Attempting to click reward button...")
     try:
@@ -150,6 +161,9 @@ async def claim_stormrush_bonus(ctx, driver, channel):
         await asyncio.sleep(10)
     except Exception:
         print("[Stormrush] Reward failed.")
+
+    if await _report_daily_charger_countdown(driver, channel, attempts=3, unavailable=True):
+        return
 
     print("[Stormrush] Attempting to claim bonus...")
     try:
@@ -181,3 +195,5 @@ async def claim_stormrush_bonus(ctx, driver, channel):
         await channel.send("Stormrush Daily Bonus Unavailable.",file=discord.File(screenshot))
 
         os.remove(screenshot)
+
+    await _report_daily_charger_countdown(driver, channel, attempts=3)
