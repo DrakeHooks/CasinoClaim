@@ -152,6 +152,32 @@ const flashCloseMarker='.close,.close-btn,.close-icon,[class*="close-button" i],
     '[data-testid$="-close"],[data-tid$="-close"]';
 const closeGlyph=/^[×✕✖x⨯]$/i;
 const closeLabel=/^(?:close|dismiss)(?: (?:dialog|modal|popup|offer|promotion|notification|flash sale))?$/i;
+// BigBux is an ad for a box that costs Entries, not the free Login Reward.
+// Trust its known marker or corroborating product copy plus a priced Unbox CTA.
+const boxPromoMarker='#BigBuxPromo,[data-testid="bigbux-promo"],[data-tid="bigbux-promo"]';
+const boxCloseMarker='button[name="close" i],button.close,[data-action="dismiss"],[data-action="close"]';
+const unboxPrice=/^unbox from\s*(?:[\p{Sc}E]\s*|(?:entries|sweeps coins?)\s*)?\d[\d,.]*(?:\s*(?:entries|sc))?[!.]?$/iu;
+const boxPurchase=e=>actionLabels(e).some(t=>unboxPrice.test(t)) ||
+    /bigbux[_-]promo|LazyOModalBigBuxInfo/i.test([e.getAttribute('aria-action-name'),e.getAttribute('aria-action-value')].join(' '));
+const mysteryOffer=e=>{
+    const copy=promoCopy(e);
+    return all(e,clicks).some(boxPurchase) &&
+        (e.matches(boxPromoMarker) || !!e.closest(boxPromoMarker) ||
+            /\b(?:mystery|bigbux|funrize) boxes?\b/i.test(copy) &&
+            (/\bunbox (?:real )?prizes?\b/i.test(copy) || /\b(?:a )?prize in every box\b/i.test(copy)));
+};
+for(const button of all(document,clicks).filter(boxPurchase).slice(0,12)){
+    for(let e=button.parentElement,i=0;e && e!==document.body && i<9;e=e.parentElement,i++){
+        if(e.matches('main,header,nav,footer,form') || e.querySelector('main,header,nav,footer,form')) break;
+        if(!mysteryOffer(e) || !all(e,clicks+','+boxCloseMarker).some(n=>
+            !boxPurchase(n) && (n.matches(boxCloseMarker) || closeGlyph.test(name(n)) || closeLabel.test(name(n))))) continue;
+        const style=getComputedStyle(e);
+        if(e.matches(popupSel) || e.closest(boxPromoMarker) || style.position==='fixed' ||
+            style.position==='absolute' && Number(style.zIndex)>0){
+            custom.push(e);break;
+        }
+    }
+}
 const flashPanel=e=>{
     const prices=all(e,clicks).filter(priceControl).length;
     return prices>=2 && (markedFlash(e) || prices>=3 &&
@@ -338,10 +364,10 @@ const dailySelector='.daily-login-prize,.card-dailyLogin,[data-tid="daily-login-
 const dailyImage=e=>all(e,'img').slice(0,16).some(img=>/daily[-_]?login/i.test((img.alt||'')+' '+(img.getAttribute('src')||'')));
 const heading=e=>all(e,'h1,h2,h3,h4,[role="heading"],.title').slice(0,20).some(h=>title.test(text(h)));
 const foreignPromo=/\b(?:scratch mania|adventure map|invite friends|spin (?:&|and) win|funrize races|bingo lotto)\b/i;
-const isDaily=e=>!foreignPromo.test(text(e).slice(0,1300)) && !commercial.test(text(e)) && !purchaseOffer(e) &&
+const isDaily=e=>!foreignPromo.test(text(e).slice(0,1300)) && !commercial.test(text(e)) && !purchaseOffer(e) && !mysteryOffer(e) &&
     (e.matches(dailySelector) || title.test(clean(e.getAttribute('aria-label'))) || heading(e) ||
      dailyHeadings(e).length>0 || dailyImage(e) || panelCopy(e));
-const safePromo=e=>!unsafePromo.test(promoCopy(e)) && (promo.test(promoCopy(e)) || purchaseOffer(e) || flashPanel(e));
+const safePromo=e=>!unsafePromo.test(promoCopy(e)) && (promo.test(promoCopy(e)) || purchaseOffer(e) || flashPanel(e) || mysteryOffer(e));
 const receipt=/^(?:(?:you(?: have|['’]ve)? (?:successfully )?(?:claimed|collected|received)|successfully (?:claimed|collected)) (?:your |the )?daily (?:login )?(?:bonuses?|rewards?|prizes?)|(?:your )?daily (?:login )?(?:bonuses?|rewards?|prizes?)(?: was| were| (?:has|have) been)? (?:successfully )?(?:claimed|collected)(?: successfully)?)[!.]?$/i;
 const knownPublicPanel=e=>isDaily(e) || safePromo(e) ||
     all(e,'h1,h2,h3,[role="heading"],[role="status"]').some(h=>receipt.test(text(h))) ||
@@ -625,8 +651,9 @@ if(req==='popup'){
     // Artwork-only close icons can be wrapped by a span/div in Flash Sale.
     // Accept a small, hit-tested close marker only inside that recognized panel.
     const flashClose=flashPanel(popup)?','+flashCloseMarker:'';
-    const closers=all(popup,clicks+',.modal-close,.popup-close,[data-testid="close-button"],[data-tid="close-button"],[data-dismiss="modal"],[data-bs-dismiss="modal"]'+flashClose)
-        .filter(e=>enabled(e) && hit(e) && !e.closest('form,a') &&
+    const boxClose=mysteryOffer(popup)?','+boxCloseMarker:'';
+    const closers=all(popup,clicks+',.modal-close,.popup-close,[data-testid="close-button"],[data-tid="close-button"],[data-dismiss="modal"],[data-bs-dismiss="modal"]'+flashClose+boxClose)
+        .filter(e=>enabled(e) && hit(e) && !boxPurchase(e) && !e.closest('form,a') &&
             !['submit','reset'].includes(e.getAttribute('type'))).map(element=>{
             const t=name(element);
             const explicit=closeLabel.test(t);
@@ -635,7 +662,8 @@ if(req==='popup'){
             const box=element.getBoundingClientRect();
             const flashIcon=!t && flashClose && box.width<=64 && box.height<=64 &&
                 element.matches(flashClose.slice(1));
-            return {element,rank:explicit?4:cross?3:marker||flashIcon?2:/^(?:no,? thanks|not now|maybe later)$/i.test(t)?1:0};
+            const boxIcon=!t && boxClose && box.width<=64 && box.height<=64 && element.matches(boxCloseMarker);
+            return {element,rank:explicit?4:cross?3:marker||flashIcon||boxIcon?2:/^(?:no,? thanks|not now|maybe later)$/i.test(t)?1:0};
         }).filter(row=>row.rank);
     const best=Math.max(...closers.map(row=>row.rank));
     const top=closers.filter(row=>row.rank===best &&

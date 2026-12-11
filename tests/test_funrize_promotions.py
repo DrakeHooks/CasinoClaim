@@ -210,6 +210,84 @@ document.querySelector('#result').textContent=JSON.stringify({before, actions, s
     assert rows["disabled"] != "open"
 
 
+@pytest.mark.skipif(not CHROMIUM, reason="Rendered fixtures require Chromium")
+def test_mystery_box_popup_only_dismisses_its_own_close(tmp_path):
+    fixture = r"""
+const scan=new Function('location','return function(){'+SCRIPT+'};')(
+    {protocol:'https:',port:'',hostname:'funrize.com',pathname:'/promotions'});
+const root=document.querySelector('#fixture');
+const daily='<main><section><h3>Login Reward</h3><p>Available Daily</p>'+
+    '<div class="promo timer">Vanish in 12 H 30 M 28 S</div>'+
+    '<button id="daily" data-tid="promo-daily-login">Claim Now</button></section></main>';
+const box='<div class="overlay" id="BigBuxPromo"><div class="popup">'+
+    '<button type="button" class="close" name="close" id="close"><svg width="14" height="14"></svg></button>'+
+    '<div class="card"><div>BIGBUX MYSTERY BOXES</div><p>UNBOX REAL PRIZES</p>'+
+    '<p>A PRIZE IN EVERY BOX</p><button id="purchase" type="button" name="openInternalModal" '+
+    'aria-action-name="bigbux_promo_btn" aria-action-value="LazyOModalBigBuxInfo">'+
+    'UNBOX FROM <img alt="entries"> 15.00</button></div></div></div>';
+const actions=[];
+root.innerHTML=daily+box;
+root.querySelector('#purchase').onclick=()=>actions.push('purchase');
+root.querySelector('#close').onclick=()=>{actions.push('close');root.querySelector('.overlay').remove()};
+root.querySelector('#daily').onclick=()=>{
+    actions.push('daily');
+    root.insertAdjacentHTML('beforeend','<div class="overlay"><div class="popup">'+
+        '<h2>Daily Rewards</h2><p>Today</p><button id="collect">Collect</button></div></div>');
+    root.querySelector('#collect').onclick=()=>{
+        actions.push('collect');
+        root.querySelector('.overlay').remove();
+        root.insertAdjacentHTML('afterbegin','<p role="status">Your daily reward was successfully collected.</p>');
+    };
+};
+const blocked=scan('open').state;
+const offer=scan('popup');
+if(offer.state==='promotion' && offer.element) offer.element.click();
+const next=scan('open');
+if(next.state==='open') next.element.click();
+const collect=scan('claim');
+if(collect.state==='collect') collect.element.click();
+const receipt=scan('claim').receipts;
+const outcome=html=>{
+    root.innerHTML=daily+html;
+    const result=scan('popup');
+    return [result.state,result.element?.id??null,scan('open').state];
+};
+const moved=box.replace(' id="BigBuxPromo"','').replace('class="popup"','class="redesigned"')
+    .replace('BIGBUX MYSTERY BOXES','Mystery Boxes')
+    .replace(' aria-action-name="bigbux_promo_btn" aria-action-value="LazyOModalBigBuxInfo"','')
+    .replace('UNBOX FROM <img alt="entries"> 15.00','Unbox from 15.00');
+const outcomes={
+    moved:outcome(moved),
+    missingClose:outcome(box.replace(/<button[^>]*id="close".*?<\/button>/,'').replace('id="purchase"','id="purchase" aria-label="Close"')),
+    tiedClose:outcome(box.replace('</svg></button>','</svg></button><button type="button" name="close" id="close-2"><svg width="14" height="14"></svg></button>')),
+    unknown:outcome(moved.replace('Mystery Boxes','Incoming Messages').replace('UNBOX REAL PRIZES','Messages')
+        .replace('A PRIZE IN EVERY BOX','News').replace('Unbox from 15.00','Open panel').replace('class="redesigned"','class="popup"')),
+    restricted:outcome(box.replace('A PRIZE IN EVERY BOX','Confirm your purchase')),
+};
+document.querySelector('#result').textContent=JSON.stringify({blocked,actions,receipt,outcomes});
+"""
+    page = tmp_path / "mystery-box.html"
+    page.write_text(
+        '<!doctype html><meta charset=utf-8><style>.overlay{position:fixed;inset:0;z-index:5;'
+        'background:#0009;display:grid;place-items:center}.popup,.redesigned{position:relative;'
+        'background:white;padding:35px}button{padding:6px}button[name="close"]{height:32px}</style>'
+        '<div id="fixture"></div><pre id="result"></pre><script>const SCRIPT='
+        + json.dumps(FUNRIZE_SURFACE) + ';' + fixture + '</script>', encoding="utf-8")
+    result = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", page.as_uri()],
+                            check=True, capture_output=True, text=True, timeout=30)
+    rows = json.loads(re.search(r'<pre id="result">(.*?)</pre>', result.stdout, re.S)[1])
+    assert rows["blocked"] == "overlay"
+    assert rows["actions"] == ["close", "daily", "collect"]
+    assert rows["receipt"] == ["Your daily reward was successfully collected."]
+    assert rows["outcomes"] == {
+        "moved": ["promotion", "close", "overlay"],
+        "missingClose": ["promotion", None, "overlay"],
+        "tiedClose": ["promotion", None, "overlay"],
+        "unknown": ["overlay", None, "overlay"],
+        "restricted": ["protected", None, "protected"],
+    }
+
+
 class TestPromotionsRun(unittest.IsolatedAsyncioTestCase):
     async def test_offer_dismiss_then_open_collect_and_publish_unlock(self):
         driver = Mock(current_url=api.STORE_URL)
