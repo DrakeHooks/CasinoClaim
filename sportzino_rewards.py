@@ -85,7 +85,7 @@ const promoShell='[class*="promo-modal" i],[class*="promotion-modal" i],'+
 const promoCopy=/\b(?:offers? ends? in|limited.time offer|promotional offer|promotion ends|special offer|welcome bonus|choose your wheel)\b/i;
 const dealCopy=/\b(?:hall of fame|(?:we.ve got a )?great deal for you|exclusive (?:coin )?(?:offer|deal))\b/i;
 const buyPack=/^buy\s*\$\s*[\d,.]+(?:\s*usd)?$/i;
-const socialCTA=/^(?:connect (?:my |your )?(?:facebook )?account(?: now)?|connect with facebook|link (?:your )?facebook(?: account)?)(?:[!.])?$/i;
+const socialCTA=/^(?:connect (?:my |your )?(?:facebook )?account(?: now)?|(?:connect|link) (?:(?:to|with|your) )?facebook(?: account)?)(?:[!.])?$/i;
 const socialCopy=/\b(?:want some extra coins|facebook|connect with (?:your )?(?:facebook )?account to get)\b/i;
 const socialHeading=/\bwant some extra coins\b/i;
 // Never use social marketing copy, CTA labels, amounts or notifications as a receipt.
@@ -113,6 +113,7 @@ for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(
         // distinct offer copy outside the CTA and the card-sized panel.
         const outside=words(el).replace(words(cta),'');
         const offer=socialHeading.test(outside) ||
+            /\bfacebook friendly\b/i.test(outside+' '+assetCopy(el)) ||
             socialCopy.test(copy) && /\b(?:extra coins|account to get|right away|free coins)\b/i.test(outside);
         if(offer && rect.width>=175 && rect.height>=105 && portal(el)){
             promos.add(el);
@@ -252,7 +253,7 @@ if(stores.length){
         return scroll.scrollTop>old;
     }
     if(['daily','daily-target','daily-focus'].includes(act)){
-        const collection=/^(?:collect|claim)(?: now| (?:daily )?(?:bonus|reward))?[!.]?$/i;
+        const collection=/^(?:collect|claim)(?: now| (?:your )?(?:(?:progressive|serial) )?(?:daily )?(?:bonus|reward))?[!.]?$/i;
         const tile='.coin-store-free-rewards-row-item,.coin-store-free-rewards-card,'+
             '[class*="free-rewards-card" i],[data-sentry-component*="FreeRewardsCard" i],article';
         const identity=el=>[el.id,el.getAttribute('class'),el.getAttribute('aria-label'),el.title,
@@ -291,22 +292,32 @@ if(stores.length){
         const buttons=[...new Set(bounded.flatMap(card=>query(card,controls).filter(b=>isCollect(b) && owned(b,card))))];
         const enabled=buttons.filter(btn=>buttonOK(btn) && !btn.closest('[aria-busy="true"],[disabled],[aria-disabled="true"],[data-disabled="true"],.disabled,.is-disabled') &&
             getComputedStyle(btn).pointerEvents!=='none');
-        if(act!=='daily'){
-            if(bounded.length!==1 || enabled.length!==1 || root.closest('[aria-busy="true"]')) return null;
-            const button=enabled[0];
-            if(act==='daily-focus'){
-                if(!atPoint(button)) button.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
-                return true;
-            }
-            return atPoint(button) ? button : null;
-        }
         const cards=bounded;
         const busy=root.closest('[aria-busy="true"]') || cards.some(card=>card.closest('[aria-busy="true"]') ||
             query(card,'[aria-busy="true"]').some(visible));
+        const button=!busy && cards.length===1 && enabled.length===1 ? enabled[0] : null;
+        // Use the native click's in-view center on a partially visible button.
+        // A sibling or covering element is never a valid hit.
+        const ready=button && (() => {
+            const r=button.getClientRects()[0];
+            const x1=Math.max(0,r.left), x2=Math.min(innerWidth,r.right);
+            const y1=Math.max(0,r.top), y2=Math.min(innerHeight,r.bottom);
+            return x2>x1 && y2>y1 && button.contains(
+                document.elementFromPoint(Math.floor((x1+x2)/2),Math.floor((y1+y2)/2)));
+        })();
+        if(act!=='daily'){
+            if(!button) return null;
+            if(act==='daily-focus'){
+                if(!ready) button.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+                return true;
+            }
+            return ready ? button : null;
+        }
         const empty=!cards.length && query(root,'[role="status"],h2,h3,p').some(el=>visible(el) &&
             /^(?:no (?:free rewards|daily (?:bonuses|rewards)) (?:available|at this time)|there are no (?:free|daily) rewards(?: available)?)[!.]?$/i.test(words(el)));
         return {dailyRootCount:cards.length,dailyText:cards.map(words).join(' | ').slice(0,500),
             collectCount:buttons.length,enabledCollectCount:enabled.length,disabledCollectCount:buttons.length-enabled.length,
+            readyCollectCount:ready ? 1 : 0,
             busy:!!busy,empty};
     }
     return {stage:'rewards',path};

@@ -1170,6 +1170,7 @@ def _wait_for_daily_surface(sb: SB):
     store_idle = 0
     used_daily_tab = False
     scroll_budget = 6
+    focus_budget = 4
     for _ in range(40):
         state = _rewards_stage(sb)
         previous = _log_rewards_stage(sb, state, previous)
@@ -1180,9 +1181,16 @@ def _wait_for_daily_surface(sb: SB):
                 print(f"[Sportzino] Dismissed {state} over the Daily Bonus view.")
         elif state == "rewards":
             pending = _daily_claim_observation(sb)
-            if _daily_unavailable(pending) or (pending.get("dailyRootCount") == 1 and
-                    not pending.get("busy") and pending.get("enabledCollectCount")):
+            if _daily_unavailable(pending) or pending.get("readyCollectCount") == 1:
                 return
+            if (focus_budget and pending.get("dailyRootCount") == 1 and
+                    pending.get("enabledCollectCount") == 1 and not pending.get("busy")):
+                # Enabled is not necessarily visible to the pointer. Scroll
+                # the proven daily control into view and let overlays settle
+                # before taking the pre-claim snapshot or attempting a click.
+                focus_budget -= 1
+                if _safe_js(sb, REWARDS_DOM, "daily-focus", default=False) is True:
+                    print("[Sportzino] Daily Collect enabled; waiting for an unobstructed click.")
             if not pending.get("dailyRootCount") and not pending.get("busy"):
                 store_idle += 1
                 if store_idle >= 3:
@@ -1496,6 +1504,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             print(f"[Sportzino] Pre-claim state={pre_state['status']} "
                   f"daily_cards={before.get('dailyRootCount', 0)} "
                   f"enabled_collect={before.get('enabledCollectCount', 0)} "
+                  f"ready_collect={before.get('readyCollectCount', 0)} "
                   f"disabled_collect={before.get('disabledCollectCount', 0)} "
                   f"busy={bool(before.get('busy'))}")
 

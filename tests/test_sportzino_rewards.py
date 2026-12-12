@@ -44,7 +44,7 @@ class RewardsFlowTests(unittest.TestCase):
         sb = Mock()
         with patch.object(api, "_rewards_stage", side_effect=["promo", "overlay", "rewards", "rewards"]), \
              patch.object(api, "_click_rewards_control", return_value=True) as click, \
-             patch.object(api, "_daily_claim_observation", side_effect=[{}, {"dailyRootCount": 1, "enabledCollectCount": 1}]) as scan:
+             patch.object(api, "_daily_claim_observation", side_effect=[{}, {"dailyRootCount": 1, "enabledCollectCount": 1, "readyCollectCount": 1}]) as scan:
             api._wait_for_daily_surface(sb)
         click.assert_called_once_with(sb, "dismiss")
         self.assertEqual(scan.call_count, 2)
@@ -53,13 +53,27 @@ class RewardsFlowTests(unittest.TestCase):
     def test_waits_for_daily_collect_to_enable_even_with_other_collect_visible(self):
         sb = Mock()
         disabled = {"dailyRootCount": 1, "enabledCollectCount": 0, "disabledCollectCount": 1}
-        enabled = dict(disabled, enabledCollectCount=1, disabledCollectCount=0)
+        enabled = dict(disabled, enabledCollectCount=1, disabledCollectCount=0, readyCollectCount=1)
         with patch.object(api, "_rewards_stage", return_value="rewards"), \
              patch.object(api, "_daily_claim_observation", side_effect=[disabled] * 30 + [enabled]) as scan, \
              patch.object(api, "_click_rewards_control") as click:
             api._wait_for_daily_surface(sb)
         self.assertEqual(scan.call_count, 31)
         click.assert_not_called()
+
+    def test_enabled_button_must_be_reachable_after_scroll_and_late_promo(self):
+        sb = Mock()
+        offscreen = {"dailyRootCount": 1, "enabledCollectCount": 1, "readyCollectCount": 0}
+        ready = dict(offscreen, readyCollectCount=1)
+        with patch.object(api, "_rewards_stage", side_effect=["rewards", "promo", "rewards"]), \
+             patch.object(api, "_log_rewards_stage"), \
+             patch.object(api, "_daily_claim_observation", side_effect=[offscreen, ready]) as observe, \
+             patch.object(api, "_safe_js", return_value=True) as scroll, \
+             patch.object(api, "_click_rewards_control", return_value=True) as click:
+            api._wait_for_daily_surface(sb)
+        scroll.assert_called_once_with(sb, REWARDS_DOM, "daily-focus", default=False)
+        click.assert_called_once_with(sb, "dismiss")
+        self.assertEqual(observe.call_count, 2)
 
     def test_late_gate_stops_the_daily_scan(self):
         sb = Mock()
@@ -120,6 +134,45 @@ class RewardsFlowTests(unittest.TestCase):
 
 @unittest.skipUnless(CHROMIUM, "Chromium is required for rendered Sportzino fixtures")
 class RewardsDOMTests(unittest.TestCase):
+    def test_reachability_keeps_facebook_out_of_the_click_path(self):
+        js = r"""
+const main=document.querySelector('main');
+main.innerHTML='<section role="dialog" class="coin-store"><h2>Claim Free Rewards</h2>'+
+    '<article><h3>Facebook Friendly</h3><button id="social">COLLECT</button></article>'+
+    '<div style="height:950px"></div><article id="card"><h3>Progressive Daily Bonus</h3>'+
+    '<button id="daily">Collect Progressive Daily Bonus</button></article><div style="height:350px"></div></section>';
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const probe=()=>[scan('daily').readyCollectCount ?? null,scan('daily-target')?.id ?? null];
+const first=probe();
+scan('daily-focus');
+const scrolled=probe();
+const card=document.querySelector('#card');
+card.insertAdjacentHTML('beforeend','<span aria-busy="true">Loading</span>');
+const busy=probe();
+card.lastElementChild.remove();
+const r=document.querySelector('#daily').getBoundingClientRect();
+main.insertAdjacentHTML('beforeend','<div id="cover" style="position:fixed;z-index:5;left:'+r.left+'px;top:'+r.top+
+    'px;width:'+r.width+'px;height:'+r.height+'px"></div>');
+const blocked=probe();
+document.querySelector('#cover').remove();
+const clear=probe();
+main.insertAdjacentHTML('beforeend','<div id="fb" role="dialog" style="position:fixed;z-index:5;inset:30px;width:350px;height:200px">'+
+    '<button id="close" aria-label="Close offer" style="position:absolute;right:0;top:0">×</button>'+
+    '<h2>Facebook Friendly</h2><button id="connect">Connect Facebook</button></div>');
+const promo=[scan('observe').kind,scan('dismiss')?.id ?? null,scan('daily-target')?.id ?? null];
+document.querySelector('pre').textContent=JSON.stringify([first,scrolled,busy,blocked,clear,promo]);
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp, "sportzino-daily-pointer.html")
+            fixture.write_text("<!doctype html><main></main><pre></pre><script>const FORM="
+                               + json.dumps(REWARDS_DOM) + ";\n" + js + "</script>", encoding="utf-8")
+            result = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", fixture.as_uri()],
+                                    check=True, capture_output=True, text=True, timeout=30)
+        payload = json.loads(re.search(r"<pre>(.*?)</pre>", result.stdout, re.S)[1])
+        self.assertEqual(payload, [[0, None], [1, "daily"], [0, None], [0, None], [1, "daily"],
+                                   ["social-connect", "close", None]])
+
     def test_identical_collect_text_cannot_select_facebook_friendly(self):
         js = r"""
 const f=document.querySelector('main');
