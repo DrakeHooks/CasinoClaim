@@ -16,6 +16,9 @@ const words=el=>clean(el.innerText);
 const dailyTitle=/^(?:(?:progressive|serial) )?daily (?:bonus|rewards?|prize)[!.]?$/i;
 const labels=el=>[el.getAttribute('aria-label'),el.title,words(el)].map(clean).filter(Boolean);
 const controls='button,[role="button"]';
+const rewardTitleNodes='h1,h2,h3,h4,h5,h6,[role="heading"],div,span,p,strong,b,[aria-label]';
+const titled=(el,pattern)=>visible(el) && !el.closest(controls+',a') &&
+    labels(el).some(t=>pattern.test(t));
 const dialogs='dialog[open],[role="dialog"],[aria-modal="true"],[role="alertdialog"],.dialog-modal';
 const storeShell='.coin-store,.coin-store-content,.new-coin-store-dialog,.coin-store-modal,'+
     '[data-testid="coin-store-modal"],[data-sentry-component="CoinStoreDialog"],[data-sentry-component="CoinStoreModal"]';
@@ -28,7 +31,7 @@ const atPoint=el=>{
     return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
 };
 const buttonOK=el=>visible(el) && !el.disabled && el.getAttribute('aria-disabled')!=='true' &&
-    !el.closest('form,a') && !el.hasAttribute('formaction') &&
+    !el.form && !el.closest('form,a,[role="link"]') && !el.hasAttribute('formaction') &&
     (!el.hasAttribute('type') || el.type==='button');
 if(location.protocol!=='https:' || (location.port && location.port!=='443') ||
     !['sportzino.com','www.sportzino.com'].includes(location.hostname) ||
@@ -52,6 +55,7 @@ const inboxes=query(document,inbox).filter(el=>visible(el) && !el.matches('butto
 const panels=[...new Set([...layers,...query(document,storeShell).filter(visible)])];
 const storePath=/\/(?:coin[-_]?store|free[-_]?rewards)(?:\/|$)/i.test(location.pathname);
 if(storePath) panels.push(...query(document,'main,[role="main"]').filter(visible));
+const withDaily=new Set();
 const stores=panels.filter(el=>{
     const copy=words(el).slice(0,2500);
     const knownShell=el.matches(storeShell);
@@ -63,9 +67,15 @@ const stores=panels.filter(el=>{
     // only inside the established store shell, not a random marketing modal.
     const packages=headings.some(line=>/^special offers$/i.test(line)) &&
         headings.some(line=>/^store packages$/i.test(line));
-    const daily=query(el,dailyCard).some(visible) || /\b(?:progressive )?daily bonus\b/i.test(copy);
-    return knownShell && (daily || named || packages || /\bclaim free rewards\b/i.test(copy)) ||
-        named && (daily || /\bclaim free rewards\b/i.test(copy)) ||
+    // Pack descriptions can push the free rewards lane past the text prefix,
+    // and the store renders the banner/title as ordinary divs on some builds.
+    const titles=query(el,rewardTitleNodes);
+    const hasDailyTitle=titles.some(node=>titled(node,dailyTitle));
+    const freeLane=titles.some(node=>titled(node,/^(?:claim )?free rewards[!.]?$/i));
+    if(hasDailyTitle) withDaily.add(el);
+    const daily=hasDailyTitle || query(el,dailyCard).some(visible) || /\b(?:progressive )?daily bonus\b/i.test(copy);
+    return knownShell && (daily || named || packages || freeLane || /\bclaim free rewards\b/i.test(copy)) ||
+        (named || freeLane) && (daily || /\bclaim free rewards\b/i.test(copy)) ||
         storePath && daily;
 });
 // Sportzino also renders offers in a custom portal with no dialog role.
@@ -211,8 +221,12 @@ if(act==='receipts'){
 if(stores.length){
     // An unrelated overlay must not promote an underlying Coin Store to active.
     if(covered) return {stage:'overlay',path};
-    const root=stores.find(store=>stores.every(other=>other.contains(store)));
-    if(!root) return {stage:'ambiguous',path};
+    // Still fail closed on unrelated store surfaces, but don't let an inner
+    // paid-packs panel outrank a store that contains the actual daily card.
+    const inner=stores.find(store=>stores.every(other=>other.contains(store)));
+    if(!inner) return {stage:'ambiguous',path};
+    const dailyStores=stores.filter(store=>withDaily.has(store));
+    const root=dailyStores.find(store=>dailyStores.every(other=>other.contains(store))) || inner;
     if(act==='root') return root;
     if(act==='daily-tab'){
         const candidates=query(root,'[role="tab"],[role="tablist"] button').filter(btn=>buttonOK(btn) && atPoint(btn) &&
@@ -244,9 +258,8 @@ if(stores.length){
         const identity=el=>[el.id,el.getAttribute('class'),el.getAttribute('aria-label'),el.title,
             ...['data-testid','data-tid','data-sentry-component','data-action','href','data-href'].map(k=>el.getAttribute(k))].join(' ');
         const forbidden=/(?:facebook|social.?connect|social.?reward|fb[-_ ]friendly|google.?grab|oauth|checkout|purchase|buy now|extra coins|connect (?:with|account))/i;
-        const headingSelector='h1,h2,h3,h4,[role="heading"],span,p,div,[aria-label]';
-        const named=el=>labels(el).some(t=>dailyTitle.test(t));
-        const localProof=el=>named(el) || query(el,headingSelector).some(h=>visible(h) && named(h));
+        const named=el=>titled(el,dailyTitle);
+        const localProof=el=>named(el) || query(el,rewardTitleNodes).some(named);
         const blocked=el=>forbidden.test(identity(el)+' '+words(el)+' '+assetCopy(el)) ||
             query(el,'img[src],use[href],a[href],[data-testid],[data-action]').slice(0,38).some(n=>
                 forbidden.test(identity(n)+' '+(n.getAttribute('src') || '')));
@@ -260,7 +273,7 @@ if(stores.length){
             return !wrapper || !root.contains(wrapper) || !blocked(wrapper);
         };
         const foundCards=new Set(query(root,dailyCard).filter(c=>isSafe(c) && localProof(c)));
-        for(const heading of query(root,headingSelector).filter(h=>visible(h) && named(h))){
+        for(const heading of query(root,rewardTitleNodes).filter(named)){
             for(let node=heading.parentElement,depth=0;node && node!==root && depth<7;node=node.parentElement,depth++){
                 const copy=words(node);
                 if(copy.length>800 || !isSafe(node)) break;
@@ -282,7 +295,7 @@ if(stores.length){
             if(bounded.length!==1 || enabled.length!==1 || root.closest('[aria-busy="true"]')) return null;
             const button=enabled[0];
             if(act==='daily-focus'){
-                if(!atPoint(button)) button.scrollIntoView({block:'nearest',inline:'nearest'});
+                if(!atPoint(button)) button.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
                 return true;
             }
             return atPoint(button) ? button : null;

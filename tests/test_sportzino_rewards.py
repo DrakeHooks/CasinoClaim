@@ -313,3 +313,50 @@ document.querySelector('pre').textContent=JSON.stringify(cases);
             "lobby", "store", "promo", "close", None, "close-mail", None,
             "rewards", None, "protected", "protected", None, "protected", "protected", None,
         ])
+
+    def test_rewards_below_paid_packs_in_plain_div_store(self):
+        # Screenshot layout: graphic banner, repeated packs, then two Collect
+        # buttons. No site-specific classes or HTML heading tags in the lane.
+        js = r"""
+const main=document.querySelector('main');
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const paid='<div class="coin-store-content"><h2>Special Offers</h2><h2>Store Packages</h2>'+
+    '<p>'+('2.1M GC FREE 205.00 SC $199.99 '.repeat(100))+'</p>'+
+    '<button id="buy">$199.99</button></div>';
+const daily=(attrs='')=>'<div class="tile"><div><span>Progressive Daily Bonus</span></div>'+
+    '<div>25,000 GC + FREE 1.25 SC</div><div>DAY 5</div>'+
+    '<button id="daily" '+attrs+'><span>COLLECT</span></button><button>SEE MORE</button></div>';
+const fb='<div class="tile"><img alt="Facebook Friendly"><div>20,000 GC + FREE 1.00 SC</div>'+
+    '<button id="social"><span>COLLECT</span></button></div>';
+function probe(cards,{shell='',banner='<div>CLAIM FREE REWARDS</div>',extra='',wrap=true}={}){
+    const body='<div><div style="height:380px;overflow:hidden">'+paid+'</div>'+
+        '<div>'+banner+'<div style="display:flex">'+cards+'</div></div></div>';
+    main.innerHTML=(wrap ? '<div role="dialog" '+shell+' style="height:320px;overflow:auto">'+body+'</div>' : body)+extra;
+    const state=scan('observe').stage;
+    const focus=scan('daily-focus') === true;
+    return [state,focus,scan('daily-target')?.id ?? null];
+}
+document.querySelector('pre').textContent=JSON.stringify([
+    probe(daily()+fb),probe(fb+daily()),probe(daily()+fb,{shell:'class="coin-store"'}),
+    probe(daily('disabled')+fb),probe(daily()+daily()+fb),probe(fb),
+    probe(daily()+fb,{wrap:false}),probe(daily()+fb,{banner:'<div>Weekend Rewards</div>'}),
+    probe(daily()+fb,{extra:'<div role="dialog" style="position:fixed;inset:0">Verify that you are human</div>'}),
+    probe(daily()+fb,{extra:'<div style="position:fixed;inset:0"></div>'})
+]);
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp, "sportzino-progressive-lane.html")
+            fixture.write_text("<!doctype html><meta charset=utf-8><main></main><pre></pre><script>"
+                               + "const FORM=" + json.dumps(REWARDS_DOM) + ";\n" + js + "</script>")
+            proc = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", fixture.as_uri()],
+                                  check=True, capture_output=True, text=True, timeout=30)
+        results = re.search(r"<pre>(.*?)</pre>", proc.stdout, re.S)
+        self.assertTrue(results and results[1], proc.stderr)
+        rows = json.loads(results[1])
+        self.assertEqual(rows[:5], [
+            ["rewards", True, "daily"], ["rewards", True, "daily"], ["rewards", True, "daily"],
+            ["rewards", False, None], ["rewards", False, None],
+        ])
+        self.assertEqual([row[2] for row in rows[5:]], [None]*5)
+        self.assertEqual(rows[8][0], "protected")
