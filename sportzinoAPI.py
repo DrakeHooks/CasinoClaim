@@ -1131,6 +1131,9 @@ def _open_rewards(sb: SB) -> bool:
     """Wait for the real store and its daily panel, not just a header button."""
     sent = False
     opened_for = 0
+    interrupted = False
+    reopened = False
+    lobby_after_dismissal = 0
     previous = None
     for _ in range(42):
         state = _rewards_stage(sb)
@@ -1144,6 +1147,16 @@ def _open_rewards(sb: SB) -> bool:
             # The transition can mount another promo or reveal the store.
             # Only reset the settling interval, not the overall budget.
             opened_for = 0
+            interrupted = interrupted or sent
+        if sent and interrupted and not reopened:
+            # A known popup can cancel the first opening attempt. Recover
+            # once, only after a stable, independently verified clean lobby.
+            lobby_after_dismissal = lobby_after_dismissal + 1 if state == "lobby" else 0
+            if lobby_after_dismissal >= 4:
+                reopened = True
+                if _click_rewards_control(sb, "store"):
+                    opened_for = 0
+                    print("[Sportzino] Reopened Coin Store after a popup returned to the lobby.")
         if sent:
             opened_for += 1
             # A late-mounted panel is normal. Never reload or click over a

@@ -38,7 +38,7 @@ if(location.protocol!=='https:' || (location.port && location.port!=='443') ||
     /\/(?:login|log-in|sign-?in|auth|connect|checkout|purchase|payment|deposit|cashier|redeem|play|game|sportsbook|verify|verification|blocked|accessdenied|captcha)(?:\/|$)/i.test(location.pathname))
     return {stage:'protected'};
 const layers=query(document,dialogs).filter(visible);
-const stopCopy=/\b(?:order summary|payment (?:method|details|processing)|confirm (?:your )?(?:payment|purchase|redemption)|billing information|verify (?:that you are human|your (?:identity|location|account|age))|(?:human|identity|age|security|location) verification|access denied|responsible (?:gaming|play)|reality check|self.exclusion|session (?:has )?expired|sign in to your account)\b/i;
+const stopCopy=/\b(?:order summary|payment (?:method|details|processing)|confirm (?:your )?(?:payment|purchase|redemption|age|location)|billing information|verify (?:that you are human|your (?:identity|location|account|age))|(?:human|identity|age|security|location) verification|access denied|responsible (?:gaming|play)|reality check|self.exclusion|session (?:has )?expired|sign in to your account)\b/i;
 const stops='#challenge-form,input[type="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-" i],'+
     'iframe[src*="challenges.cloudflare.com" i],iframe[src*="hcaptcha.com" i],iframe[src*="/recaptcha/api2/anchor" i],'+
     'iframe[title*="captcha" i],iframe[title*="security challenge" i],iframe[title*="payment" i],'+
@@ -82,10 +82,10 @@ const stores=panels.filter(el=>{
 const promoShell='[class*="promo-modal" i],[class*="promotion-modal" i],'+
     '[class*="offer-modal" i],[class*="offer-popup" i],[class*="promo-popup" i],'+
     '[data-testid*="offer-modal" i],[data-sentry-component*="OfferModal" i]';
-const promoCopy=/\b(?:offers? ends? in|limited.time offer|promotional offer|promotion ends|special offer|welcome bonus|choose your wheel)\b/i;
+const promoCopy=/\b(?:offers? ends? in|limited.time offer|promotional offer|promotion ends|special offer|welcome bonus|choose your wheel|flash sale|weekend offer|daily deals?|exclusive (?:offer|deal)|jackpot (?:event|is growing)|new games?(?: just)? dropped|new (?:slots|games?) (?:are here|available))\b/i;
 const dealCopy=/\b(?:hall of fame|(?:we.ve got a )?great deal for you|exclusive (?:coin )?(?:offer|deal))\b/i;
 const buyPack=/^buy\s*\$\s*[\d,.]+(?:\s*usd)?$/i;
-const playPromo=/^play now\s*[▶►▸›»→>!]?$/i;
+const promoAction=/^(?:play(?: now)?|(?:browse|explore|view|see|discover) (?:games|slots|(?:the )?(?:offer|deal|promotion)s?)|(?:shop|get it|spin) now)\s*[▶►▸›»→>!.]?$/i;
 const frenzyCopy=/\b(?:sportzino[-_ ]+frenzy|frenzy[-_ ]+jackpot|(?:the )?jackpot is growing|(?:our |the )?next big winner)\b/i;
 const socialCTA=/^(?:connect (?:my |your )?(?:facebook )?account(?: now)?|(?:connect|link) (?:(?:to|with|your) )?facebook(?: account)?)(?:[!.])?$/i;
 const socialCopy=/\b(?:want some extra coins|facebook|connect with (?:your )?(?:facebook )?account to get)\b/i;
@@ -103,14 +103,25 @@ const portal=el=>{
     return false;
 };
 const boundary='header,nav,main,article,footer,[role="banner"]';
-const promos=new Set(layers.filter(el=>!inStore(el) && promoCopy.test(words(el).slice(0,2000))));
+// Required notices can share marketing labels or artwork. Never infer a close
+// action when a surface asks for consent, collects data or owns a security flow.
+const requiredCopy=/\b(?:terms of (?:use|service)|terms and conditions (?:have changed|have been updated|agreement)|(?:accept|agree to|acknowledge) (?:the |our |these )?(?:updated )?(?:terms|privacy policy)|privacy preferences|cookie preferences|eligibility check|confirm you(?: are|.re) (?:over|at least)|verify your (?:email|phone)|two.factor|one.time (?:password|code)|enable location|set (?:a |your )?(?:deposit|time|play) limit)\b/i;
+const requiredControl=/^(?:i agree|accept terms|confirm age|enable location|verify|continue to (?:payment|verification))\b/i;
+const requiresUser=el=>stopCopy.test(words(el).slice(0,3500)) || requiredCopy.test(words(el).slice(0,3500)) ||
+    query(el,'form,input,iframe,video,[contenteditable],'+controls).some(node=>visible(node) &&
+        (node.matches('form,input,iframe,video,[contenteditable]') || labels(node).some(t=>requiredControl.test(t))));
+const knownDaily=el=>el.matches(dailyCard) || query(el,dailyCard).some(visible) ||
+    query(el,rewardTitleNodes).some(node=>titled(node,dailyTitle));
+const promos=new Set(layers.filter(el=>!inStore(el) && !requiresUser(el) && !knownDaily(el) &&
+    promoCopy.test(words(el).slice(0,2000))));
 const socials=new Set();
 const artworkPromos=new Set();
+const promoFrames=new Map();
 for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(el).some(t=>socialCTA.test(t))).slice(0,24)){
     for(let el=cta.parentElement,depth=0;el && el!==document.body && depth<8;el=el.parentElement,depth++){
         if(el.matches(boundary) || el.querySelector(boundary) || crossesStore(el)) break;
         const copy=words(el)+' '+assetCopy(el);
-        if(copy.length>1600 || stopCopy.test(copy)) break;
+        if(copy.length>1600 || requiresUser(el)) break;
         const rect=el.getBoundingClientRect();
         // A Facebook icon inside the CTA isn't the popup boundary. Require
         // distinct offer copy outside the CTA and the card-sized panel.
@@ -131,7 +142,7 @@ for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(
         const copy=words(el);
         if(copy.length>1600 || el.querySelector(boundary)) break;
         if(portal(el) && (dealCopy.test(copy+' '+assetCopy(el)) || promoCopy.test(copy)) &&
-            !stopCopy.test(copy)){
+            !requiresUser(el) && !knownDaily(el)){
             promos.add(el);
             break;
         }
@@ -140,13 +151,17 @@ for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(
 // Frenzy artwork can contain all promotional copy, leaving only Play Now in
 // the DOM. Require a separate fixed overlay and a substantial artwork card;
 // a game tile, page header or Coin Store card with the same CTA is not enough.
+const isBackdrop=el=>{
+    const r=el.getBoundingClientRect();
+    if(r.width<innerWidth*.8 || r.height<innerHeight*.8) return false;
+    const s=getComputedStyle(el);
+    return ['fixed','absolute'].includes(s.position) && s.pointerEvents!=='none' &&
+        visible(el) && atPoint(el);
+};
 const overlayFrame=el=>{
     for(let n=el,depth=0;n && n!==document.body && depth<9;n=n.parentElement,depth++){
         if(n.matches(boundary) || n.querySelector(boundary) || crossesStore(n)) return null;
-        const r=n.getBoundingClientRect(), s=getComputedStyle(n);
-        if(s.position==='fixed' && s.pointerEvents!=='none' &&
-           r.width>=innerWidth*.8 && r.height>=innerHeight*.8 && atPoint(n))
-            return stopCopy.test(words(n).slice(0,3500)) ? null : n;
+        if(isBackdrop(n)) return n;
     }
     return null;
 };
@@ -154,23 +169,28 @@ const modalArtwork=(el,rect)=>[el,...query(el,'img,picture,[role="img"],div,span
     if(!visible(node)) return false;
     const r=node.getBoundingClientRect();
     if(r.width<rect.width*.65 || r.height<rect.height*.55) return false;
-    return node.matches('img[src]') || /^url\(/i.test(getComputedStyle(node).backgroundImage);
+    return node.matches('img[src],svg[role="img"]') || [null,'::before','::after'].some(pseudo=>
+        /(?:^|,\s*)url\(/i.test(getComputedStyle(node,pseudo).backgroundImage));
 });
-for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(el).some(t=>playPromo.test(t))).slice(0,32)){
+for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(el).some(t=>promoAction.test(t))).slice(0,40)){
     const frame=overlayFrame(cta);
+    const semanticLayer=cta.closest(dialogs);
+    if((frame && requiresUser(frame)) || (semanticLayer && requiresUser(semanticLayer))) continue;
     if(!frame && !portal(cta)) continue;
     for(let el=cta.parentElement,depth=0;el && el!==frame && depth<8;el=el.parentElement,depth++){
         if(el.matches(boundary) || inStore(el) || el.querySelector(boundary)) break;
         const r=el.getBoundingClientRect(), copy=words(el), art=assetCopy(el);
-        if(copy.length>900 || stopCopy.test(copy) || el.querySelector('form,input,iframe,video')) break;
+        if(copy.length>900 || requiresUser(el) || knownDaily(el)) break;
         if(r.width<150 || r.height<150 || r.width>innerWidth*.92 || r.height>innerHeight*.98) continue;
-        const named=frenzyCopy.test(copy+' '+art);
+        const named=frenzyCopy.test(copy+' '+art) || promoCopy.test(copy+' '+art);
         // For opaque image URLs the fallback is structural and waits for a
         // verified corner X in the same portal before it will dismiss anything.
-        const imageOnly=/^(?:play now\s*[▶►▸›»→>!]?|[×✕✖x✗⨯]\s+play now)[\s×✕✖]*$/i.test(copy);
+        const imageOnly=promoAction.test(clean(copy.replace(/(?:^[×✕✖x✗⨯]\s+|\s+[×✕✖x✗⨯]$)/gi,''))) &&
+            query(el,controls+',a').filter(node=>visible(node) && labels(node).some(t=>promoAction.test(t))).length===1;
         if(!named && (!frame || !imageOnly || !modalArtwork(el,r))) continue;
         promos.add(el);
         artworkPromos.add(el);
+        if(frame) promoFrames.set(el,frame);
         break;
     }
 }
@@ -199,11 +219,13 @@ const closeControls=controls+',[tabindex],[aria-label],[title],[data-testid],[da
 const unrelatedLayer=(btn,scope)=>layers.some(layer=>layer.contains(btn) && !layer.contains(scope));
 const rankedClose=new Map();
 for(const scope of [...promos,...inboxes]){
+    if(requiresUser(scope) || knownDaily(scope)) continue;
+    const ownerFrame=promoFrames.get(scope);
     const surface=scope.getBoundingClientRect();
     for(let root=scope,depth=0;root && root!==document.body && depth<6;root=root.parentElement,depth++){
         if(depth && (inboxes.includes(scope) || root.matches(boundary) ||
             root.querySelector(boundary) || (socials.has(scope) ? inStore(root) && !stores.some(store=>store.contains(root) && store!==root) : inStore(root)) ||
-            stopCopy.test(words(root).slice(0,3500)))) break;
+            requiresUser(root) || (ownerFrame && !ownerFrame.contains(root)))) break;
         for(const hit of query(root,closeControls).slice(0,200)){
             const native=hit.closest(controls);
             const btn=native && root.contains(native) ? native : hit;
@@ -221,6 +243,8 @@ for(const scope of [...promos,...inboxes]){
             // A sibling X is accepted only near the verified card's top corner.
             // In a custom portal a non-button icon additionally needs a close marker.
             if(depth && !scope.contains(btn) && !corner) continue;
+            if(depth && !scope.contains(btn) && [...promos,...inboxes].some(other=>other!==scope &&
+                !other.contains(scope) && other.contains(btn))) continue;
             if(artworkPromos.has(scope) && !corner) continue;
             if(socials.has(scope) && !corner &&
                ![...labels(btn),clean(iconLabel)].some(t=>/^(?:not now|no thanks)$/i.test(t))) continue;
@@ -228,6 +252,7 @@ for(const scope of [...promos,...inboxes]){
             const score=(socials.has(scope)?32:0)+(scope.contains(btn)?16:0)+(explicit?8:0)+(marker?4:0)+(native?2:0)+(corner?1:0);
             rankedClose.set(btn,Math.max(score,rankedClose.get(btn) || 0));
         }
+        if(root===ownerFrame) break;
     }
 }
 if(act==='dismiss'){
@@ -242,12 +267,13 @@ if(promos.size){
     return {stage:'promo',kind:socials.size?'social-connect':artworkPromos.size?'artwork-offer':'offer',closeCount,path};
 }
 if(inboxes.length) return {stage:'inbox',closeCount,path};
-const covered=layers.some(layer=>!inStore(layer) && atPoint(layer));
+const covered=layers.some(layer=>!inStore(layer) && atPoint(layer)) ||
+    query(document,'div,section,aside').some(el=>isBackdrop(el) && !inStore(el) && !el.querySelector(boundary));
 const receiptSelector=dialogs+',[role="status"],[role="alert"],[class*="toast" i],[class*="notification" i],[class*="receipt" i]';
 const receiptCopy=/\b(?:daily (?:bonus|reward) (?:has been |was |is )?(?:successfully )?(?:claimed|collected)|successfully (?:claimed|collected) (?:your |the )?daily (?:bonus|reward)|congratulations[!.]? you have received free (?:gc and sc|sc and gc|gc|sc)\b)/i;
 if(act==='receipts'){
     const receipts=query(document,receiptSelector).filter(el=>{
-        if(!visible(el)) return false;
+        if(!visible(el) || requiresUser(el) || (covered && !atPoint(el))) return false;
         const copy=words(el);
         const compact=copy && copy.length<=800 && receiptCopy.test(copy) &&
             !unrelatedReward.test(copy+' '+assetCopy(el)) && !stopCopy.test(copy) &&
@@ -381,7 +407,7 @@ for(const hit of matches){
 }
 const top=Math.max(...ranked.values());
 const choices=[...ranked].filter(([,score])=>score===top);
-if(act==='store') return choices.length===1 && !layers.length ? choices[0][0] : null;
-return {stage:layers.length ? 'overlay' : choices.length===1 ? 'lobby' : choices.length ? 'ambiguous' : 'loading',
+if(act==='store') return choices.length===1 && !layers.length && !covered ? choices[0][0] : null;
+return {stage:layers.length || covered ? 'overlay' : choices.length===1 ? 'lobby' : choices.length ? 'ambiguous' : 'loading',
     storeCount:choices.length,path};
 """

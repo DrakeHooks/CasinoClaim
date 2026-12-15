@@ -25,6 +25,20 @@ class RewardsFlowTests(unittest.TestCase):
         click.assert_called_once_with(sb, "store")
         sb.open.assert_not_called()
 
+    def test_only_known_interruption_allows_one_store_reopen_after_stable_lobby(self):
+        sb = Mock()
+        stages = (["lobby", "loading", "promo", "overlay"] + ["lobby"] * 6 +
+                  ["overlay", "rewards"])
+        with patch.object(api, "_rewards_stage", side_effect=stages), \
+             patch.object(api, "_click_rewards_control", return_value=True) as click:
+            self.assertTrue(api._open_rewards(sb))
+        self.assertEqual([c.args[1] for c in click.call_args_list], ["store", "dismiss", "store"])
+        sb.open.assert_not_called()
+        with patch.object(api, "_rewards_stage", return_value="lobby"), \
+             patch.object(api, "_click_rewards_control", return_value=True) as click:
+            self.assertFalse(api._open_rewards(sb))
+        click.assert_called_once_with(sb, "store")
+
     def test_dismisses_known_promo_then_uses_header_not_inbox(self):
         sb = Mock()
         with patch.object(api, "_rewards_stage", side_effect=["promo", "inbox", "lobby", "rewards"]), \
@@ -205,9 +219,56 @@ document.querySelector('pre').textContent=JSON.stringify({first,lobby,social,loc
             "ready": ["rewards", None, None, None, "daily"],
             "protectedView": ["protected", None, None, None, None],
             "noClose": ["promo", "artwork-offer", None, None, None],
-            "noArtwork": ["rewards", None, None, None, None],
+            "noArtwork": ["overlay", None, None, None, None],
             "ordinaryTile": ["loading", None, None, None, None],
             "visited": ["frenzy-x", "store", "social-x", "daily"],
+        })
+
+    def test_distinguishes_new_campaigns_from_consent_and_unknown_overlays(self):
+        js = r"""
+const root=document.querySelector('main');
+const store='<section class="coin-store" role="dialog"><h2>Claim Free Rewards</h2>'+
+    '<article><h3>Progressive Daily Bonus</h3><button id="daily">Collect</button></article></section>';
+const backdrop=(body,z=10)=>'<div style="position:fixed;inset:0;z-index:'+z+';background:#0008">'+body+'</div>';
+const card=(html)=>'<section style="position:absolute;left:180px;top:100px;width:300px;height:280px">'+html+'</section>';
+const x=(id,left=448,top=78)=>'<button id="'+id+'" aria-label="Close" style="position:absolute;left:'+left+'px;top:'+top+'px;width:30px;height:30px">×</button>';
+const banner=card('<h2>Weekend Offer</h2><button id="ad">See Offer</button>');
+const arbitrary=card('<h2>We need your attention</h2><button>Continue</button>');
+const receipt='<div role="status" id="toast" style="position:fixed;top:100px;left:190px">Daily Bonus successfully claimed</div>';
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const inspect=(html)=>{
+    root.innerHTML=store+html;
+    return [scan('observe').stage,scan('dismiss')?.id??null,scan('daily-target')?.id??null,scan('receipts').length??0];
+};
+const result={
+    textCampaign:inspect(backdrop(banner+x('campaign-x'))),
+    terms:inspect(backdrop(card('<h2>Weekend Offer</h2><p>Accept the updated terms</p><button>I Agree</button><button>See Offer</button>')+x('terms-x'))),
+    noticeBesideArtwork:inspect(backdrop(card('<h2>Weekend Offer</h2><button>See Offer</button><button aria-label="Close" style="position:absolute;right:0;top:0">×</button>')+'<p>Accept the updated terms</p>')),
+    required:inspect(backdrop(card('<h2>Verify your age</h2><button>Play Now</button>')+x('gate-x'))),
+    unknown:inspect(receipt+backdrop(arbitrary+x('unknown-x'))),
+    tied:inspect(backdrop(banner+x('first-x',448,78)+x('second-x',181,78))),
+    stacked:inspect(backdrop(banner+x('lower-x'))+backdrop(card('<h2>Flash Sale</h2><button>View Deal</button>')+x('upper-x'),20)),
+    daily:inspect(''),
+};
+document.querySelector('pre').textContent=JSON.stringify(result);
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp, "sportzino-unknown-overlays.html")
+            fixture.write_text("<!doctype html><meta charset=utf-8><main></main><pre></pre><script>const FORM="
+                               + json.dumps(REWARDS_DOM) + ";\n" + js + "</script>", encoding="utf-8")
+            result = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", fixture.as_uri()],
+                                    check=True, capture_output=True, text=True, timeout=30)
+        payload = json.loads(re.search(r"<pre>(.*?)</pre>", result.stdout, re.S)[1])
+        self.assertEqual(payload, {
+            "textCampaign": ["promo", "campaign-x", None, 0],
+            "terms": ["overlay", None, None, 0],
+            "noticeBesideArtwork": ["overlay", None, None, 0],
+            "required": ["protected", None, None, 0],
+            "unknown": ["overlay", None, None, 0],
+            "tied": ["promo", None, None, 0],
+            "stacked": ["promo", "upper-x", None, 0],
+            "daily": ["rewards", None, "daily", 0],
         })
 
     def test_reachability_keeps_facebook_out_of_the_click_path(self):
@@ -280,7 +341,7 @@ document.querySelector('pre').textContent=JSON.stringify([
                                     check=True, capture_output=True, text=True, timeout=30)
         payload = json.loads(re.search(r"<pre>(.*?)</pre>", output.stdout, re.S)[1])
         self.assertEqual(payload, [[0,None], [1,"daily"], [1,"daily"], [0,None], [0,None], [1,"daily"],
-                                   [2,None], [0,None], [None,None], [1,None]])
+                                   [2,None], [0,None], [None,None], [None,None]])
 
     def test_store_top_reaches_lazy_rewards_without_clicking_paid_controls(self):
         js = r"""
