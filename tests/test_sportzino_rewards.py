@@ -134,6 +134,82 @@ class RewardsFlowTests(unittest.TestCase):
 
 @unittest.skipUnless(CHROMIUM, "Chromium is required for rendered Sportzino fixtures")
 class RewardsDOMTests(unittest.TestCase):
+    def test_frenzy_artwork_portal_then_facebook_then_real_daily(self):
+        js = r"""
+const root=document.querySelector('main');
+root.innerHTML='<header><button id="store">Coin Store</button></header>';
+const fixed='position:fixed;inset:0;background:#0008;z-index:10';
+const card='position:absolute;left:180px;top:110px;width:270px;height:320px';
+const corner='position:absolute;left:435px;top:80px;width:30px;height:30px';
+const art='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="270" height="285"><rect width="270" height="285" fill="navy"/></svg>');
+const image='<img style="width:270px;height:285px" alt="" src="'+art+'">';
+const button='<button id="play" type="button">Play Now ▶</button>';
+const icon='<svg width="18" height="18"><line x1="4" y1="4" x2="14" y2="14"/><line x1="14" y1="4" x2="4" y2="14"/></svg>';
+const close='<button id="frenzy-x" type="button" style="'+corner+'">'+icon+'</button>';
+const popup=(contents=image+button,x=close,extra='')=>'<div id="frenzy" style="'+fixed+'"><div style="'+card+'">'+contents+'</div>'+x+extra+'</div>';
+const store='<div class="coin-store" role="dialog"><h2>Claim Free Rewards</h2>'+
+    '<article><h3>Facebook Friendly</h3><button id="false-daily">Collect</button></article>'+
+    '<article><h3>Progressive Daily Bonus</h3><button id="daily" disabled>Collect</button></article></div>';
+root.insertAdjacentHTML('afterend',popup());
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const inspect=()=>[scan('observe').stage,scan('observe').kind??null,scan('dismiss')?.id??null,
+    scan('store')?.id??null,scan('daily-target')?.id??null];
+const visited=[];
+document.querySelector('#play').onclick=()=>visited.push('play');
+document.querySelector('#frenzy-x').onclick=()=>{visited.push('frenzy-x');document.querySelector('#frenzy').remove();};
+const first=inspect();
+scan('dismiss')?.click();
+document.querySelector('#store').onclick=()=>{visited.push('store');root.insertAdjacentHTML('beforeend',store);};
+const lobby=inspect();
+scan('store')?.click();
+const facebook='<div id="social" role="dialog" style="'+fixed+'"><section style="'+card+'">'+
+    '<h2>Want some extra coins?</h2><button id="connect">Connect Facebook</button></section>'+
+    '<button id="social-x" aria-label="Close offer" style="'+corner+'">×</button></div>';
+root.insertAdjacentHTML('afterend',facebook);
+document.querySelector('#connect').onclick=()=>visited.push('facebook');
+document.querySelector('#false-daily').onclick=()=>visited.push('false-daily');
+document.querySelector('#daily').onclick=()=>visited.push('daily');
+document.querySelector('#social-x').onclick=()=>{visited.push('social-x');document.querySelector('#social').remove();};
+const social=inspect();
+scan('dismiss')?.click();
+const locked=inspect();
+document.querySelector('#daily').disabled=false;
+const ready=inspect();
+scan('daily-target')?.click();
+root.insertAdjacentHTML('afterend',popup(image+button,close,'<input type="password">'));
+const protectedView=inspect();
+document.querySelector('#frenzy').remove();
+root.insertAdjacentHTML('afterend',popup(image+button,''));
+const noClose=inspect();
+document.querySelector('#frenzy').remove();
+root.insertAdjacentHTML('afterend',popup(button,close));
+const noArtwork=inspect();
+document.querySelector('#frenzy').remove();
+root.innerHTML='<article>'+image+button+close+'</article>';
+const ordinaryTile=inspect();
+document.querySelector('pre').textContent=JSON.stringify({first,lobby,social,locked,ready,protectedView,noClose,noArtwork,ordinaryTile,visited});
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp, "sportzino-frenzy-portal.html")
+            fixture.write_text("<!doctype html><meta charset=utf-8><main></main><pre></pre><script>const FORM="
+                               + json.dumps(REWARDS_DOM) + ";\n" + js + "</script>", encoding="utf-8")
+            result = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", fixture.as_uri()],
+                                    check=True, capture_output=True, text=True, timeout=30)
+        payload = json.loads(re.search(r"<pre>(.*?)</pre>", result.stdout, re.S)[1])
+        self.assertEqual(payload, {
+            "first": ["promo", "artwork-offer", "frenzy-x", None, None],
+            "lobby": ["lobby", None, None, "store", None],
+            "social": ["promo", "social-connect", "social-x", None, None],
+            "locked": ["rewards", None, None, None, None],
+            "ready": ["rewards", None, None, None, "daily"],
+            "protectedView": ["protected", None, None, None, None],
+            "noClose": ["promo", "artwork-offer", None, None, None],
+            "noArtwork": ["rewards", None, None, None, None],
+            "ordinaryTile": ["loading", None, None, None, None],
+            "visited": ["frenzy-x", "store", "social-x", "daily"],
+        })
+
     def test_reachability_keeps_facebook_out_of_the_click_path(self):
         js = r"""
 const main=document.querySelector('main');

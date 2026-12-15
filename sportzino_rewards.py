@@ -85,6 +85,8 @@ const promoShell='[class*="promo-modal" i],[class*="promotion-modal" i],'+
 const promoCopy=/\b(?:offers? ends? in|limited.time offer|promotional offer|promotion ends|special offer|welcome bonus|choose your wheel)\b/i;
 const dealCopy=/\b(?:hall of fame|(?:we.ve got a )?great deal for you|exclusive (?:coin )?(?:offer|deal))\b/i;
 const buyPack=/^buy\s*\$\s*[\d,.]+(?:\s*usd)?$/i;
+const playPromo=/^play now\s*[▶►▸›»→>!]?$/i;
+const frenzyCopy=/\b(?:sportzino[-_ ]+frenzy|frenzy[-_ ]+jackpot|(?:the )?jackpot is growing|(?:our |the )?next big winner)\b/i;
 const socialCTA=/^(?:connect (?:my |your )?(?:facebook )?account(?: now)?|(?:connect|link) (?:(?:to|with|your) )?facebook(?: account)?)(?:[!.])?$/i;
 const socialCopy=/\b(?:want some extra coins|facebook|connect with (?:your )?(?:facebook )?account to get)\b/i;
 const socialHeading=/\bwant some extra coins\b/i;
@@ -103,6 +105,7 @@ const portal=el=>{
 const boundary='header,nav,main,article,footer,[role="banner"]';
 const promos=new Set(layers.filter(el=>!inStore(el) && promoCopy.test(words(el).slice(0,2000))));
 const socials=new Set();
+const artworkPromos=new Set();
 for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(el).some(t=>socialCTA.test(t))).slice(0,24)){
     for(let el=cta.parentElement,depth=0;el && el!==document.body && depth<8;el=el.parentElement,depth++){
         if(el.matches(boundary) || el.querySelector(boundary) || crossesStore(el)) break;
@@ -134,6 +137,43 @@ for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(
         }
     }
 }
+// Frenzy artwork can contain all promotional copy, leaving only Play Now in
+// the DOM. Require a separate fixed overlay and a substantial artwork card;
+// a game tile, page header or Coin Store card with the same CTA is not enough.
+const overlayFrame=el=>{
+    for(let n=el,depth=0;n && n!==document.body && depth<9;n=n.parentElement,depth++){
+        if(n.matches(boundary) || n.querySelector(boundary) || crossesStore(n)) return null;
+        const r=n.getBoundingClientRect(), s=getComputedStyle(n);
+        if(s.position==='fixed' && s.pointerEvents!=='none' &&
+           r.width>=innerWidth*.8 && r.height>=innerHeight*.8 && atPoint(n))
+            return stopCopy.test(words(n).slice(0,3500)) ? null : n;
+    }
+    return null;
+};
+const modalArtwork=(el,rect)=>[el,...query(el,'img,picture,[role="img"],div,span').slice(0,35)].some(node=>{
+    if(!visible(node)) return false;
+    const r=node.getBoundingClientRect();
+    if(r.width<rect.width*.65 || r.height<rect.height*.55) return false;
+    return node.matches('img[src]') || /^url\(/i.test(getComputedStyle(node).backgroundImage);
+});
+for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(el).some(t=>playPromo.test(t))).slice(0,32)){
+    const frame=overlayFrame(cta);
+    if(!frame && !portal(cta)) continue;
+    for(let el=cta.parentElement,depth=0;el && el!==frame && depth<8;el=el.parentElement,depth++){
+        if(el.matches(boundary) || inStore(el) || el.querySelector(boundary)) break;
+        const r=el.getBoundingClientRect(), copy=words(el), art=assetCopy(el);
+        if(copy.length>900 || stopCopy.test(copy) || el.querySelector('form,input,iframe,video')) break;
+        if(r.width<150 || r.height<150 || r.width>innerWidth*.92 || r.height>innerHeight*.98) continue;
+        const named=frenzyCopy.test(copy+' '+art);
+        // For opaque image URLs the fallback is structural and waits for a
+        // verified corner X in the same portal before it will dismiss anything.
+        const imageOnly=/^(?:play now\s*[▶►▸›»→>!]?|[×✕✖x✗⨯]\s+play now)[\s×✕✖]*$/i.test(copy);
+        if(!named && (!frame || !imageOnly || !modalArtwork(el,r))) continue;
+        promos.add(el);
+        artworkPromos.add(el);
+        break;
+    }
+}
 const closeText=/^(?:close(?: (?:dialog|modal|offer|promotion|inbox|messages|popup))?|dismiss(?: (?:offer|inbox|popup))?|no thanks|not now|[×✕✖x✗⨯])$/i;
 const closeMarker=/^(?:[\w]+[-_ ]|[\w]+(?=Close))*(?:close|dismiss)(?:[-_ ](?:btn|button|icon|modal|dialog|popup|offer)|Button|Icon|Btn)?$/i;
 const closeIcon=btn=>{
@@ -158,7 +198,7 @@ const closeIcon=btn=>{
 const closeControls=controls+',[tabindex],[aria-label],[title],[data-testid],[data-sentry-component],[class*="close" i]';
 const unrelatedLayer=(btn,scope)=>layers.some(layer=>layer.contains(btn) && !layer.contains(scope));
 const rankedClose=new Map();
-for(const scope of (socials.size ? socials : [...promos,...inboxes])){
+for(const scope of [...promos,...inboxes]){
     const surface=scope.getBoundingClientRect();
     for(let root=scope,depth=0;root && root!==document.body && depth<6;root=root.parentElement,depth++){
         if(depth && (inboxes.includes(scope) || root.matches(boundary) ||
@@ -173,7 +213,7 @@ for(const scope of (socials.size ? socials : [...promos,...inboxes])){
             const explicit=[...labels(btn),clean(iconLabel)].some(t=>closeText.test(t));
             const marker=[btn.id,btn.getAttribute('data-testid'),btn.getAttribute('data-sentry-component'),...btn.classList]
                 .some(t=>t && closeMarker.test(t));
-            const icon=socials.has(scope) && closeIcon(btn);
+            const icon=(socials.has(scope) || artworkPromos.has(scope)) && closeIcon(btn);
             if(!explicit && !marker && !icon) continue;
             const r=btn.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
             const corner=Math.min(Math.abs(x-surface.left),Math.abs(x-surface.right))<=56 &&
@@ -181,6 +221,7 @@ for(const scope of (socials.size ? socials : [...promos,...inboxes])){
             // A sibling X is accepted only near the verified card's top corner.
             // In a custom portal a non-button icon additionally needs a close marker.
             if(depth && !scope.contains(btn) && !corner) continue;
+            if(artworkPromos.has(scope) && !corner) continue;
             if(socials.has(scope) && !corner &&
                ![...labels(btn),clean(iconLabel)].some(t=>/^(?:not now|no thanks)$/i.test(t))) continue;
             if(!native && (!(marker || explicit || icon) || !corner || !portal(scope))) continue;
@@ -198,7 +239,7 @@ if(act==="store" && (inboxes.length || promos.size || stores.length)) return nul
 const path=location.pathname;
 const closeCount=rankedClose.size;
 if(promos.size){
-    return {stage:'promo',kind:socials.size?'social-connect':'offer',closeCount,path};
+    return {stage:'promo',kind:socials.size?'social-connect':artworkPromos.size?'artwork-offer':'offer',closeCount,path};
 }
 if(inboxes.length) return {stage:'inbox',closeCount,path};
 const covered=layers.some(layer=>!inStore(layer) && atPoint(layer));
