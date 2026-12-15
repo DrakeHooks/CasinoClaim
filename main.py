@@ -228,6 +228,7 @@ api_modules = [
     "sweepicoAPI",
     "sweepsharkAPI",
     "yaycasinoAPI",
+    "reelzappyAPI",
     "luckylandAPI",
 
     # Luck Party
@@ -1515,6 +1516,10 @@ async def _run_yaycasino(channel):
     await yaycasino_uc(None, channel)
 
 
+async def _run_reelzappy(channel):
+    await reelzappy_uc(None, channel)
+
+
 async def _run_luckyland(channel):
     await luckyland_uc(None, channel)
 
@@ -1600,6 +1605,7 @@ casino_loop_entries: List[CasinoLoopEntry] = [
     CasinoLoopEntry("zula", "Zula Casino", _run_zula, 1440),
     CasinoLoopEntry("sportzino", "Sportzino", _run_sportzino, 1440),
     CasinoLoopEntry("yaycasino", "YayCasino", _run_yaycasino, 1440),
+    CasinoLoopEntry("reelzappy", "Reel Zappy", _run_reelzappy, 1440),
     CasinoLoopEntry("chipnwin", "Chipnwin", _run_chipnwin, 1440),
     CasinoLoopEntry("luckparty", "Luck Party", _run_luckparty, 1440),
     CasinoLoopEntry("winbonanza", "WinBonanza", _run_winbonanza, 1440),
@@ -2361,6 +2367,7 @@ MANUAL_CASINO_COMMANDS = {
     "smilescasino",
     "americanluck",
     "yaycasino",
+    "reelzappy",
     "realprize",
     "dara",
     "jumbo",
@@ -3330,6 +3337,16 @@ async def yaycasino_cmd(ctx):
     )
 
 
+@bot.command(name="reelzappy")
+async def reelzappy_cmd(ctx):
+    await ctx.send("Checking Reel Zappy for bonus…")
+    await _run_manual_casino_command(
+        ctx,
+        "Reel Zappy",
+        lambda pctx, channel: reelzappy_uc(pctx, channel),
+    )
+
+
 @bot.command(name="globalpoker", aliases=["gp", "global poker"])
 async def globalpoker_cmd(ctx):
     await ctx.send("Checking GlobalPoker for bonus…")
@@ -3700,6 +3717,7 @@ async def _debug_worker_flow(ctx, channel, key: str):
         "nolimitcoins": lambda: nolimitcoins_flow(ctx, driver, channel),
         "funrize": lambda: funrize_flow(ctx, driver, channel),
         "yaycasino": lambda: yaycasino_uc(ctx, channel),
+        "reelzappy": lambda: reelzappy_uc(ctx, channel),
         "globalpoker": lambda: global_poker(ctx, driver, channel),
         "jefebet": lambda: jefebet_casino(ctx, driver, channel),
         "smilescasino": lambda: smilescasino_casino(ctx, driver, channel),
@@ -3985,7 +4003,7 @@ async def help_cmd(ctx):
 !smilescasino, !yaycasino, !realprize, !luckyland, !dara, !jumbo,
 !spree, !chipnwin, !wildworld, !lonestar, !gains, !luckparty,
 !winbonanza, !stormrush, !scarletsands, !playtana, !cashoomo, !taofortune,
-!sweepjungle, !zumo, !jollysweeps, !sweepico, !sweepshark,
+!sweepjungle, !zumo, !jollysweeps, !sweepico, !sweepshark, !reelzappy,
 
 Aliases:
 !luckyparty, !lp
