@@ -298,7 +298,7 @@ document.querySelector('pre').textContent=JSON.stringify({first,lobby,social,loc
             "ready": ["rewards", None, None, None, "daily"],
             "protectedView": ["protected", None, None, None, None],
             "noClose": ["promo", "artwork-offer", None, None, None],
-            "noArtwork": ["overlay", None, None, None, None],
+            "noArtwork": ["overlay", "unclassified-or-required", None, None, None],
             "ordinaryTile": ["loading", None, None, None, None],
             "visited": ["frenzy-x", "store", "social-x", "daily"],
         })
@@ -348,6 +348,73 @@ document.querySelector('pre').textContent=JSON.stringify(result);
             "tied": ["promo", None, None, 0],
             "stacked": ["promo", "upper-x", None, 0],
             "daily": ["rewards", None, "daily", 0],
+        })
+
+    def test_classifies_renamed_semantic_campaigns_and_preserves_sensitive_or_daily_surfaces(self):
+        js = r"""
+const root=document.querySelector('main');
+const openStore='<header><button id="open">Coin Store</button></header>';
+const store='<section class="coin-store" role="dialog"><h2>Claim Free Rewards</h2>'+
+    '<article><h3>Progressive Daily Bonus</h3><button id="daily">Collect</button></article></section>';
+const glass=(text)=>'<div style="position:fixed;inset:0;z-index:40;background:#171722b0">'+text+'</div>';
+const card=(body,typ='')=>'<section '+typ+' style="position:absolute;left:155px;top:70px;width:320px;height:235px;background:white">'+body+'</section>';
+const x=(id)=>'<button type="button" id="'+id+'" aria-label="Close" style="position:absolute;left:82%;top:0;width:36px;height:34px">×</button>';
+const dismiss='<button type="button" id="later">Maybe later</button>';
+const games='<h2>Game Spotlight</h2><p>Our next featured games are in the lobby today.</p><button id="promo">Explore</button>';
+const sale='<h2>Anniversary Special</h2><p>This weekend only: get 25% extra.</p><button id="promo">View packages</button>';
+const scan=new Function('location','return function(){'+FORM+'};')({hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/lobby'});
+const inspect=(html, base=openStore)=>{
+  root.innerHTML=base+html;
+  const result=scan('observe');
+  return [result.stage,result.dismissal??null,scan('dismiss')?.id??null,scan('store')?.id??null,scan('daily-target')?.id??null];
+};
+const result={
+  games:inspect(glass(card(games+dismiss))),
+  sale:inspect(glass(card(sale+x('sale-x')))),
+  form:inspect(glass(card(games+x('not-a-close')+'<form><input aria-label="Email"></form>'))),
+  gating:inspect(glass(card(games+x('bad-close')+'<p>Consent required</p>'))),
+  daily:inspect(glass(card(games+x('do-not-dismiss')+'<p>Your reward streak: Day 4 of 7</p><button>Collect</button>'))),
+  mixed:inspect(glass(card(sale+x('also-bad'))+'<p>Verification required</p>')),
+  mixedDialog:inspect(glass(card(sale+x('also-bad'), 'role="dialog"')+'<p>Verification required</p>')),
+  tied:inspect(glass(card(sale+x('x-one')+x('x-two').replace('left:82%', 'left:0')))),
+  unclassified:inspect(glass(card('<h2>Welcome back</h2><p>We need your attention.</p>'+x('unknown-x')))),
+  clear:inspect(''),
+  nested:inspect('',store.replace('</article></section>','</article>'+glass(card(sale+x('inner'), 'role="dialog"'))+'</section>')),
+};
+root.innerHTML=openStore+glass(card(games+dismiss));
+const visited=[];
+for (const id of ['later','open','daily']){
+    const item=root.querySelector('#'+id);
+    if(item) item.onclick=()=>visited.push(id);
+}
+root.querySelector('#later').onclick=()=>{visited.push('later');root.querySelector('#later').parentElement.parentElement.remove();};
+root.querySelector('#open').onclick=()=>{visited.push('open');root.insertAdjacentHTML('beforeend',store);root.querySelector('#daily').onclick=()=>visited.push('daily');};
+scan('dismiss')?.click();
+scan('store')?.click();
+scan('daily-target')?.click();
+result.visited=visited;
+document.querySelector('pre').textContent=JSON.stringify(result);
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            fixture=Path(temp, "sportzino-semantic-campaign.html")
+            fixture.write_text("<!doctype html><meta charset=utf-8><main></main><pre></pre><script>const FORM="
+                               + json.dumps(REWARDS_DOM) + ";\n" + js + "</script>", encoding="utf-8")
+            output=subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", fixture.as_uri()],
+                                  check=True, capture_output=True, text=True, timeout=30)
+        data=json.loads(re.search(r"<pre>(.*?)</pre>", output.stdout, re.S)[1])
+        self.assertEqual(data, {
+            "games": ["promo", "unique-close", "later", None, None],
+            "sale": ["promo", "unique-close", "sale-x", None, None],
+            "form": ["overlay", None, None, None, None],
+            "gating": ["overlay", None, None, None, None],
+            "daily": ["overlay", None, None, None, None],
+            "mixed": ["overlay", None, None, None, None],
+            "mixedDialog": ["overlay", None, None, None, None],
+            "tied": ["promo", "ambiguous-close", None, None, None],
+            "unclassified": ["overlay", None, None, None, None],
+            "clear": ["lobby", None, None, "open", None],
+            "nested": ["promo", "unique-close", "inner", None, None],
+            "visited": ["later", "open", "daily"],
         })
 
     def test_reachability_keeps_facebook_out_of_the_click_path(self):

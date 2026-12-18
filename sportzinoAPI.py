@@ -1081,11 +1081,11 @@ def _log_rewards_stage(sb, stage, previous):
         # No query strings, account routes, rendered page dumps, or form values.
         path = info.get("path", "")
         route = path if re.fullmatch(r"/(?:(?:en/)?(?:lobby|casino|coinstore|coin-store|free-rewards)/?)?", path) else "other"
-        kind = info.get("kind", "") if stage == "promo" else ""
+        kind = info.get("kind", "") if stage in {"promo", "overlay"} else ""
         count = info.get("closeCount") if stage in {"promo", "inbox"} else info.get("storeCount")
-        print(f"[Sportzino] Rewards stage={stage} route={route} popup={kind or '-'} candidates={count}")
+        print(f"[Sportzino] Rewards stage={stage} route={route} popup={kind or '-'} candidates={count} close={info.get('dismissal', '-')}")
         event = {
-            "lobby": "sport_rewards_lobby", "promo": "sport_rewards_promo",
+            "lobby": "sport_rewards_lobby", "promo": "sport_rewards_promo", "overlay": "sport_rewards_overlay",
             "rewards": "sport_rewards_store", "protected": "sport_rewards_blocked",
         }.get(stage)
         if event:
@@ -1142,6 +1142,7 @@ def _open_rewards(sb: SB) -> bool:
             return True
         if state in {"inbox", "promo"} and _click_rewards_control(sb, "dismiss"):
             print(f"[Sportzino] Dismissed {state} during rewards navigation.")
+            emit_casino_event("sport_rewards_dismissed", "sportzino")
             # The transition can mount another promo or reveal the store.
             # Only reset the settling interval, not the overall budget.
             opened_for = 0
@@ -1193,6 +1194,7 @@ def _wait_for_daily_surface(sb: SB):
         if state in {"promo", "inbox"}:
             if _click_rewards_control(sb, "dismiss"):
                 print(f"[Sportzino] Dismissed {state} over the Daily Bonus view.")
+                emit_casino_event("sport_rewards_dismissed", "sportzino")
         elif state == "rewards":
             pending = _daily_claim_observation(sb)
             locked_polls = locked_polls + 1 if _daily_unavailable(pending) else 0
@@ -1546,6 +1548,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                         "confirmed login."
                     ),
                     "sportzino_rewards_missing",
+                    discord_message="Sportzino Daily Bonus Unverified.",
                     capture_current=state.get("status") not in {"protected", "checkout", "login"},
                 )
                 return
@@ -1587,7 +1590,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
             if pre_state["status"] in {"inbox", "promo", "overlay"}:
                 await evidence.send(f'[Sportzino] A popup ({pre_state["status"]}) blocked the Daily Bonus. No claim attempted.',
-                    'sportzino_rewards_popup')
+                    'sportzino_rewards_popup', discord_message='Sportzino Daily Bonus Unverified.')
                 return
 
             # Keep a masked Coin Store checkpoint before reporting or clicking.

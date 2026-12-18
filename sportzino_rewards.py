@@ -215,16 +215,93 @@ const closeIcon=btn=>{
         coords[0][0]===coords[1][0] && coords[0][2]===coords[1][2] &&
         coords[0][1]===coords[1][3] && coords[0][3]===coords[1][1];
 };
+// Some campaigns omit standard modal markup and rename their buttons and
+// CSS. Infer an optional campaign from independent surface and content
+// evidence, never from the existence of a Close button alone.
+const inferredPromos=new Map();
+const inferredScopes=new Set();
+const semanticDismiss=/^(?:no thanks|maybe later|not now|remind me later|skip for now)[.!]?$/i;
+const campaignOffer=/\b(?:limited[ -]time|this weekend only|for a limited time|ends? (?:tonight|soon|this weekend)|\d+(?:[.,]\d+)?\s*%\s*(?:off|extra|more)|(?:bonus|extra) (?:sweeps|gold) coins with (?:a |any )?(?:pack|package|purchase)|save \$\d|starter (?:deal|pack)|(?:anniversary|holiday|weekend) (?:sale|event|special))\b/i;
+const campaignGames=/\b(?:featured (?:games|slots)|new (?:release|titles?)|game spotlight|discover (?:our |the )?(?:latest|new) games|(?:slots?|games?) (?:of the week|just landed)|coming to the lobby)\b/i;
+const promoCta=/^(?:learn more|see (?:what.s new|the event|event details)|view (?:the )?(?:event|games|collection|specials|packages)|explore|show me(?: the offer)?|buy\s*\$[\d.,]+)[.!›→]?$/i;
+const dailyContext=/\b(?:daily (?:login )?(?:bonus|reward|streak|check.in)|(?:claim|collect) today.s (?:bonus|reward|prize)|(?:current|your) (?:reward )?streak|next daily|unlocks? in|come back in|check in today|day\s*\d+\s*(?:of\s*\d+|reward))\b/i;
+const strongerRequired=/\b(?:verification required|verify your identity|complete (?:verification|security check)|confirm your (?:date of birth|details)|age confirmation|geo.?location required|location permission|connection not secure|account (?:suspended|restricted|locked)|service not available|access restriction|consent required|self[ -]exclusion|reality check|session limit|reset your password)\b/i;
+const independentLayer=el=>el.matches(dialogs) || getComputedStyle(el).position==='fixed';
+const inferredOwner=el=>{
+    for(let scope=el,depth=0;scope && scope!==document.body && depth<9;scope=scope.parentElement,depth++){
+        if(scope.matches(boundary) || crossesStore(scope) || scope.querySelector(boundary)) break;
+        if(independentLayer(scope) || isBackdrop(scope)) return scope;
+    }
+    return null;
+};
+const sensitiveOwners=new WeakMap();
+const owningSurfaceIsSensitive=owner=>{
+    if(sensitiveOwners.has(owner)) return sensitiveOwners.get(owner);
+    for(let el=owner,depth=0;el && el!==document.body && depth<8;el=el.parentElement,depth++){
+        if(el.matches(boundary) || crossesStore(el) || el.querySelector(boundary)) break;
+        if(el!==owner && !independentLayer(el) && !isBackdrop(el)) continue;
+        const copy=words(el).slice(0,5000);
+        if(requiresUser(el) || strongerRequired.test(copy) || knownDaily(el) || dailyContext.test(copy)){
+            sensitiveOwners.set(owner,true);
+            return true;
+        }
+    }
+    sensitiveOwners.set(owner,false);
+    return false;
+};
+const optionalScopeSeeds=layers.concat(query(document,promoShell));
+for(const node of query(document,controls+',a,[role="heading"],h1,h2,h3,h4').filter(visible).slice(0,260)){
+    if(labels(node).some(t=>campaignOffer.test(t) || campaignGames.test(t) || semanticDismiss.test(t) || promoCta.test(t))){
+        let el=node;
+        for(let i=0;el && i<6 && el!==document.body;i++,el=el.parentElement){
+            if(el.matches(boundary) || crossesStore(el)) break;
+            if(!el.matches(controls+',a')) optionalScopeSeeds.push(el);
+        }
+    }
+}
+for(const scope of [...new Set(optionalScopeSeeds)]){
+    if(!visible(scope) || crossesStore(scope) || scope.matches(boundary) || scope.querySelector(boundary)) continue;
+    const owner=inferredOwner(scope);
+    if(!owner || (inStore(scope) && !independentLayer(owner))) continue;
+    const copy=words(scope);
+    if(!copy || copy.length>1600 || owningSurfaceIsSensitive(owner)) continue;
+    const rect=scope.getBoundingClientRect();
+    if(isBackdrop(scope) || rect.width<150 || rect.height<90 || rect.width>innerWidth*.96) continue;
+    const headings=query(scope,'h1,h2,h3,h4,[role="heading"]').filter(visible).map(words);
+    const acts=query(scope,controls+',a').filter(visible).map(labels);
+    const hasAction=acts.some(items=>items.some(t=>promoAction.test(t) || promoCta.test(t) || buyPack.test(t)));
+    const hasDecline=acts.some(items=>items.some(t=>semanticDismiss.test(t)));
+    const offer=campaignOffer.test(copy);
+    const discovery=campaignGames.test(copy);
+    const named=headings.some(line=>campaignOffer.test(line) || campaignGames.test(line) || promoCopy.test(line));
+    const art=modalArtwork(scope,rect);
+    if(!(offer || discovery || named) || !(hasAction || (named && art) || (named && hasDecline))) continue;
+    // Two independent cues beyond the modal itself. A coupon or title in a
+    // required notice, or an unrelated Learn More card, can't qualify alone.
+    if(!named && !hasDecline && !(offer && discovery) && !art) continue;
+    inferredPromos.set(scope,{owner, kind:discovery?'game-campaign':'optional-offer'});
+}
+// Keep the innermost coherent scope, so a backdrop wrapping multiple cards
+// cannot donate its Close to an adjacent dialog.
+for(const [scope, value] of inferredPromos){
+    if([...inferredPromos.keys()].some(other=>other!==scope && scope.contains(other))) continue;
+    promos.add(scope);
+    inferredScopes.add(scope);
+    promoFrames.set(scope,value.owner);
+}
 const closeControls=controls+',[tabindex],[aria-label],[title],[data-testid],[data-sentry-component],[class*="close" i]';
 const unrelatedLayer=(btn,scope)=>layers.some(layer=>layer.contains(btn) && !layer.contains(scope));
 const rankedClose=new Map();
 for(const scope of [...promos,...inboxes]){
     if(requiresUser(scope) || knownDaily(scope)) continue;
     const ownerFrame=promoFrames.get(scope);
+    const inferred=inferredScopes.has(scope);
+    if(ownerFrame && (requiresUser(ownerFrame) || strongerRequired.test(words(ownerFrame).slice(0,5000)) ||
+        knownDaily(ownerFrame) || (inferred && dailyContext.test(words(ownerFrame).slice(0,5000))))) continue;
     const surface=scope.getBoundingClientRect();
     for(let root=scope,depth=0;root && root!==document.body && depth<6;root=root.parentElement,depth++){
         if(depth && (inboxes.includes(scope) || root.matches(boundary) ||
-            root.querySelector(boundary) || (socials.has(scope) ? inStore(root) && !stores.some(store=>store.contains(root) && store!==root) : inStore(root)) ||
+            root.querySelector(boundary) || (!inferred && (socials.has(scope) ? inStore(root) && !stores.some(store=>store.contains(root) && store!==root) : inStore(root))) ||
             requiresUser(root) || (ownerFrame && !ownerFrame.contains(root)))) break;
         for(const hit of query(root,closeControls).slice(0,200)){
             const native=hit.closest(controls);
@@ -232,12 +309,13 @@ for(const scope of [...promos,...inboxes]){
             if(!buttonOK(btn) || !atPoint(btn) || unrelatedLayer(btn,scope) ||
                 /\b(?:buy|pay|confirm|purchase|continue|verify|accept|agree|submit|join|play|claim|collect)\b/i.test(labels(btn).join(' '))) continue;
             const iconLabel=btn.querySelector('svg title')?.textContent;
-            const explicit=[...labels(btn),clean(iconLabel)].some(t=>closeText.test(t));
+            const explicit=[...labels(btn),clean(iconLabel)].some(t=>closeText.test(t) || (inferred && semanticDismiss.test(t)));
             const marker=[btn.id,btn.getAttribute('data-testid'),btn.getAttribute('data-sentry-component'),...btn.classList]
                 .some(t=>t && closeMarker.test(t));
-            const icon=(socials.has(scope) || artworkPromos.has(scope)) && closeIcon(btn);
+            const icon=(socials.has(scope) || artworkPromos.has(scope) || inferred) && closeIcon(btn);
             if(!explicit && !marker && !icon) continue;
             const r=btn.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+            const decline=inferred && labels(btn).some(t=>semanticDismiss.test(t));
             const corner=Math.min(Math.abs(x-surface.left),Math.abs(x-surface.right))<=56 &&
                 y>=surface.top-170 && y<=surface.top+64 && r.width<=72 && r.height<=72;
             // A sibling X is accepted only near the verified card's top corner.
@@ -245,7 +323,7 @@ for(const scope of [...promos,...inboxes]){
             if(depth && !scope.contains(btn) && !corner) continue;
             if(depth && !scope.contains(btn) && [...promos,...inboxes].some(other=>other!==scope &&
                 !other.contains(scope) && other.contains(btn))) continue;
-            if(artworkPromos.has(scope) && !corner) continue;
+            if((artworkPromos.has(scope) || inferred) && !corner && !decline && !(scope.contains(btn) && explicit && !icon)) continue;
             if(socials.has(scope) && !corner &&
                ![...labels(btn),clean(iconLabel)].some(t=>/^(?:not now|no thanks)$/i.test(t))) continue;
             if(!native && (!(marker || explicit || icon) || !corner || !portal(scope))) continue;
@@ -255,16 +333,17 @@ for(const scope of [...promos,...inboxes]){
         if(root===ownerFrame) break;
     }
 }
-if(act==='dismiss'){
-    const best=Math.max(...rankedClose.values());
-    const choices=[...rankedClose].filter(([,score])=>score===best);
-    return choices.length===1 ? choices[0][0] : null;
-}
+const bestClose=Math.max(...rankedClose.values());
+const closeChoices=[...rankedClose].filter(([,score])=>score===bestClose);
+if(act==='dismiss') return closeChoices.length===1 ? closeChoices[0][0] : null;
 if(act==="store" && (inboxes.length || promos.size || stores.length)) return null;
 const path=location.pathname;
 const closeCount=rankedClose.size;
 if(promos.size){
-    return {stage:'promo',kind:socials.size?'social-connect':artworkPromos.size?'artwork-offer':'offer',closeCount,path};
+    return {stage:'promo',kind:socials.size?'social-connect':artworkPromos.size?'artwork-offer':
+        inferredScopes.size?inferredPromos.get(inferredScopes.values().next().value).kind:'offer',
+        dismissal:closeChoices.length===1?'unique-close':closeChoices.length?'ambiguous-close':'no-reachable-close',
+        closeCount,path};
 }
 if(inboxes.length) return {stage:'inbox',closeCount,path};
 const covered=layers.some(layer=>!inStore(layer) && atPoint(layer)) ||
@@ -288,7 +367,7 @@ if(act==='receipts'){
 }
 if(stores.length){
     // An unrelated overlay must not promote an underlying Coin Store to active.
-    if(covered) return {stage:'overlay',path};
+    if(covered) return {stage:'overlay',kind:'unclassified-or-required',path};
     // Still fail closed on unrelated store surfaces, but don't let an inner
     // paid-packs panel outrank a store that contains the actual daily card.
     const inner=stores.find(store=>stores.every(other=>other.contains(store)));
@@ -413,5 +492,5 @@ const top=Math.max(...ranked.values());
 const choices=[...ranked].filter(([,score])=>score===top);
 if(act==='store') return choices.length===1 && !layers.length && !covered ? choices[0][0] : null;
 return {stage:layers.length || covered ? 'overlay' : choices.length===1 ? 'lobby' : choices.length ? 'ambiguous' : 'loading',
-    storeCount:choices.length,path};
+    storeCount:choices.length,kind:layers.length || covered?'unclassified-or-required':undefined,path};
 """

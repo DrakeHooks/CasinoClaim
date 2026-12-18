@@ -24,6 +24,8 @@ EVENTS = {
     "scheduled_error": ("ERROR", "Scheduler", "Scheduled check ended with an error. See the host log for details."),
     "sport_rewards_lobby": ("DEBUG", "Sportzino", "Lobby confirmed; looking for the Coin Store."),
     "sport_rewards_promo": ("DEBUG", "Sportzino", "Recognized a popup; looking for its close control."),
+    "sport_rewards_overlay": ("DEBUG", "Sportzino", "An overlay still covers the rewards flow; no unsafe dismissal was attempted."),
+    "sport_rewards_dismissed": ("INFO", "Sportzino", "Closed a recognized popup and resumed the rewards flow."),
     "sport_rewards_store": ("DEBUG", "Sportzino", "Coin Store confirmed; checking the Daily Bonus card."),
     "sport_rewards_blocked": ("WARNING", "Sportzino", "Rewards check stopped at a protected or unexpected page."),
     "sport_rewards_clicked": ("INFO", "Sportzino", "Clicked the verified Daily Bonus; waiting for confirmation."),
