@@ -105,7 +105,7 @@ notes = "keep this too"
 class DashboardControlTests(unittest.IsolatedAsyncioTestCase):
     async def test_pause_and_resume_keep_schedule_then_stop(self):
         ns = dict(
-            asyncio=asyncio, _dashboard_control_lock=None, _dashboard_connected=True,
+            asyncio=asyncio, _dashboard_control_lock=None, _dashboard_controls_ready=lambda: True,
             _dashboard_paused=False, _dashboard_stop_requested=False,
             is_main_loop_running=Mock(return_value=True), start_main_loop=AsyncMock(),
             stop_main_loop=AsyncMock(), _publish_dashboard_state=Mock(),
@@ -124,7 +124,7 @@ class DashboardControlTests(unittest.IsolatedAsyncioTestCase):
     async def test_restart_preserves_scheduler_until_response_callback(self):
         receipt = Mock()
         ns = dict(
-            asyncio=asyncio, _dashboard_control_lock=None, _dashboard_connected=True,
+            asyncio=asyncio, _dashboard_control_lock=None, _dashboard_controls_ready=lambda: True,
             _dashboard_restart=Mock(pending=False, **{"reserve.return_value": receipt}),
             stop_main_loop=AsyncMock(),
         )
@@ -135,7 +135,7 @@ class DashboardControlTests(unittest.IsolatedAsyncioTestCase):
         receipt.assert_not_called()
 
     async def test_offline_control_fails_without_schedule_mutation(self):
-        ns = dict(asyncio=asyncio, _dashboard_control_lock=None, _dashboard_connected=False,
+        ns = dict(asyncio=asyncio, _dashboard_control_lock=None, _dashboard_controls_ready=lambda: False, _dashboard_control_error=lambda: "Discord is offline.",
                   start_main_loop=AsyncMock())
         control = load_main_function("_apply_dashboard_control", ns)
         with self.assertRaisesRegex(ValueError, "offline"):

@@ -433,7 +433,7 @@ def _origin_and_host(raw):
 class Dashboard:
     """Dashboard lifecycle and telemetry; browser state is never a credential source."""
 
-    def __init__(self, config_read, config_write, request_control, *, catalog):
+    def __init__(self, config_read, config_write, request_control, *, catalog, discord_enabled=True):
         self._config_read = config_read
         self._config_write = config_write
         self._request_control = request_control
@@ -476,7 +476,8 @@ class Dashboard:
         self._state_path = Path(os.getenv("DASHBOARD_STATE_PATH", "dashboard-state.json"))
         self._performance = PerformanceMonitor(self._state_path.parent)
         self._name = os.getenv("DASHBOARD_NAME", "Drake").strip()[:80] or "Drake"
-        invite = os.getenv("DASHBOARD_DISCORD_INVITE", "").strip()
+        self._discord_enabled = discord_enabled
+        invite = os.getenv("DASHBOARD_DISCORD_INVITE", "").strip() if discord_enabled else ""
         self._invite = self._validated_invite(invite)
         self._explicit_invite = self._invite is not None
         try:
@@ -744,7 +745,8 @@ class Dashboard:
                     "credentials_configured": bool(keys) and all(configured.get(key, False) for key in keys),
                 })
             return {
-                "name": self._name, "discord": {"connected": self._connected, "invite": self._invite},
+                "name": self._name, "discord": {"connected": self._connected, "invite": self._invite,
+                                                "discord_enabled": self._discord_enabled},
                 "bot": {"state": self._bot_state}, "catalog": copy.deepcopy(list(self._catalog.values())),
                 "sites": public_sites, "history": copy.deepcopy(self._state["history"]),
                 "layout": copy.deepcopy(self._state["layout"]), "config": config,

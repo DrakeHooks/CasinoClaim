@@ -35,18 +35,25 @@ The dashboard is optional and designed for private access.
 
 **New install:** Install Git and [Docker with Compose](https://docs.docker.com/compose/install/). The published container targets **Linux amd64**; the dashboard needs Compose **2.24.4+**. These steps use the `testing` branch and image intentionally. If you already run CasinoClaim, use the [existing-install guide](dashboard/DEPLOY.md#enable-the-dashboard-on-an-existing-install) instead of cloning a second copy.
 
-### 1. Clone the project and set up Discord
+### 1. Clone the project
 
-Run these on the computer that will host the bot:
+On the computer that will host the bot:
 
 ```sh
 git clone --branch testing https://github.com/DrakeHooks/CasinoClaim.git
 cd CasinoClaim
 ```
 
-[Create a Discord bot and invite it to your server](discordBot.md). Keep its token and the target channel ID handy.
+### 2. Set up the private dashboard
 
-### 2. Create your private settings file
+If Python 3 is available on the host, run the local setup wizard. It asks for a dashboard password without displaying it, creates `dashboard-secrets/.env`, and never overwrites an existing environment file.
+
+```sh
+python3 ops/setup-dashboard.py
+```
+
+<details>
+<summary>Set up manually instead</summary>
 
 ```sh
 umask 077
@@ -54,7 +61,7 @@ mkdir -p dashboard-secrets
 test -e dashboard-secrets/.env || cp .env.example dashboard-secrets/.env
 ```
 
-On the host, open **`dashboard-secrets/.env`** in a text editor. Fill in `DISCORD_TOKEN` and `DISCORD_CHANNEL`, then add these dashboard settings:
+Add the following to **`dashboard-secrets/.env`** on the host. Use a unique password of at least 16 characters (20+ recommended), and keep this file private.
 
 ```dotenv
 DASHBOARD_USERNAME=admin
@@ -62,7 +69,11 @@ DASHBOARD_PASSWORD=
 DASHBOARD_ORIGIN=http://127.0.0.1:8787
 ```
 
-Set a unique password of at least 16 characters (20+ recommended). Leave casino logins blank for now, or fill in only the sites you want to use. You can enter supported site credentials later in the dashboard. Never commit or share the secrets file.
+</details>
+
+**Discord is optional.** Leave both Discord fields unset for a dashboard-only install. For Discord commands and notifications, [create a Discord bot](discordBot.md) and add both `DISCORD_TOKEN` and `DISCORD_CHANNEL` to the same file. An existing install with both values keeps using Discord unless you explicitly opt out. To disable Discord without deleting its settings, set `CASINOCLAIM_DASHBOARD_ONLY=1` and recreate the bot with the same Compose files.
+
+You can add supported casino credentials from the dashboard after signing in. Do not send the password, Discord token, or environment file in chat or commit them to Git.
 
 ### 3. Start the bot and open the dashboard
 
@@ -70,7 +81,7 @@ Set a unique password of at least 16 characters (20+ recommended). Leave casino 
 docker compose -f docker-compose.yml -f docker-compose.dashboard.yml up -d --no-deps casino-bot
 ```
 
-Open [http://127.0.0.1:8787](http://127.0.0.1:8787) **on the bot host** and sign in. This starts only the bot; it does not start Watchtower. The dashboard overlay binds the web UI to loopback and removes the base file’s VNC port. For a remote host, [use an SSH forward](dashboard/DEPLOY.md#open-the-dashboard-from-another-computer) rather than exposing either port.
+Open [http://127.0.0.1:8787](http://127.0.0.1:8787) **on the bot host** and sign in. This starts only the bot; it does not start Watchtower. On a fresh dashboard-only install, open **Settings → Schedule** and enable the sites you want to check. Existing schedules are not changed. The dashboard overlay binds the web UI to loopback and removes the base file’s VNC port. For a remote host, [use an SSH forward](dashboard/DEPLOY.md#open-the-dashboard-from-another-computer) rather than exposing either port.
 
 <details>
 <summary>Discord only, without the dashboard</summary>
@@ -85,7 +96,7 @@ docker compose up -d --no-deps casino-bot
 
 ## Usage 🎰🤖
 
-Check **Settings** in the dashboard for Discord connection status and the active schedule. In Discord, use `!help` for commands, `!start` / `!stop` for the scheduler, or a per-site command from the table below. Scheduled intervals vary by site and are not a promise of when the next reward becomes available.
+Use **Dashboard** for scheduler controls and **Settings** to edit the active schedule. Dashboard-only mode keeps scheduled checks, dashboard logs, and recent results, but does not run Discord commands, send Discord alerts, or handle verification that requires Discord. If you enabled Discord, use `!help` for commands, `!start` / `!stop` for the scheduler, or a per-site command from the table below. Scheduled intervals vary by site and are not a promise of when the next reward becomes available.
 
 ## Config File
 

@@ -84,11 +84,11 @@ function greeting() {
   $('dateline').textContent = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' }).format(now);
 }
 function updateStatus() {
-  const connected = !!state.discord?.connected;
+  const controlsAvailable = state.discord?.discord_enabled === false || state.discord?.connected === true;
   const controlState = state.bot?.state || 'unknown';
   $('bot-state').textContent = labelize(controlState);
   for (const btn of $('controls').querySelectorAll('button')) {
-    btn.disabled = !connected || controlState === 'unknown' ||
+    btn.disabled = !controlsAvailable || controlState === 'unknown' ||
       (btn.dataset.control === 'start' && controlState === 'running') ||
       (btn.dataset.control === 'pause' && controlState !== 'running') ||
       (btn.dataset.control === 'stop' && controlState === 'stopped');

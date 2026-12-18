@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 import datetime as dt
 from typing import Awaitable, Callable, List, Optional, Any
 from concurrent.futures import ThreadPoolExecutor
+from dashboard.local_runtime import LocalReportChannel, capture_bot_output, runtime_mode
 from dashboard.restart import BotRestart
 
 from dotenv import load_dotenv
@@ -62,16 +63,13 @@ except Exception:
 # ───────────────────────────────────────────────────────────
 load_dotenv()
 
-DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
-DISCORD_CHANNEL_RAW = os.getenv("DISCORD_CHANNEL")
-
-if not DISCORD_TOKEN:
-    raise RuntimeError("Missing DISCORD_TOKEN in .env")
-
-if not DISCORD_CHANNEL_RAW:
-    raise RuntimeError("Missing DISCORD_CHANNEL in .env")
-
-DISCORD_CHANNEL = int(DISCORD_CHANNEL_RAW)
+try:
+    _runtime_mode = runtime_mode(os.environ)
+except ValueError as exc:
+    raise RuntimeError(str(exc)) from None
+DISCORD_ENABLED = _runtime_mode.discord_enabled
+DISCORD_TOKEN = _runtime_mode.token
+DISCORD_CHANNEL = _runtime_mode.channel_id
 
 DISCORD_HEARTBEAT_TIMEOUT = float(os.getenv("DISCORD_HEARTBEAT_TIMEOUT", "300"))
 DISCORD_GATEWAY_LOG_LEVEL = os.getenv("DISCORD_GATEWAY_LOG_LEVEL", "WARNING").upper()
@@ -1317,24 +1315,12 @@ async def on_message(message: discord.Message):
     own_output = (dashboard is not None and bot.user is not None
                   and message.author.id == bot.user.id)
     if own_output:
-        # A manual check can reply in a different channel. The trusted bot
-        # author and reviewed final caption are what identify an outcome.
-        outcome = dashboard.identify_claim_outcome(text)
-        if outcome:
-            try:
-                await asyncio.to_thread(dashboard.record_claim_outcome, *outcome, message.id, message.created_at)
-            except (OSError, ValueError):
-                logging.warning("[Dashboard] Unable to store a claim outcome.")
+        await capture_bot_output(
+            dashboard, _dashboard_countdown_event, text, message.id, message.created_at,
+            countdowns=getattr(message.channel, "id", None) == DISCORD_CHANNEL,
+        )
 
     if getattr(message.channel, "id", None) == DISCORD_CHANNEL:
-        if own_output:
-            timer = _dashboard_countdown_event(text)
-            if timer:
-                try:
-                    await asyncio.to_thread(_dashboard.record_countdown, *timer)
-                except (OSError, ValueError):
-                    logging.warning("[Dashboard] Unable to store a countdown.")
-
         if text.isdigit() and 5 <= len(text) <= 8:
             if getattr(bot, "awaiting_2fa_for", None):
                 bot.pending_2fa_code = text
@@ -1572,7 +1558,8 @@ async def _run_fortunecoins(channel):
 
     _exec_job_started()
     try:
-        await loop.run_in_executor(_executor, fortunecoins_uc_blocking, bot, channel.id, loop)
+        reporter = bot if DISCORD_ENABLED else channel
+        await loop.run_in_executor(_executor, fortunecoins_uc_blocking, reporter, channel.id, loop)
     finally:
         _exec_job_finished()
 
@@ -2248,7 +2235,7 @@ async def start_main_loop(channel: Optional[discord.abc.Messageable] = None) -> 
         return False
 
     if channel is None:
-        channel = bot.get_channel(DISCORD_CHANNEL)
+        channel = bot.get_channel(DISCORD_CHANNEL) if DISCORD_ENABLED else _dashboard_reporter
 
     if channel is None:
         print("[Loop] Cannot start, channel not found.")
@@ -2286,7 +2273,11 @@ async def stop_main_loop() -> bool:
     return True
 
 
-# Load/create config before the bot starts.
+# Existing configurations are loaded unchanged. A fresh local-only
+# install does not run any site before the user enables it in Settings.
+if not DISCORD_ENABLED and not CONFIG_PATH.exists():
+    for entry in casino_loop_entries:
+        entry.enabled = False
 load_config_from_disk(force=True, create_missing=True)
 
 
@@ -4056,7 +4047,7 @@ Examples:
 # Run bot
 # ───────────────────────────────────────────────────────────
 def _run_bot_supervised():
-    """Start Discord with a final crash guard.
+    """Start the configured runtime with a final crash guard.
 
     Normal command/API errors should be contained by the command wrappers above.
     This is only the last line of defense for a fatal discord.py/client crash.
@@ -4064,16 +4055,20 @@ def _run_bot_supervised():
     """
     global driver
     try:
-        if driver is None:
-            driver = _build_driver_with_retry(options)
-        bot.run(DISCORD_TOKEN, reconnect=True)
+        if DISCORD_ENABLED:
+            if driver is None:
+                driver = _build_driver_with_retry(options)
+            bot.run(DISCORD_TOKEN, reconnect=True)
+        else:
+            asyncio.run(_run_dashboard_only())
     except KeyboardInterrupt:
         raise
     except SystemExit:
         raise
     except Exception as e:
         _dashboard_event("fatal")
-        print(f"[Fatal] bot.run crashed: {type(e).__name__}: {e}")
+        label = "bot.run" if DISCORD_ENABLED else "dashboard scheduler"
+        print(f"[Fatal] {label} crashed: {type(e).__name__}: {e}")
         traceback.print_exc()
 
         if os.getenv("BOT_SUPERVISOR_RESTART_ON_FATAL", "1").strip().lower() in {
@@ -4095,6 +4090,7 @@ def _run_bot_supervised():
 # ───────────────────────────────────────────────────────────
 _dashboard = None
 _dashboard_loop = None
+_dashboard_reporter = None
 _dashboard_connected = False
 _dashboard_paused = False
 _dashboard_stop_requested = False
@@ -4113,8 +4109,40 @@ def _restart_busy():
     return _dashboard_browser_jobs > 0 or _casino_worker_busy() or miscellaneous_job
 
 
-_dashboard_restart = BotRestart(busy=_restart_busy, close=bot.close,
-                                exit_process=os._exit, record=_dashboard_event)
+async def _close_dashboard_scheduler():
+    await stop_main_loop()
+
+
+_dashboard_restart = BotRestart(
+    busy=_restart_busy, close=bot.close if DISCORD_ENABLED else _close_dashboard_scheduler,
+    exit_process=os._exit, record=_dashboard_event,
+)
+
+
+async def _run_dashboard_only():
+    global _dashboard_loop, _dashboard_reporter
+    _dashboard_reporter = LocalReportChannel(_dashboard, _dashboard_countdown_event)
+    _dashboard_loop = asyncio.get_running_loop()
+    try:
+        await start_main_loop(_dashboard_reporter)
+        print("[Dashboard] Local scheduler ready; no Discord connection.")
+        # A dashboard Stop stops scheduled jobs, not this HTTP-control loop.
+        await asyncio.Event().wait()
+    finally:
+        await stop_main_loop()
+        _dashboard_loop = _dashboard_reporter = None
+
+
+def _dashboard_controls_ready():
+    loop = _dashboard_loop
+    return (loop is not None and not loop.is_closed()
+            and (_dashboard_connected if DISCORD_ENABLED else _dashboard_reporter is not None))
+
+
+def _dashboard_control_error():
+    if DISCORD_ENABLED:
+        return "Discord is offline. Wait for the bot to reconnect."
+    return "The dashboard scheduler is starting. Try again in a moment."
 
 
 def _publish_dashboard_state():
@@ -4141,8 +4169,8 @@ async def _apply_dashboard_control(action):
     if _dashboard_control_lock is None:
         _dashboard_control_lock = asyncio.Lock()
     async with _dashboard_control_lock:
-        if not _dashboard_connected:
-            raise ValueError("Discord is offline. Wait for the bot to reconnect.")
+        if not _dashboard_controls_ready():
+            raise ValueError(_dashboard_control_error())
         if action == "restart":
             return _dashboard_restart.reserve("dashboard")
         if _dashboard_restart.pending:
@@ -4165,7 +4193,8 @@ async def _apply_dashboard_control(action):
                     _dashboard_event("scheduler_resumed")
                 _dashboard_paused = False
             elif not await start_main_loop():
-                raise ValueError("The configured Discord channel is unavailable.")
+                raise ValueError("The configured Discord channel is unavailable." if DISCORD_ENABLED
+                                 else "The dashboard scheduler could not be started.")
         else:
             raise ValueError("Unknown scheduler command.")
         _publish_dashboard_state()
@@ -4173,8 +4202,8 @@ async def _apply_dashboard_control(action):
 
 def _dashboard_request_control(action):
     loop = _dashboard_loop
-    if not _dashboard_connected or loop is None or loop.is_closed():
-        raise ValueError("Discord is offline. Wait for the bot to reconnect.")
+    if not _dashboard_controls_ready():
+        raise ValueError(_dashboard_control_error())
     result = asyncio.run_coroutine_threadsafe(_apply_dashboard_control(action), loop)
     try:
         return result.result(timeout=8)
@@ -4212,7 +4241,7 @@ def _start_private_dashboard():
         _dashboard_countdown_event = countdown_event
         instance = Dashboard(
             _dashboard_config_read, _dashboard_config_write,
-            _dashboard_request_control, catalog=CATALOG,
+            _dashboard_request_control, catalog=CATALOG, discord_enabled=DISCORD_ENABLED,
         )
         if instance.start():
             _dashboard = instance
@@ -4224,6 +4253,8 @@ def _start_private_dashboard():
 
 if __name__ == "__main__":
     _start_private_dashboard()
+    if not DISCORD_ENABLED and _dashboard is None:
+        sys.exit("Dashboard-only mode requires a running authenticated dashboard. Check dashboard settings and port.")
     try:
         _run_bot_supervised()
     finally:

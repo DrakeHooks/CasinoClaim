@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from dashboard.claim_outcomes import ClaimOutcomeParser
+from dashboard.local_runtime import capture_bot_output
 from dashboard import server
 import test_dashboard_server as fixture
 
@@ -114,6 +115,7 @@ class GatewayCaptureTest(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "discord": SimpleNamespace(Message=object), "asyncio": asyncio, "bot": bot,
             "DISCORD_CHANNEL": 2, "_dashboard": dashboard, "_dashboard_countdown_event": countdown,
+            "capture_bot_output": capture_bot_output,
         }
         exec(compile(ast.Module(body=[handler], type_ignores=[]), "main.py", "exec"), namespace)
 

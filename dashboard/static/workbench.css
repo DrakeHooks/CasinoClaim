@@ -317,3 +317,5 @@
 @media(max-width:440px){
   .settings-page .casino-config:has(.interval-field){grid-template-columns:minmax(0,1fr);gap:7px;padding-block:9px}
 }
+
+.settings-mode{display:inline-block;border:1px solid var(--line);border-radius:5px;padding:4px 7px;color:var(--muted);background:var(--wash);font:11px/1.3 var(--mono)}

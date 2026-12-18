@@ -2,8 +2,8 @@
 
 The dashboard runs in the bot process and uses the same scheduler and TOML
 file as the Discord commands. It is **off by default** and does not expose any
-public endpoint by itself. Settings shows the real Discord connection state
-and the update controls. For a fresh install, follow the [README quick start](../README.md#installation).
+public endpoint by itself. Settings shows whether Discord is connected, disconnected,
+or disabled, along with the update controls. For a fresh install, follow the [README quick start](../README.md#installation).
 
 ## Enable the dashboard on an existing install
 
@@ -53,6 +53,24 @@ volume. Run the commands on the bot host, not on your laptop.
    credentials. The dashboard overlay removes the base Compose file’s VNC
    port. Use both Compose files for future bot updates if the dashboard is
    enabled.
+
+## Run without Discord
+
+Fresh installs with neither `DISCORD_TOKEN` nor `DISCORD_CHANNEL` use
+dashboard-only mode. The [setup wizard](../ops/setup-dashboard.py) configures
+the authenticated dashboard locally without Discord values. Existing installs
+with both values continue using Discord unless you opt out.
+
+To disable Discord on an existing dashboard installation, add
+`CASINOCLAIM_DASHBOARD_ONLY=1` to the active `dashboard-secrets/.env` and
+recreate only `casino-bot` with the same Compose files and project. Keep
+`DASHBOARD_PASSWORD` and your exact `DASHBOARD_ORIGIN` configured. Leave the
+Discord credentials in place if you may want them later. To restore Discord,
+remove the override and recreate with both Discord values set.
+
+The scheduler, dashboard controls, logs, and stored data remain available.
+Discord commands and notifications are off, and verification workflows that
+require Discord cannot be completed in this mode.
 
 ## Open the dashboard from another computer
 
@@ -107,8 +125,8 @@ locally. Keep the dashboard and VNC ports off the public internet.
   data; leave it off unless you mean to use that feature.
 - **Start** starts or resumes scheduled jobs. **Pause** keeps their next run
   times and lets the current browser job finish. **Stop** stops scheduling.
-  A Selenium job already in its worker can finish normally. Discord stays
-  online. These controls don't power off or restart the container.
+  A Selenium job already in its worker can finish normally. If enabled,
+  Discord stays online. These controls don't power off or restart the container.
   **Restart** uses the same bot restart as Discord's `!restart`; the
   dashboard briefly disconnects and the process supervisor brings the bot
   back. This does not check for a new image, pull one, or reboot the host.

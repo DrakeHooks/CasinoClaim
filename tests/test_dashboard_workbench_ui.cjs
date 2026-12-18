@@ -384,6 +384,28 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.equal(await page.title(), 'CasinoClaim | Settings');
     await page.waitForSelector('#discord-light.online');
     assert.equal(await page.$eval('#discord-link', e => e.textContent), 'discord');
+    state.discord = {connected: false, discord_enabled: false};
+    await page.reload({waitUntil:'networkidle0'});
+    await page.waitForSelector('#discord-disabled');
+    assert.equal(await page.$eval('#discord-link', e=>e.hidden), true);
+    assert.equal(await page.$eval('#discord-light', e=>e.hidden), true);
+    const game = await browser.newPage();
+    try {
+      await game.goto(origin,{waitUntil:'networkidle0'});
+      assert.equal(await game.$eval('[data-control="pause"]', e=>e.disabled),false);
+      assert.equal(await game.$eval('[data-control="stop"]', e=>e.disabled),false);
+      assert.equal(await game.$eval('[data-control="start"]', e=>e.disabled),true);
+      state.discord = {connected:false, discord_enabled:true};
+      await game.reload({waitUntil:'networkidle0'});
+      assert.equal(await game.$eval('[data-control="pause"]', e=>e.disabled),true);
+      await page.reload({waitUntil:'networkidle0'});
+      assert.equal(await page.$eval('#discord-disabled', e=>e.hidden),true);
+      assert.equal(await page.$eval('#discord-light', e=>e.title),'Discord disconnected');
+    } finally {
+      state.discord = {connected:true, discord_enabled:true};
+      await game.close();
+    }
+
     assert.ok(await page.$('#update-action'));
     await page.type('#schedule-search','not a site');
     assert.equal(await page.$eval('.casino-config',e=>e.hidden),true);

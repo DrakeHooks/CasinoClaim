@@ -182,11 +182,17 @@
     } catch (error) { setNotice(error.message, true); }
   }
 
+  let discordDisabled = false;
   function updateDiscordStatus(discord) {
+    if (discord !== undefined) discordDisabled = discord?.discord_enabled === false;
+    const lamp = $('discord-light');
+    const link = $('discord-link');
+    lamp.hidden = link.hidden = discordDisabled;
+    $('discord-disabled').hidden = !discordDisabled;
+    if (discordDisabled) return;
     const connected = discord?.connected;
     const label = connected === true ? 'Discord connected' :
       connected === false ? 'Discord disconnected' : 'Discord status unknown';
-    const lamp = $('discord-light');
     if (lamp.title !== label) {
       lamp.title = label;
       lamp.setAttribute('aria-label', label);
@@ -202,7 +208,7 @@
       if (invite.protocol === 'https:' && !invite.username && !invite.password && !invite.port &&
           ['discord.com', 'www.discord.com', 'discord.gg'].includes(invite.hostname)) href = invite.href;
     } catch (_) { /* No Discord invite was configured. */ }
-    $('discord-link').href = href;
+    link.href = href;
   }
 
   async function loadStatus({ initial = false } = {}) {
