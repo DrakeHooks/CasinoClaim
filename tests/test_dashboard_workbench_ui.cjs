@@ -26,7 +26,7 @@ const initial = {
   config: {
     bot: {loop_stagger_seconds: 30, per_casino_timeout_seconds: 500, main_tick_sleep_seconds: 5},
     autoauth: {enabled: false, interval_minutes: 720, run_on_start: false},
-    autodataclear: {enabled: false, interval_minutes: 1440, run_on_start: false},
+    autodataclear: {enabled: false, interval_minutes: 0.12345678901234567, run_on_start: false},
     casinos: [{key: 'yaycasino', display_name: 'Yay Casino', enabled: true, interval_minutes: 1440}],
   },
   layout: [],
@@ -388,11 +388,41 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.type('#schedule-search','not a site');
     assert.equal(await page.$eval('.casino-config',e=>e.hidden),true);
     assert.equal(await page.$eval('.schedule-count',e=>e.textContent),'0 of 1 site');
+    for (const [key, amount, unit] of [
+      ['autoauth:interval_minutes', 12, 'hours'],
+      ['autodataclear:interval_minutes', initial.config.autodataclear.interval_minutes, 'minutes'],
+      ['interval:yaycasino', 1, 'days'],
+    ]) {
+      assert.equal(await page.$eval(`[name="${key}"]`, input => input.valueAsNumber), amount);
+      assert.equal(await page.$eval(`[name="${key}:unit"]`, select => select.value), unit);
+    }
     await page.$eval('[name="bot:loop_stagger_seconds"]', input => { input.value = '47'; });
     await page.click('#config-form [type="submit"]');
     await page.waitForFunction(() => document.getElementById('notice').textContent === 'Settings saved to TOML.');
     assert.equal(state.config.bot.loop_stagger_seconds, 47);
-    assert.equal(state.config.casinos[0].display_name, 'Yay Casino');
+    assert.deepEqual(state.config.casinos, initial.config.casinos);
+    assert.deepEqual(state.config.autodataclear, initial.config.autodataclear);
+    assert.deepEqual(state.config.autoauth, initial.config.autoauth);
+
+    await page.$eval('#schedule-search', input => { input.value = ''; input.dispatchEvent(new Event('input')); });
+    await page.select('[name="interval:yaycasino:unit"]', 'hours');
+    await page.$eval('[name="interval:yaycasino"]', input => { input.value = '1.5'; });
+    await page.select('[name="autoauth:interval_minutes:unit"]', 'days');
+    assert.equal(await page.$eval('[name="autoauth:interval_minutes"]', input => {
+      input.value = '366'; return input.checkValidity();
+    }), false);
+    await page.$eval('[name="autoauth:interval_minutes"]', input => { input.value = '2'; });
+    const previousSaves = mutations.filter(row => row.route === '/api/config').length;
+    await page.click('#config-form [type="submit"]');
+    await page.waitForFunction(() => document.querySelector('[name="interval:yaycasino"]').valueAsNumber === 90);
+    assert.equal(mutations.filter(row => row.route === '/api/config').length, previousSaves + 1);
+    assert.deepEqual(state.config.autoauth, {...initial.config.autoauth, interval_minutes: 2880});
+    assert.deepEqual(state.config.autodataclear, initial.config.autodataclear);
+    assert.deepEqual(state.config.casinos, [{...initial.config.casinos[0], interval_minutes: 90}]);
+
+    assert.equal(await page.$eval('#data-storage + #security h2', e=>e.textContent), 'Security');
+    assert.equal(await page.$eval('#security a', e=>new URL(e.href).pathname),
+      '/DrakeHooks/CasinoClaim/blob/testing/SECURITY.md');
 
     await page.waitForSelector('.appearance-panel:not([hidden])');
     assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');

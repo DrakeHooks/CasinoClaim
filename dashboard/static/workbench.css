@@ -278,3 +278,42 @@
   font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .redemptions-totals .gain{color:var(--theme-positive,#305f4a)}
 .redemptions-totals .loss{color:var(--theme-negative,#8b3e32)}
+
+/* Settings uses the dashboard palette without changing the other workspaces. */
+.settings-page{--settings-content:1060px;padding-bottom:44px}
+.settings-page .settings-head{max-width:var(--settings-content);padding-bottom:14px}
+.settings-page .settings-head p{font-size:13px;max-width:55ch}
+.settings-page .settings-jumps{width:min(100%,var(--settings-content));gap:6px;margin:0 0 16px}
+.settings-page .settings-jumps a{display:inline-flex;align-items:center;padding:5px 9px;min-height:30px;
+  border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink);text-decoration:none}
+.settings-page .settings-jumps a:hover{background:var(--wash);text-decoration:underline}
+.settings-page .settings-panel{width:min(100%,var(--settings-content));margin-top:14px;padding:0 20px 18px;min-width:0}
+.settings-page .settings-panel>.widget-heading{min-height:59px;gap:10px}
+.settings-page .settings-panel>.widget-heading h2{font-size:20px}
+.settings-page .settings-panel>.widget-heading>span{text-align:right;color:var(--muted)}
+.settings-page .settings-panel:target{outline:1px solid var(--accent);outline-offset:2px}
+.settings-care{width:min(100%,var(--settings-content));display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:14px;align-items:stretch}
+.settings-care .care-panel{display:flex;flex-direction:column;width:100%}
+.care-list{margin:0 0 10px}
+.care-list>div{padding:10px 0;border-top:1px solid var(--subline)}
+.care-list dt{font-size:12px;font-weight:650}
+.care-list dd{margin:3px 0 0;color:var(--muted);font-size:12px;line-height:1.5;max-width:58ch}
+.care-links{margin-top:auto;display:flex;align-items:center;flex-wrap:wrap;gap:3px 15px}
+.care-links .settings-link{min-height:30px;color:var(--focus)}
+@media(max-width:660px){
+  .settings-page .settings-head{padding-bottom:10px}
+  .settings-page .settings-panel{padding:0 13px 15px;margin-top:10px}
+  .settings-page .settings-panel>.widget-heading{min-height:52px}
+  .settings-page .settings-panel>.widget-heading h2{font-size:19px}
+  .settings-care{grid-template-columns:minmax(0,1fr);gap:0}
+}
+.settings-page .interval-field{display:grid;gap:6px;min-width:0}
+.settings-page .interval-label{font-size:12px;font-weight:600}
+.settings-page .interval-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px}
+.settings-page .interval-controls :is(input,select){min-height:36px;min-width:0;max-width:100%;width:100%;
+  border:1px solid var(--line);border-radius:6px;background:var(--paper);padding:5px 7px}
+.settings-page .casino-config:has(.interval-field){grid-template-columns:minmax(0,1fr) minmax(142px,235px);align-items:end}
+@media(max-width:440px){
+  .settings-page .casino-config:has(.interval-field){grid-template-columns:minmax(0,1fr);gap:7px;padding-block:9px}
+}

@@ -217,6 +217,15 @@ changing scheduled runs. It is not a substitute for host monitoring.
 
 ### Persistence and backups
 
+**Settings → Data & backups** covers local persistence. The adjacent
+**Security** section points to the [release trust guide](../SECURITY.md) for
+optional image pinning and encrypted backups. Opening the page changes neither
+the update policy nor your credential storage.
+
+The Settings schedule editor accepts days, hours, or minutes. The scheduler
+still stores the original `interval_minutes` values in TOML, so an existing
+install doesn't need a configuration rewrite or profile migration.
+
 Back up the bot's mounted config directory, including dashboard-state.json and
 the scheduler TOML, to separate storage. Keep the runtime .env backup separate
 and encrypted, and don't include it in support logs. Appearance and dashboard
