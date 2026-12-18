@@ -72,7 +72,7 @@ The scheduler, dashboard controls, logs, and stored data remain available.
 Discord commands and notifications are off, and verification workflows that
 require Discord cannot be completed in this mode.
 
-## Enable the compact live browser viewer
+## Enable the live browser viewer
 
 In the authenticated dashboard, choose **Edit layout → Widgets → Live
 Browser → Apply selection → Save layout**. Saving enables the widget
@@ -86,6 +86,10 @@ preview while enabled and may see unredacted account details. Use SSH
 forwarding or a protected HTTPS route, not public HTTP. The browser does not
 connect to port 5900. Frames are sampled only on request and are not written
 to disk.
+
+To make the preview larger, use **Edit layout**, then drag the widget’s bottom
+corner or use its size controls and select **Save layout**. The preview scales
+with the widget without cropping the browser frame.
 
 To disable the preview for all dashboard viewers, remove **Live Browser**
 from the widget list and **Save layout**. Pausing the preview stops it only
