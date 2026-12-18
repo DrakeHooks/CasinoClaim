@@ -195,11 +195,17 @@ For optional in-dashboard updates on an Alpine host, see the [host updater setup
 
 ### Optional widgets and refresh
 
-On the Dashboard select **Edit layout → Widgets** to add System performance,
-Next recorded unlocks, Balance scan coverage, Social casino news, or Public freebies. New widgets are off by
-default. Changes are previews until you save the layout; removing a widget
-doesn't delete its underlying data. Pin a widget to keep its layout position,
-then unpin before removing it.
+On the Dashboard select **Edit layout → Widgets** to add Recent Claims,
+System performance, Next recorded unlocks, Balance scan coverage, Social casino
+news, or Public freebies. Existing layouts stay as saved. Changes are previews
+until you save the layout; removing a widget doesn't delete its data. Pin a
+widget to keep its position, then unpin before removing it.
+
+Recent Claims shows the casino, time, and outcome: Claimed, Unavailable, or
+Unverified. Live Logs shows the recorded outcome as well as operational events
+like a check starting or finishing. A completed check by itself does not mean
+the reward was collected. Results that weren't previously recorded cannot be
+reconstructed from the live log.
 
 System performance shows CPU, memory, I/O pressure and free space from sources
 available to the bot. A container reading is scoped to the available cgroup;

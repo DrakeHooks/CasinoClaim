@@ -582,6 +582,7 @@ const workbench = new CCWorkbench('home',{
 });
 const widgetPins = [
   {button: $('logs-pin'), id: 'logs', label: 'live logs'},
+  {button: $('recent-claims-pin'), id: 'recent-claims', label: 'recent claims'},
   {button: $('movement-pin'), id: 'balance-movement', label: 'observed balance change'},
   ...['system-performance','next-claims','balance-coverage','social-news','public-freebies'].map(id => ({
     button:$(id + '-pin'), id, label:$(id + '-title').textContent.toLowerCase(),

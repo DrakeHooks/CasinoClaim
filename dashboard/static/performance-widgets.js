@@ -312,14 +312,77 @@
     }
   }
 
+  const claimLabels = new Map([
+    ['claimed','Claimed'], ['unavailable','Unavailable'], ['unverified','Unverified'],
+  ]);
+  const claimDate = new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric'});
+  let claims, claimRequest, claimError = false, claimSignature, claimsLastFetch = -Infinity;
+  function renderRecentClaims() {
+    if (!showing('recent-claims')) return;
+    const target = body('recent-claims'), signature = JSON.stringify([claims,claimError,prefs.clock]);
+    if (claimSignature === signature) return;
+    claimSignature = signature;
+    const list = node('ol','','optional-rows recent-claim-rows');
+    const formatter = clock();
+    const dateTitle = new Intl.DateTimeFormat(undefined,{dateStyle:'long'});
+    for (const {site,status,time} of claims || []) {
+      const item = node('li'), pill = node('span',claimLabels.get(status),'recent-claim-status');
+      pill.dataset.claimStatus = status;
+      const date = new Date(time);
+      const value = node('time',claimDate.format(date) + ', ' + formatter.format(date),'optional-number');
+      value.dateTime = date.toISOString();
+      value.title = dateTitle.format(date) + ', ' + formatter.format(date) + ' local time';
+      item.append(node('span',site,'recent-claim-site'),pill,value);
+      list.append(item);
+    }
+    target.replaceChildren(list.children.length ? list : node('p',
+      claimError ? 'Claim history temporarily unavailable.' :
+        !claims ? 'Loading claim history…' : 'No claim results recorded yet.','empty'));
+    if (list.children.length && claimError) target.append(node('p','Showing the last available results.','optional-note'));
+  }
+  async function refreshRecentClaims() {
+    if (!showing('recent-claims') || document.hidden || claimRequest) return;
+    if (performance.now() - claimsLastFetch < (prefs.refresh === 'quiet' ? 45000 : 15000)) return;
+    const controller = new AbortController();
+    claimRequest = controller;
+    claimsLastFetch = performance.now();
+    try {
+      const response = await fetch('/api/recent-claims', {credentials:'same-origin',cache:'no-store',
+        referrerPolicy:'same-origin',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(4500)])});
+      if (!response.ok) throw new Error('Claims unavailable');
+      const result = await response.json();
+      if (!Array.isArray(result?.entries)) throw new Error('Invalid claim history');
+      claims = result.entries.flatMap(row => {
+        if (!claimLabels.has(row?.status) || typeof row.site !== 'string' || !row.site.trim() ||
+            typeof row.timestamp !== 'string' || row.timestamp.length > 40) return [];
+        const time = Date.parse(row.timestamp);
+        return Number.isFinite(time) ? [{site:row.site.trim(),status:row.status,time}] : [];
+      }).sort((a,b)=>b.time-a.time).slice(0,30);
+      claimError = false;
+    } catch (_) {
+      if (!controller.signal.aborted) claimError = true;
+    } finally {
+      claimRequest = null;
+      if (!controller.signal.aborted) renderRecentClaims();
+      else if (showing('recent-claims') && !document.hidden) void refreshRecentClaims();
+    }
+  }
+  function pauseClaims() {
+    claimRequest?.abort();
+    claimsLastFetch = -Infinity;
+  }
+
   function paint() {
     if (document.hidden) return;
     const now = Date.now();
     renderUnlocks(now);
     renderCoverage(now);
+    renderRecentClaims();
   }
   window.CCWidgets = {setSites(value) { sites = Array.isArray(value) ? value : []; paint(); }};
   board.addEventListener('cc:layout', () => {
+    if (!showing('recent-claims')) pauseClaims();
+    else void refreshRecentClaims();
     if (!showing('system-performance') && request) {
       request.abort();
       lastFetch = -Infinity;
@@ -336,6 +399,7 @@
   document.addEventListener('cc:preferences', paint);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      pauseClaims();
       request?.abort();
       feedRequest?.abort();
       lastFetch = -Infinity;
@@ -345,8 +409,10 @@
     paint();
     void refreshPerformance();
     void refreshFeeds();
+    void refreshRecentClaims();
   });
   setInterval(paint,1000);
   setInterval(refreshPerformance,5000);
   setInterval(refreshFeeds,5000);
+  setInterval(refreshRecentClaims,5000);
 })();

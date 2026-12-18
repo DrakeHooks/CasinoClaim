@@ -8,7 +8,7 @@
     return node;
   };
   const limit = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
-  const pinnable = id => ['logs','balance-movement','system-performance','next-claims','balance-coverage','social-news','public-freebies'].includes(id);
+  const pinnable = id => ['logs','balance-movement','system-performance','next-claims','recent-claims','balance-coverage','social-news','public-freebies'].includes(id);
   const tidy = (rows) => Array.isArray(rows) ? rows.filter(x => x && typeof x.id === 'string' &&
     Number.isInteger(x.width) && Number.isInteger(x.height)).map(({id,width,height,pinned}) => ({
       id, width:limit(width,3,12), height:limit(height,1,8), ...(pinnable(id) && pinned === true ? {pinned:true} : {}),
@@ -30,7 +30,7 @@
       this.edit.addEventListener('click', () => this.setEditing(true));
       document.querySelector('#layout-cancel').addEventListener('click', () => this.setEditing(false));
       document.querySelector('#layout-reset').addEventListener('click', () => {
-        this.rows = this.defaults();
+        this.rows = this.defaults(false,true);
         this.apply();
         this.announce('Default layout preview. Save layout to keep it.');
       });
@@ -45,18 +45,21 @@
 
     tiles() { return [...this.board.querySelectorAll(':scope > [data-widget]')]; }
 
-    defaults(includeOptional = false) {
-      return this.tiles().filter(tile => includeOptional || !tile.hasAttribute('data-optional')).sort((a,b) => Number(a.dataset.rank)-Number(b.dataset.rank))
+    defaults(includeOptional = false, includeDefaultOptional = false) {
+      return this.tiles().filter(tile => includeOptional || !tile.hasAttribute('data-optional') ||
+        (includeDefaultOptional && tile.hasAttribute('data-default-optional'))).sort((a,b) => Number(a.dataset.rank)-Number(b.dataset.rank))
         .map(tile => ({id:tile.dataset.widget, width:limit(Number(tile.dataset.width)||4,3,12),
           height:limit(Number(matchMedia('(max-width: 720px)').matches && tile.dataset.mobileHeight || tile.dataset.height)||3,1,8)}));
     }
 
     sync(workspace) {
+      this.synced = true;
       if (!this.editing) this.saved = tidy(workspace?.[this.page]);
       this.apply();
     }
 
     arrange(rows) {
+      if (this.synced && !rows.length) rows = this.defaults(false,true);
       const defaults = this.defaults();
       const base = new Set(defaults.map(item => item.id));
       const current = new Map(this.defaults(true).map(item => [item.id,item]));

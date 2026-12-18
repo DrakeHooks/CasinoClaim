@@ -52,7 +52,13 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
   state.sites[1].available_at = nowSeconds + 1800;
   state.sites[1].balance_source = 'auto';
   state.sites[1].balance_recorded_at = nowSeconds - 48*3600;
-  let performancePolls = 0, feedPolls = 0;
+  let performancePolls = 0, feedPolls = 0, claimPolls = 0;
+  let claimEntries = [
+    {id:'a',site_id:'yaycasino',site:'Yay Casino',status:'claimed',timestamp:'2026-12-18T03:00:00Z'},
+    {id:'b',site_id:'zula',site:'Zula Casino',status:'unavailable',timestamp:'2026-12-18T02:00:00Z'},
+    {id:'c',site_id:'fixture',site:attack,status:'unverified',timestamp:'2026-12-18T01:00:00Z'},
+    {id:'d',site_id:'fixture',site:'Invalid result',status:'invalid',timestamp:'2026-12-18T01:00:00Z'},
+  ];
   let rows = [log(1, 'INFO', 'Bot ready'), log(2, 'WARNING', attack)];
   let stream = 'first';
   const seenPolls = [];
@@ -63,6 +69,10 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       res.writeHead(code, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'});
       res.end(JSON.stringify(data));
     };
+    if (route === '/api/recent-claims') {
+      claimPolls++;
+      return json({entries:claimEntries});
+    }
     if (route === '/api/public-feeds') {
       feedPolls++;
       return json({updated_at:nowSeconds,refreshing:false,
@@ -341,6 +351,26 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
     assert.equal(await page.$eval('[data-widget=next-claims]',e=>e.hidden),true);
     assert.equal(state.workspace.home.some(row=>row.id==='next-claims'),false);
+    assert.equal(claimPolls,0,'Hidden claims widget never fetches history for a saved layout');
+    const beforeClaims = state.workspace.home.map(row=>({...row}));
+    await page.click('#layout-edit');
+    await chooseWidgets(['recent-claims']);
+    await page.waitForSelector('.recent-claim-rows li');
+    assert.deepEqual(await page.$$eval('.recent-claim-status', els=>els.map(el=>el.textContent)),
+      ['Claimed','Unavailable','Unverified']);
+    assert.equal(await page.$eval('.recent-claim-rows li:first-child time', el=>el.dateTime),
+      '2026-12-18T03:00:00.000Z');
+    assert.equal(await page.$$eval('#recent-claims-body img', els=>els.length),0);
+    assert.match(await page.$eval('#recent-claims-body', el=>el.textContent),/must-not-load/);
+    await page.click('#layout-save');
+    await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
+    assert.deepEqual(state.workspace.home.filter(row=>row.id!=='recent-claims'),beforeClaims);
+    await page.reload({waitUntil:'networkidle0'});
+    await page.waitForSelector('.recent-claim-rows li');
+    await page.click('#recent-claims-pin');
+    await page.waitForSelector('#recent-claims-pin[aria-pressed=true]');
+    assert.equal(state.workspace.home.find(row=>row.id==='recent-claims').pinned,true);
+
 
     await page.click('[data-control="restart"]');
     await page.waitForSelector('#dialog[open]');
@@ -574,6 +604,11 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
           box => box.scrollHeight <= box.clientHeight + 1));
       }
     }
+    state.workspace.home = [];
+    claimEntries = [];
+    await page.goto(origin,{waitUntil:'networkidle0'});
+    await page.waitForFunction(() => document.getElementById('recent-claims-body').textContent.includes('No claim results recorded yet.'));
+    assert.equal(await page.$eval('[data-widget="recent-claims"]', el=>el.hidden),false);
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();

@@ -43,3 +43,15 @@
 .public-feed-title{font-size:12px;color:var(--accent);text-decoration:none;overflow-wrap:anywhere}
 .public-feed-title:hover,.public-feed-title:focus-visible{text-decoration:underline}
 .public-feed-list small{color:var(--muted);font-size:10px;line-height:1.3}
+
+.recent-claim-rows{margin:0}
+.recent-claim-rows li{grid-template-columns:minmax(0,1fr) auto minmax(0,auto);column-gap:10px}
+.recent-claim-site{min-width:0}
+.recent-claim-rows time{font-size:10px;color:var(--muted);white-space:nowrap}
+.recent-claim-status{padding:2px 6px;border:1px solid var(--line);border-radius:5px;font-size:10px;white-space:nowrap}
+.recent-claim-status[data-claim-status="claimed"]{border-color:var(--green);color:var(--green)}
+.recent-claim-status[data-claim-status="unverified"]{border-style:dashed}
+@container (max-width:300px){
+  .recent-claim-rows li{grid-template-columns:minmax(0,1fr) auto;row-gap:2px}
+  .recent-claim-rows time{grid-column:1/-1}
+}

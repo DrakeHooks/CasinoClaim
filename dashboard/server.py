@@ -29,6 +29,7 @@ from dotenv.parser import parse_stream
 from casino_credentials import MAX_ENV_BYTES, credential_env_path
 
 from .font_library import FontLibraryError, catalog_payload, install_font, parse_font_path, read_cached_font
+from .claim_outcomes import ClaimOutcomeParser, LEGACY_SITE_LABELS, STATUSES, STATUS_LOG_EVENT
 from .live_log import LiveLog
 from .performance import PerformanceMonitor
 from .public_feeds import public_feed_state
@@ -76,12 +77,14 @@ ENV_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
 MAX_BODY = 65536
 MAX_SITES = 160
 MAX_HISTORY = 366
+MAX_CLAIM_OUTCOMES = 100
+CLAIM_MESSAGE_ID = re.compile(r"[0-9]{1,20}\Z")
 MAX_CHARTS = 24
 MAX_WORKSPACE_WIDGETS = 40
 WORKSPACE_WIDGETS = {
     "home": frozenset((
         "summary", "scheduler", "sites", "balances", "config", "projection", "logs", "balance-movement",
-        "redemptions-summary", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies",
+        "redemptions-summary", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies", "recent-claims",
     )),
     "redemptions": frozenset(("metrics", "trend", "entries", "filters")),
 }
@@ -239,7 +242,7 @@ def _workspace_widgets(page, widgets, layout):
     seen = set()
     for widget in widgets:
         expected = {"id", "width", "height"}
-        pinnable = ("logs", "balance-movement", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies")
+        pinnable = ("logs", "balance-movement", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies", "recent-claims")
         if (isinstance(widget, dict) and page == "home" and widget.get("id") in pinnable
                 and "pinned" in widget and type(widget["pinned"]) is bool):
             expected.add("pinned")
@@ -451,7 +454,9 @@ class Dashboard:
                 "supported": item.get("supported", mode in ("auto", "command")) is True,
                 "mode": mode, "note": item.get("note"),
             }
-        self._live_log = LiveLog({key: value["name"] for key, value in self._catalog.items()})
+        self._claim_labels = {**LEGACY_SITE_LABELS, **{key: value["name"] for key, value in self._catalog.items()}}
+        self._live_log = LiveLog(self._claim_labels)
+        self._claim_parser = ClaimOutcomeParser(self._claim_labels)
         self._password = os.getenv("DASHBOARD_PASSWORD", "")
         self._username = os.getenv("DASHBOARD_USERNAME", "admin")
         self._auth_digest = hashlib.sha256(f"{self._username}:{self._password}".encode()).digest()
@@ -502,6 +507,7 @@ class Dashboard:
             ],
             "countdowns_chart_seeded": True,
             "redemptions": [],
+            "claim_outcomes": [],
             "workspace": {},
         }
 
@@ -515,6 +521,7 @@ class Dashboard:
             if (not isinstance(data, dict) or not isinstance(data.get("sites"), list)
                     or not isinstance(data.get("history"), list) or not isinstance(data.get("layout"), list)):
                 raise ValueError
+            data["claim_outcomes"] = self._load_claim_outcomes(data.get("claim_outcomes"))
             ledger = data.setdefault("redemptions", [])
             if (not isinstance(ledger, list) or len(ledger) > MAX_LEDGER or
                     any(not isinstance(row, dict) or not isinstance(row.get("date"), str) for row in ledger) or
@@ -752,6 +759,72 @@ class Dashboard:
     def log_event(self, event, site=None):
         """Record an explicitly allowed app event, not a raw log line."""
         self._live_log.record(event, site)
+
+    @staticmethod
+    def _claim_timestamp(value):
+        if not isinstance(value, dt.datetime) or value.tzinfo is None:
+            return None
+        return value.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+
+    def _load_claim_outcomes(self, stored):
+        # History is optional; malformed legacy entries cannot disable the bot.
+        if not isinstance(stored, list):
+            return []
+        records = []
+        seen = set()
+        for row in reversed(stored[-MAX_CLAIM_OUTCOMES:]):
+            if not isinstance(row, dict):
+                continue
+            message_id, site_id, status, timestamp = (
+                row.get("id"), row.get("site_id"), row.get("status"), row.get("timestamp"),
+            )
+            if (not isinstance(message_id, str) or not CLAIM_MESSAGE_ID.fullmatch(message_id)
+                    or message_id in seen or not isinstance(site_id, str) or site_id not in self._claim_labels
+                    or not isinstance(status, str) or status not in STATUSES
+                    or not isinstance(timestamp, str) or len(timestamp) > 32):
+                continue
+            try:
+                utc_timestamp = self._claim_timestamp(dt.datetime.fromisoformat(timestamp))
+            except (ValueError, OverflowError):
+                continue
+            if utc_timestamp is not None:
+                records.append({"id": message_id, "site_id": site_id, "status": status, "timestamp": utc_timestamp})
+                seen.add(message_id)
+        return sorted(records, key=lambda row: (row["timestamp"], int(row["id"])))
+
+    def identify_claim_outcome(self, content):
+        return self._claim_parser.parse(content)
+
+    def record_claim_outcome(self, site_id, status, message_id, timestamp):
+        if (not self._password or not isinstance(site_id, str) or site_id not in self._claim_labels
+                or not isinstance(status, str) or status not in STATUSES):
+            return
+        key = str(message_id)
+        if not CLAIM_MESSAGE_ID.fullmatch(key):
+            return
+        utc_timestamp = self._claim_timestamp(timestamp)
+        if utc_timestamp is None:
+            return
+
+        def update(candidate):
+            rows = candidate["claim_outcomes"]
+            if any(row["id"] == key for row in rows):
+                return
+            rows.append({"id": key, "site_id": site_id, "status": status, "timestamp": utc_timestamp})
+            rows.sort(key=lambda row: (row["timestamp"], int(row["id"])))
+            del rows[:-MAX_CLAIM_OUTCOMES]
+
+        if self._mutate(update):
+            self.log_event(STATUS_LOG_EVENT[status], site_id)
+
+    def recent_claims_snapshot(self):
+        with self._lock:
+            return {
+                "entries": [
+                    {**entry, "site": self._claim_labels[entry["site_id"]]}
+                    for entry in reversed(self._state["claim_outcomes"])
+                ],
+            }
 
     def log_snapshot(self, query):
         try:
@@ -1163,6 +1236,8 @@ class Dashboard:
                             self._json(404, {"error": "Install this font from Appearance settings first."})
                         else:
                             self._reply(200, font, "font/woff2")
+                    elif self.path == "/api/recent-claims":
+                        self._json(200, dashboard.recent_claims_snapshot())
                     elif self.path in ("/api/performance", "/api/public-feeds"):
                         if (self.headers.get("Origin", dashboard._origin) != dashboard._origin or
                                 self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")):

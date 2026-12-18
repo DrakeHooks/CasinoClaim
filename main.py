@@ -1312,10 +1312,22 @@ bot._2fa_lock = threading.Lock()
 
 @bot.event
 async def on_message(message: discord.Message):
+    text = message.content.strip()
+    dashboard = _dashboard
+    own_output = (dashboard is not None and bot.user is not None
+                  and message.author.id == bot.user.id)
+    if own_output:
+        # A manual check can reply in a different channel. The trusted bot
+        # author and reviewed final caption are what identify an outcome.
+        outcome = dashboard.identify_claim_outcome(text)
+        if outcome:
+            try:
+                await asyncio.to_thread(dashboard.record_claim_outcome, *outcome, message.id, message.created_at)
+            except (OSError, ValueError):
+                logging.warning("[Dashboard] Unable to store a claim outcome.")
+
     if getattr(message.channel, "id", None) == DISCORD_CHANNEL:
-        text = message.content.strip()
-        if (_dashboard is not None and bot.user is not None
-                and message.author.id == bot.user.id):
+        if own_output:
             timer = _dashboard_countdown_event(text)
             if timer:
                 try:
