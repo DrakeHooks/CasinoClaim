@@ -1,14 +1,62 @@
-.git
-.env
-.env.*
+# Dockerfile copies the context wholesale. Ship only runtime code and assets;
+# local state and differently named credentials are excluded by default.
+**
+!requirements.txt
+!entrypoint.sh
+!LICENSE
+!config.example.toml
+!main.py
+
+# Casino API modules, shared wallet/claim helpers, and site-specific observers.
+!*API.py
+!*_countdown.py
+!*_rewards.py
+!*_surfaces.py
+!*_wallet.py
+!balance_gatherer.py
+!casino_credentials.py
+!claim_state.py
+!site_access.py
+!wallet_*.py
+
+# Dashboard Python package and shipped front-end assets (not mutable state).
+!dashboard/
+dashboard/**
+!dashboard/*.py
+!dashboard/font_catalog.json
+!dashboard/static/
+dashboard/static/**
+!dashboard/static/*.css
+!dashboard/static/*.html
+!dashboard/static/*.js
+!dashboard/static/fonts/
+dashboard/static/fonts/**
+!dashboard/static/fonts/*.woff2
+!dashboard/static/fonts/OFL*.txt
+
+# Checked-in runtime image templates and the existing browser extension asset.
+!assets/
+assets/**
+!assets/rollingriches/
+assets/rollingriches/**
+!assets/rollingriches/*.png
+!luckyland_collect.png
+!luckyland_cookies.png
+!luckyland_loginbtn0.png
+!luckylandloginbtn.png
+!realprizeclaim.png
+!CAPTCHA-Solver-auto-hCAPTCHA-reCAPTCHA-freely-Chrome-Web-Store.crx
+
+# Always exclude secrets, caches and logs, even inside an allowed subtree.
 **/.env
 **/.env.*
-dashboard-secrets/
-config/
-.runtime/
-chrome-profile/
-venv/
-.venv/
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.age
+**/*.db
+**/*.db-*
+**/*.sqlite*
+**/*.log
 **/__pycache__/
-*.db
-dashboard-state.json

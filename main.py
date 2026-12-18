@@ -1345,7 +1345,7 @@ async def on_message(message: discord.Message):
                     bot._pending_2fa_event.set()
             else:
                 bot.two_fa_code = text
-                print(f"[2FA] Stored code legacy fallback: {bot.two_fa_code}")
+                print("[2FA] Received code for the legacy fallback.")
 
     try:
         await bot.process_commands(message)

@@ -291,11 +291,18 @@ def _atomic_private_write(path, data):
 def _read_env(path):
     if path.is_symlink():
         raise OSError("Dashboard credential file must not be a symlink")
-    if not path.exists():
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
         return ""
-    if not path.is_file() or path.stat().st_size > MAX_ENV:
-        raise OSError("Dashboard credential file is not a supported regular file")
-    return path.read_bytes().decode("utf-8")
+    with os.fdopen(fd, "rb") as source:
+        metadata = os.fstat(source.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_ENV:
+            raise OSError("Dashboard credential file is not a supported regular file")
+        data = source.read(MAX_ENV + 1)
+    if len(data) > MAX_ENV:
+        raise OSError("Dashboard credential file exceeds the size limit")
+    return data.decode("utf-8")
 
 
 def _replace_env_keys(path, replacements):

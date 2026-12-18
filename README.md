@@ -31,6 +31,8 @@ The dashboard is optional and designed for private access.
 
 ## Installation
 
+**Security:** See the [release trust and credential guide](SECURITY.md) for private dashboard access, optional digest-pinned updates, and encrypted credential backups.
+
 **New install:** Install Git and [Docker with Compose](https://docs.docker.com/compose/install/). The published container targets **Linux amd64**; the dashboard needs Compose **2.24.4+**. These steps use the `testing` branch and image intentionally. If you already run CasinoClaim, use the [existing-install guide](dashboard/DEPLOY.md#enable-the-dashboard-on-an-existing-install) instead of cloning a second copy.
 
 ### 1. Clone the project and set up Discord

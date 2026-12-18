@@ -130,3 +130,8 @@ class GatewayCaptureTest(unittest.IsolatedAsyncioTestCase):
             ("zula", "claimed", 100, STAMP), ("funrize", "unavailable", 101, STAMP),
         ])
         countdown.assert_called_once_with("Zula Daily Bonus Claimed!")
+
+        with patch("builtins.print") as log:
+            await namespace["on_message"](message("123456", 103, author=4))
+        self.assertEqual(bot.two_fa_code, "123456")
+        self.assertNotIn("123456", str(log.call_args_list))

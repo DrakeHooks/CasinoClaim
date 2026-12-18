@@ -133,7 +133,20 @@ def find_mount(container, dest):
     return rows[0]
 
 
+def reject_pinned_install(bot):
+    config = bot.get("Config") or {}
+    labels = config.get("Labels") or {}
+    configured_image = config.get("Image") or ""
+    configs = labels.get("com.docker.compose.project.config_files") or ""
+    # Inspect the configured image reference, not Image (Docker reports an
+    # immutable image ID there even for a floating-tag deployment).
+    if "@" in configured_image or valid_id(configured_image) or any(
+            Path(filename.strip()).name == "docker-compose.pinned.yml" for filename in configs.split(",")):
+        raise UpdateError("operator-pinned-image")
+
+
 def deployment(bot):
+    reject_pinned_install(bot)
     labels = bot.get("Config", {}).get("Labels") or {}
     project = labels.get("com.docker.compose.project", "")
     directory = labels.get("com.docker.compose.project.working_dir", "")
@@ -241,6 +254,8 @@ class Worker:
 
     def check(self, job):
         self.staged = None
+        current = self.bot()
+        reject_pinned_install(current)
         self.publish(phase="checking", available=None, image=None, job=job)
         self.docker("pull", IMAGE, timeout=210)
         img = inspect("image", IMAGE)
@@ -248,6 +263,7 @@ class Worker:
         if labels.get("org.opencontainers.image.source") != SOURCE or not valid_id(img.get("Id")):
             raise UpdateError("unrecognized-release")
         current = self.bot()
+        reject_pinned_install(current)
         current_version = self.active_version(current)
         if current["Image"] == img["Id"]:
             self.publish(phase="current", current=current_version)
@@ -315,12 +331,12 @@ class Worker:
     def install(self, job, target):
         if not self.staged or target != self.staged or self.state["phase"] != "ready":
             raise UpdateError("check-again")
-        stage = inspect("image", target)
-        if stage.get("Id") != target or not valid_id(target):
-            raise UpdateError("check-again")
         current = self.bot()
         if deployment(current) != self.config:
             raise UpdateError("deployment-config-changed")
+        stage = inspect("image", target)
+        if stage.get("Id") != target or not valid_id(target):
+            raise UpdateError("check-again")
         previous, old_container = current["Image"], current["Id"]
         if previous == target:
             self.staged = None

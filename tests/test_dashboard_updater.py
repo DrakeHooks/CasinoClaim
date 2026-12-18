@@ -163,6 +163,40 @@ class UpdateWorkerTests(unittest.TestCase):
         with self.assertRaises(worker.UpdateError):
             self.agent.validate_compose(bot)
 
+    def test_digest_pin_rejected_for_install_check_and_queued_install(self):
+        labels = {"com.docker.compose.project.config_files":
+                  "/srv/casino/docker-compose.yml,/srv/casino/docker-compose.pinned.yml"}
+        for config in (
+            {"Image": "docker.io/drakehooks/casinoclaim@" + OLD},
+            {"Image": "drakehooks/casinoclaim:testing@" + OLD},
+            {"Image": OLD},
+            {"Image": worker.IMAGE, "Labels": labels},
+        ):
+            with self.subTest(config=config):
+                bot = dict(self.agent.bot.return_value, Config=config)
+                self.agent.bot.return_value = bot
+                with self.assertRaisesRegex(worker.UpdateError, "^operator-pinned-image$"):
+                    worker.deployment(bot)
+                with patch.object(worker, "inspect") as inspect_image, patch.object(worker, "bake_backup") as backup:
+                    self.agent.run("check", JOB)
+                    self.assertEqual(self.agent.state["phase"], "error")
+                    self.stage()  # Already staged before a host operator pinned the deployment.
+                    self.agent.run("install", JOB, NEW)
+                    self.assertEqual(self.agent.state["phase"], "error")
+                    self.assertIsNone(self.agent.staged)
+                    inspect_image.assert_not_called()
+                    backup.assert_not_called()
+                self.agent.start_compose.assert_not_called()
+                self.agent.docker.assert_not_called()
+
+    def test_digest_pin_appearing_during_check_is_not_staged(self):
+        current = self.agent.bot.return_value
+        self.agent.bot.side_effect = [current, dict(current, Config={"Image": worker.IMAGE + "@" + OLD})]
+        with patch.object(worker, "inspect", return_value=self.img):
+            self.agent.run("check", JOB)
+        self.assertEqual(self.agent.state["phase"], "error")
+        self.assertIsNone(self.agent.staged)
+
     def test_host_rejects_arbitrary_commands_and_old_requests(self):
         original = {"job":JOB,"action":"install","image":NEW,"created":90}
         self.assertTrue(worker.validate_request(original,100))

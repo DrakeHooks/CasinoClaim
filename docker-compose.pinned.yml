@@ -1,0 +1,9 @@
+# Optional operator-managed digest pin. Always apply this overlay last.
+# CASINOCLAIM_APPROVED_SHA256 is the separately verified 64-character SHA-256
+# digest, without "sha256:". No testing tag or default is used in this mode.
+services:
+  casino-bot:
+    image: "docker.io/drakehooks/casinoclaim@sha256:${CASINOCLAIM_APPROVED_SHA256:?Set CASINOCLAIM_APPROVED_SHA256 to the approved image digest}"
+    pull_policy: missing
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
