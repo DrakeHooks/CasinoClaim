@@ -22,6 +22,7 @@ EVENTS = {
     "scheduled_done": ("INFO", "Scheduler", "Scheduled check finished."),
     "scheduled_timeout": ("WARNING", "Scheduler", "Scheduled check exceeded its time limit."),
     "scheduled_error": ("ERROR", "Scheduler", "Scheduled check ended with an error. See the host log for details."),
+    "cash_daily_clicked": ("INFO", "Cashoomo", "Tried the verified Daily Reward button; waiting for confirmation."),
     "sport_rewards_lobby": ("DEBUG", "Sportzino", "Lobby confirmed; looking for the Coin Store."),
     "sport_rewards_promo": ("DEBUG", "Sportzino", "Recognized a popup; looking for its close control."),
     "sport_rewards_overlay": ("DEBUG", "Sportzino", "An overlay still covers the rewards flow; no unsafe dismissal was attempted."),

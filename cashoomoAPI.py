@@ -6,10 +6,11 @@
 
 import io
 import os
+import re
 import asyncio
 import discord
 from urllib.parse import urlsplit
-from balance_gatherer import checkpoint_wallet
+from balance_gatherer import checkpoint_wallet, emit_casino_event, record_claim_countdown
 from dotenv import load_dotenv
 from casino_credentials import read_login
 from selenium.webdriver.common.by import By
@@ -151,16 +152,49 @@ async def _claim_report(channel, driver, state):
             snapshot.close()
 
 
+def _daily_countdown(view):
+    value = view.get("countdown")
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{2,3}:[0-5][0-9]:[0-5][0-9]", value):
+        return None
+    hours, minutes, seconds = map(int, value.split(":"))
+    return value if hours <= 720 and (hours or minutes or seconds) else None
+
+
+async def _report_daily_outcome(channel, driver, status, view):
+    countdown = _daily_countdown(view) if status != "blocked" else None
+    # A verified receipt can render before the reward panel updates. Wait a
+    # few bounded polls for a real timer, without reopening or clicking again.
+    if not countdown and status in {"claimed", "unavailable"}:
+        for _ in range(5):
+            await asyncio.sleep(0.3)
+            later = _daily_view(driver)
+            if later.get("state") in {"blocked", "login"}:
+                break
+            if countdown := _daily_countdown(later):
+                break
+    if countdown:
+        record_claim_countdown("cashoomo", countdown)
+        print(f"[Cashoomo] Verified Daily Reward countdown: {countdown}.")
+    await _claim_report(channel, driver, status)
+    if countdown:
+        await channel.send(f"Next Cashoomo Bonus Available in: {countdown}")
+
+
 async def claim_cashoomo_bonus(ctx, driver, channel):
-    # Preserve an already-open Daily panel instead of reloading it. Other shared
-    # browser jobs may leave a different casino open, so go to main at most once.
+    # Preserve an already-open or hydrating daily panel, including the
+    # role-less calendar that can appear on the lobby immediately after login.
     view = _daily_view(driver)
     try:
-        same_site = urlsplit(driver.current_url).hostname in {"cashoomo.com", "www.cashoomo.com"}
+        url = urlsplit(driver.current_url)
+        same_site = url.scheme == "https" and url.hostname in {"cashoomo.com", "www.cashoomo.com"}
+        lobby = same_site and bool(re.fullmatch(r"/(?:(?:en|es)(?:-[a-z]{2})?/)?(?:main/?)?", url.path or "/", re.I))
     except (AttributeError, TypeError, ValueError, WebDriverException):
-        same_site = False
-    if view.get("state") not in {"claim", "unavailable", "widget", "overlay"}:
-        if observe_site_access(driver) or (same_site and view.get("state") in {"blocked", "login"}):
+        same_site = lobby = False
+    if view.get("state") in {"blocked", "login"} and (same_site or observe_site_access(driver)):
+        await _claim_report(channel, driver, "blocked")
+        return
+    if not lobby and not view.get("dailyPanel") and view.get("state") not in {"claim", "unavailable", "widget", "overlay"}:
+        if observe_site_access(driver):
             await _claim_report(channel, driver, "blocked")
             return
         try:
@@ -182,7 +216,7 @@ async def claim_cashoomo_bonus(ctx, driver, channel):
             await _claim_report(channel, driver, "blocked")
             return
         if state == "unavailable":
-            await _claim_report(channel, driver, "unavailable")
+            await _report_daily_outcome(channel, driver, "unavailable", view)
             return
         if state == "widget" and not opened:
             opened = True
@@ -192,20 +226,30 @@ async def claim_cashoomo_bonus(ctx, driver, channel):
                 pass  # Do not force through an overlay.
         if state == "claim":
             previous_receipts = set(view.get("receipts", ()))
+            emit_casino_event("cash_daily_clicked", "cashoomo")
             try:
                 view["element"].click()
             except WebDriverException:
                 # WebDriver can report a timeout after dispatching the click.
                 pass
+            locked = None
             for _ in range(24):
                 await asyncio.sleep(0.35)
                 after = _daily_view(driver)
                 if after.get("state") in {"blocked", "login"}:
                     await _claim_report(channel, driver, "blocked")
                     return
-                if set(after.get("receipts", ())) - previous_receipts or after.get("state") == "unavailable":
-                    await _claim_report(channel, driver, "claimed")
+                if set(after.get("receipts", ())) - previous_receipts or after.get("claimConfirmed") is True:
+                    await _report_daily_outcome(channel, driver, "claimed", after)
                     return
-            break  # Never click Collect twice for one run.
+                # A visible lock is useful, but isn't proof our click
+                # caused it. Give a delayed receipt time to appear.
+                locked = after if after.get("state") == "unavailable" else None
+            if locked is not None:
+                await _report_daily_outcome(channel, driver, "unavailable", locked)
+                return
+            await _report_daily_outcome(channel, driver, "unverified", after)
+            return  # At most one native Claim Reward click per run.
         await asyncio.sleep(0.35)
-    await _claim_report(channel, driver, "unverified")
+    status = "unavailable" if view.get("state") == "widget" and _daily_countdown(view) else "unverified"
+    await _report_daily_outcome(channel, driver, status, view)

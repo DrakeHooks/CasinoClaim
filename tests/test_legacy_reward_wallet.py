@@ -47,7 +47,7 @@ class LegacyRewardWalletTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(cash, "_daily_view", side_effect=[
                 {"state":"pending"}, {"state":"widget","element":widget},
                 {"state":"claim","element":collect,"receipts":[]},
-                {"state":"unavailable"}, {"state":"unavailable"}]),
+              ] + [{"state":"unavailable", "claimConfirmed":True}] * 7),
               patch.object(cash,"observe_site_access",return_value=None),
               patch.object(cash.asyncio, "sleep", new_callable=AsyncMock)):
             self.driver.get_screenshot_as_png.return_value = None
