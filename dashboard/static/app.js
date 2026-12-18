@@ -527,6 +527,7 @@ function render(full = false) {
     render.redemptions = nextRedemptions;
   }
   window.CCWidgets.setSites(state.sites || []);
+  window.CCWidgets.setLiveView(state.live_view?.enabled === true);
   workbench.sync(state.workspace);
   updateWidgetPins();
   tick();
@@ -582,6 +583,7 @@ const workbench = new CCWorkbench('home',{
 });
 const widgetPins = [
   {button: $('logs-pin'), id: 'logs', label: 'live logs'},
+  {button: $('live-view-pin'), id: 'live-view', label: 'live browser'},
   {button: $('recent-claims-pin'), id: 'recent-claims', label: 'recent claims'},
   {button: $('movement-pin'), id: 'balance-movement', label: 'observed balance change'},
   ...['system-performance','next-claims','balance-coverage','social-news','public-freebies'].map(id => ({

@@ -8,7 +8,7 @@
     return node;
   };
   const limit = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
-  const pinnable = id => ['logs','balance-movement','system-performance','next-claims','recent-claims','balance-coverage','social-news','public-freebies'].includes(id);
+  const pinnable = id => ['logs','balance-movement','system-performance','next-claims','recent-claims','live-view','balance-coverage','social-news','public-freebies'].includes(id);
   const tidy = (rows) => Array.isArray(rows) ? rows.filter(x => x && typeof x.id === 'string' &&
     Number.isInteger(x.width) && Number.isInteger(x.height)).map(({id,width,height,pinned}) => ({
       id, width:limit(width,3,12), height:limit(height,1,8), ...(pinnable(id) && pinned === true ? {pinned:true} : {}),

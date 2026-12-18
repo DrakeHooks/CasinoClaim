@@ -31,6 +31,7 @@ from casino_credentials import MAX_ENV_BYTES, credential_env_path
 from .font_library import FontLibraryError, catalog_payload, install_font, parse_font_path, read_cached_font
 from .claim_outcomes import ClaimOutcomeParser, LEGACY_SITE_LABELS, STATUSES, STATUS_LOG_EVENT
 from .live_log import LiveLog
+from .live_view import LiveView
 from .performance import PerformanceMonitor
 from .public_feeds import public_feed_state
 from .update_api import UpdateRequestError, queue_update, update_status
@@ -84,7 +85,7 @@ MAX_WORKSPACE_WIDGETS = 40
 WORKSPACE_WIDGETS = {
     "home": frozenset((
         "summary", "scheduler", "sites", "balances", "config", "projection", "logs", "balance-movement",
-        "redemptions-summary", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies", "recent-claims",
+        "redemptions-summary", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies", "recent-claims", "live-view",
     )),
     "redemptions": frozenset(("metrics", "trend", "entries", "filters")),
 }
@@ -242,7 +243,7 @@ def _workspace_widgets(page, widgets, layout):
     seen = set()
     for widget in widgets:
         expected = {"id", "width", "height"}
-        pinnable = ("logs", "balance-movement", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies", "recent-claims")
+        pinnable = ("logs", "balance-movement", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies", "recent-claims", "live-view")
         if (isinstance(widget, dict) and page == "home" and widget.get("id") in pinnable
                 and "pinned" in widget and type(widget["pinned"]) is bool):
             expected.add("pinned")
@@ -430,6 +431,28 @@ def _origin_and_host(raw):
     return f"{parsed.scheme}://{http_host}", http_host
 
 
+def _live_view_from_dashboard(headers, expected_origin):
+    if (headers.get("X-Dashboard-Request") != "1" or
+            headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
+        return False
+    origin = headers.get("Origin")
+    if origin is not None:
+        return origin == expected_origin
+    # Same-origin GET requests commonly omit Origin. Prefer Fetch Metadata;
+    # older browsers can demonstrate origin with a same-origin Referer.
+    if headers.get("Sec-Fetch-Site") == "same-origin":
+        return True
+    referrer = headers.get("Referer", "")
+    if not referrer or len(referrer) > 4096:
+        return False
+    try:
+        parsed = urlsplit(referrer)
+        origin, _ = _origin_and_host(f"{parsed.scheme}://{parsed.netloc}")
+    except ValueError:
+        return False
+    return origin == expected_origin
+
+
 class Dashboard:
     """Dashboard lifecycle and telemetry; browser state is never a credential source."""
 
@@ -475,6 +498,7 @@ class Dashboard:
         self._env_path = credential_env_path()
         self._state_path = Path(os.getenv("DASHBOARD_STATE_PATH", "dashboard-state.json"))
         self._performance = PerformanceMonitor(self._state_path.parent)
+        self._live_view = LiveView(enabled=os.getenv("DASHBOARD_LIVE_VIEW", "").strip() == "1")
         self._name = os.getenv("DASHBOARD_NAME", "Drake").strip()[:80] or "Drake"
         self._discord_enabled = discord_enabled
         invite = os.getenv("DASHBOARD_DISCORD_INVITE", "").strip() if discord_enabled else ""
@@ -751,6 +775,7 @@ class Dashboard:
                 "sites": public_sites, "history": copy.deepcopy(self._state["history"]),
                 "layout": copy.deepcopy(self._state["layout"]), "config": config,
                 "workspace": copy.deepcopy(self._state.get("workspace", {})),
+                "live_view": {"enabled": self._live_view.enabled},
                 "redemption_summary": _redemption_summary(self._state["redemptions"]),
             }
 
@@ -1199,6 +1224,8 @@ class Dashboard:
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "same-origin")
                 self.send_header("X-Frame-Options", "DENY")
+                if kind == "image/jpeg":
+                    self.send_header("Cross-Origin-Resource-Policy", "same-origin")
                 self.send_header("Content-Security-Policy", CSP)
                 if dashboard._origin.startswith("https:"):
                     self.send_header("Strict-Transport-Security", "max-age=31536000")
@@ -1247,6 +1274,17 @@ class Dashboard:
                             self._reply(200, font, "font/woff2")
                     elif self.path == "/api/recent-claims":
                         self._json(200, dashboard.recent_claims_snapshot())
+                    elif self.path == "/api/live-view/frame":
+                        if not _live_view_from_dashboard(self.headers, dashboard._origin):
+                            self._json(403, {"error": "Request did not originate from this dashboard."})
+                        elif self.command != "GET":
+                            self._json(405, {"error": "Live frames require GET."})
+                        elif not dashboard._live_view.enabled:
+                            self._json(404, {"error": "Live view is disabled on this host."})
+                        elif (frame := dashboard._live_view.frame()) is None:
+                            self._json(503, {"error": "The bot display is not ready. Retrying is safe."})
+                        else:
+                            self._reply(200, frame, "image/jpeg")
                     elif self.path in ("/api/performance", "/api/public-feeds"):
                         if (self.headers.get("Origin", dashboard._origin) != dashboard._origin or
                                 self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")):

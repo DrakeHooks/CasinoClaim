@@ -37,11 +37,13 @@ const initial = {
   ]},
 };
 const log = (id, level, message) => ({id, level, message, timestamp: '2026-01-01T12:00:00Z', source: 'Scheduler'});
+const sampleJpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAJABADAREAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYI/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AqCCYaAAAf//Z', 'base64');
 const attack = '<img src="/must-not-load" onerror="window.injected=1">';
 
 test('dashboard live activity, migrated layout, restart, search and Settings', async () => {
   const state = structuredClone(initial);
   const mutations = [];
+  let framePolls = 0;
   const installedFonts = new Set();
   const fontGets = [];
   const catalogFonts = require('../dashboard/font_catalog.json').map(([id,name,category,weight])=>({id,name,category,weight}));
@@ -69,6 +71,14 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       res.writeHead(code, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'});
       res.end(JSON.stringify(data));
     };
+    if (route === '/api/live-view/frame') {
+      framePolls++;
+      const expectedOrigin = 'http://' + req.headers.host;
+      const initiator = req.headers.origin ?? new URL(req.headers.referer || 'about:blank').origin;
+      if (req.headers['x-dashboard-request'] !== '1' || initiator !== expectedOrigin)
+        return json({},403);
+      res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'no-store'}); res.end(sampleJpeg); return;
+    }
     if (route === '/api/recent-claims') {
       claimPolls++;
       return json({entries:claimEntries});
@@ -370,6 +380,47 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.click('#recent-claims-pin');
     await page.waitForSelector('#recent-claims-pin[aria-pressed=true]');
     assert.equal(state.workspace.home.find(row=>row.id==='recent-claims').pinned,true);
+
+    assert.equal(framePolls,0);
+    assert.equal(await page.$eval('[data-widget="live-view"]', el=>el.hidden),true);
+    await page.click('#layout-edit');
+    await chooseWidgets(['live-view']);
+    await page.$eval('#live-view-toggle', e=>e.scrollIntoView({block:'center'}));
+    assert.equal(await page.$eval('#live-view-toggle', e=>e.disabled),true);
+    assert.match(await page.$eval('#live-view-status', e=>e.textContent),/Disabled/);
+    assert.equal(framePolls,0);
+    await page.click('#layout-save');
+    await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
+    state.live_view = {enabled:true};
+    await page.reload({waitUntil:'networkidle0'});
+    await page.waitForFunction(() => !document.getElementById('live-view-toggle').disabled);
+    assert.equal(await page.$eval('[data-widget="live-view"]', e=>e.dataset.span),'4');
+    assert.equal(await page.$eval('#live-view-status', e=>e.textContent),'Paused');
+    await page.evaluate(() => scrollTo(0,0));
+    await page.$eval('#live-view-toggle', e=>e.click());
+    await page.waitForFunction(() => document.querySelector('#live-view-status').textContent.includes('in view'));
+    assert.equal(framePolls,0,'No frame request until the preview scrolls onscreen');
+    await page.$eval('#live-view-canvas', e=>e.parentElement.scrollIntoView({block:'center'}));
+    await page.waitForSelector('#live-view-canvas:not([hidden])');
+    assert.equal(page.url(),origin+'/');
+    assert.equal(await page.$eval('#live-view-canvas', e=>e.width),16);
+    const pixel = await page.$eval('#live-view-canvas', e=>Array.from(e.getContext('2d').getImageData(2,2,1,1).data));
+    assert(pixel[1]>200 && pixel[1]>pixel[0] && pixel[1]>pixel[2],'Local JPEG is painted under CSP');
+    await page.evaluate(() => scrollTo(0,0));
+    await page.waitForSelector('#live-view-canvas[hidden]');
+    const offscreenPolls = framePolls;
+    await new Promise(resolve=>setTimeout(resolve,1200));
+    assert.equal(framePolls,offscreenPolls);
+    assert.equal(await page.$eval('#live-view-canvas',e=>e.width),1);
+    await page.$eval('#live-view-canvas', e=>e.parentElement.scrollIntoView({block:'center'}));
+    await page.waitForSelector('#live-view-canvas:not([hidden])');
+    await page.click('#live-view-toggle');
+    await page.waitForSelector('#live-view-canvas[hidden]');
+    assert.equal(await page.$eval('#live-view-status', e=>e.textContent),'Paused');
+    await page.reload({waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('#live-view-status', e=>e.textContent),'Paused');
+    assert.equal(await page.$eval('#live-view-canvas', e=>e.hidden),true);
+
 
 
     await page.click('[data-control="restart"]');

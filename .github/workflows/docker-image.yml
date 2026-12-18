@@ -60,3 +60,22 @@ jobs:
           # Optional: cache to speed up builds
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Smoke-test the private live viewer in the built image
+        shell: bash
+        timeout-minutes: 3
+        env:
+          IMAGE: drakehooks/casinoclaim:${{ steps.vars.outputs.SHORT_SHA }}
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE"
+          container=$(docker run -d --network none \
+            -e DASHBOARD_LIVE_VIEW=1 \
+            -e DASHBOARD_ORIGIN=http://127.0.0.1:8787 \
+            -e DASHBOARD_PASSWORD=fixture-only-private-viewer \
+            "$IMAGE")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          if ! docker exec -i "$container" /venv/bin/python - < tests/smoke_dashboard_live_view.py; then
+            docker logs --tail 60 "$container"
+            exit 1
+          fi
