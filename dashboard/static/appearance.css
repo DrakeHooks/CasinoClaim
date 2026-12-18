@@ -215,3 +215,16 @@
 .appearance-preview i{width:14px;margin-left:2px;box-shadow:9px 0 0 var(--theme-alternate,var(--theme-accent))}
 .appearance-preview b{width:20px;height:13px;border-radius:3px}
 @media(max-width:400px){.appearance-collection-head{display:grid;gap:2px}}
+
+/* Catalog assets are first fetched by the server only after explicit selection. */
+:root[data-dashboard-font="library"]{--interface:"CasinoClaim Library Selection",system-ui,Arial,sans-serif}
+#top-bar-help{color:var(--muted);font-size:11px;font-weight:400}
+.appearance-font-library{margin-top:13px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+.appearance-font-library summary{cursor:pointer;font-size:12px;font-weight:650}
+.appearance-font-library summary span{margin-inline-start:5px;color:var(--muted);font-size:10px;font-weight:400}
+.appearance-font-library p{color:var(--muted);font-size:11px;margin:5px 0}
+#font-library-form{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end;margin-top:8px}
+#font-library-form label{display:grid;gap:4px;min-width:0;color:var(--ink);font-size:11px;font-weight:600}
+#font-library-form :is(input,select){width:100%;min-width:0;min-height:35px;border-radius:6px;border:1px solid var(--line);padding:5px 7px;background:var(--paper);color:var(--ink)}
+#font-library-form button{justify-self:start;font-size:11px}
+@media(max-width:500px){#font-library-form{grid-template-columns:1fr}}

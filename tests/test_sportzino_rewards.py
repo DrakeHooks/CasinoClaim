@@ -89,6 +89,46 @@ class RewardsFlowTests(unittest.TestCase):
         click.assert_called_once_with(sb, "dismiss")
         self.assertEqual(observe.call_count, 2)
 
+    def test_pending_card_can_be_focused_before_collect_enables(self):
+        sb = Mock()
+        pending = {"dailyRootCount": 1, "enabledCollectCount": 0, "busy": True}
+        ready = {"dailyRootCount": 1, "enabledCollectCount": 1, "readyCollectCount": 1}
+        with patch.object(api, "_rewards_stage", return_value="rewards"), \
+             patch.object(api, "_log_rewards_stage"), \
+             patch.object(api, "_daily_claim_observation", side_effect=[pending, ready]), \
+             patch.object(api, "_safe_js", return_value=True) as focus:
+            api._wait_for_daily_surface(sb)
+        focus.assert_called_once_with(sb, REWARDS_DOM, "daily-focus", default=False)
+
+    def test_reacquires_after_a_repaint_only_before_dispatch(self):
+        sb = Mock()
+        target = Mock()
+        with patch.object(api, "_safe_js", side_effect=[True, None, target]), \
+             patch.object(api, "_rewards_dialog_open", return_value=True), \
+             patch.object(api, "_rewards_stage", return_value="rewards"), \
+             patch.object(api, "_visible_checkout_detected", return_value=False):
+            self.assertTrue(api._click_daily_collect(sb))
+        target.click.assert_called_once_with()
+        sb.wait.assert_called_once()
+
+    def test_temporarily_unavailable_is_not_proof_of_success(self):
+        before = {"dailyRootCount": 1, "enabledCollectCount": 1, "successSignatures": set()}
+        observation = {"dailyRootCount": 1, "dailyText": "Progressive Daily Bonus: Reward unavailable"}
+        with patch.object(api, "_current_state", return_value={"status": "unavailable"}), \
+             patch.object(api, "_daily_receipts", return_value=set()), \
+             patch.object(api, "_daily_claim_observation", return_value=observation):
+            self.assertEqual(api._wait_for_claim_result(Mock(), before, timeout=1.5)["status"], "unverified")
+
+    def test_tomorrow_copy_does_not_cut_short_collect_hydration(self):
+        sb = Mock()
+        pending = {"dailyRootCount": 1, "dailyText": "Daily Bonus. Come back tomorrow!", "enabledCollectCount": 0}
+        ready = dict(pending, enabledCollectCount=1, readyCollectCount=1)
+        with patch.object(api, "_rewards_stage", return_value="rewards"), \
+             patch.object(api, "_log_rewards_stage"), \
+             patch.object(api, "_daily_claim_observation", side_effect=[pending] * 4 + [ready]) as observe:
+            api._wait_for_daily_surface(sb)
+        self.assertEqual(observe.call_count, 5)
+
     def test_late_gate_stops_the_daily_scan(self):
         sb = Mock()
         with patch.object(api, "_rewards_stage", return_value="protected"), \
@@ -148,6 +188,45 @@ class RewardsFlowTests(unittest.TestCase):
 
 @unittest.skipUnless(CHROMIUM, "Chromium is required for rendered Sportzino fixtures")
 class RewardsDOMTests(unittest.TestCase):
+    def test_offscreen_pending_daily_card_mounts_without_touching_facebook(self):
+        js = r"""
+const fixture=document.querySelector('main');
+fixture.innerHTML='<section class="coin-store" role="dialog"><h2>Coin Store</h2><div id="scroll" style="height:220px;overflow:auto">'+
+    '<div class="coin-store-free-rewards-card"><h3>Social Rewards</h3><button id="facebook">Collect</button>'+
+    '<svg><use href="#facebook-reward"></use></svg></div>'+
+    '<div style="height:1700px"></div>'+
+    '<article id="card" class="daily-bonus" aria-busy="true"><h3>Progressive Daily Bonus</h3>'+
+    '<button id="daily" disabled aria-label="Claim your Daily Bonus now">Collect</button></article></div></section>';
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const before=scan('daily');
+const noPrematureClick=scan('daily-target')===null;
+const focused=scan('daily-focus');
+const scroll=document.querySelector('#scroll').scrollTop;
+if(scroll>0){
+    document.querySelector('#daily').disabled=false;
+    document.querySelector('#card').removeAttribute('aria-busy');
+}
+const locked=document.createElement('div');
+locked.style='position:fixed;inset:0;z-index:10';
+document.body.append(locked);
+const noCoveredClick=scan('daily-target')?.id ?? null;
+locked.remove();
+const trueTarget=scan('daily-target')?.id ?? null;
+document.querySelector('pre').textContent=JSON.stringify([
+    before.dailyRootCount,before.enabledCollectCount,noPrematureClick,focused,scroll>0,noCoveredClick,trueTarget
+]);
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp, "delayed-sportzino.html")
+            fixture.write_text("<!doctype html><meta charset=utf-8><main></main><pre></pre><script>"
+                               + "const FORM=" + json.dumps(REWARDS_DOM) + ";\n" + js + "</script>", encoding="utf-8")
+            proc = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", fixture.as_uri()],
+                                  check=True, capture_output=True, text=True, timeout=30)
+        results = re.search(r"<pre>(.*?)</pre>", proc.stdout, re.S)
+        self.assertTrue(results and results[1], proc.stderr)
+        self.assertEqual(json.loads(results[1]), [1, 0, True, True, True, None, "daily"])
+
     def test_frenzy_artwork_portal_then_facebook_then_real_daily(self):
         js = r"""
 const root=document.querySelector('main');
@@ -546,7 +625,7 @@ document.querySelector('pre').textContent=JSON.stringify([
         rows = json.loads(results[1])
         self.assertEqual(rows[:5], [
             ["rewards", True, "daily"], ["rewards", True, "daily"], ["rewards", True, "daily"],
-            ["rewards", False, None], ["rewards", False, None],
+            ["rewards", True, None], ["rewards", False, None],
         ])
         self.assertEqual([row[2] for row in rows[5:]], [None]*5)
         self.assertEqual(rows[8][0], "protected")

@@ -26,6 +26,7 @@ LOGIN_WAIT = 16
 CLAIM_WAIT = 24
 LOBBY_STABLE_POLLS = 3
 MAX_POPUP_CLICKS = 8
+FOLLOWUP_GRACE_POLLS = 6
 
 CLAIMED = "Real Prize Daily Bonus Claimed!"
 UNAVAILABLE = "Real Prize Daily Bonus Unavailable."
@@ -241,6 +242,26 @@ const dailyRoot = root => {
             return false;
         });
     if (banner.length) return {popup:{kind:'cookie consent', element:only(banner)}};
+}
+// Only an explicitly named day-seven reward dialog can expose a second action.
+// A normal Collect button, an entire rewards calendar, and "Grand Prize"
+// marketing are not enough. The caller also requires a fresh daily click.
+const daySevenTitle = /^(?:(?:day (?:7|seven)|(?:7|seven)[- ]day)(?: streak)? (?:bonus|reward|prize)|(?:bonus|reward|prize) (?:for )?day (?:7|seven))!?$/;
+const daySevenAction = /^(?:(?:collect|claim)(?: now)?|(?:collect|claim) (?:your |the )?(?:free )?(?:(?:day (?:7|seven)|streak|bonus) )?(?:reward|bonus|prize))!?$/;
+const restrictedFollowup = /\b(?:buy|purchase|pay|checkout|deposit|wager|bet|play|spin|scratch|wheel|facebook|google|connect|link account|verify|grand prize|locked|available (?:in|on)|come back)\b|[$€£]/;
+if (foreground && daySevenTitle.test(heading(foreground))) {
+    const own = text(foreground);
+    const listedControls = all(foreground, controls).filter(e => owner(e) === foreground);
+    const blocked = restrictedFollowup.test(own.replace(/\bno purchase necessary\b/g, '')) ||
+        listedControls.some(e => restrictedFollowup.test(name(e)));
+    if (blocked) return {followUp:{blocked:true}};
+    const explicitFree = /\b(?:free (?:day (?:7|seven) )?(?:reward|bonus|prize)|no purchase necessary)\b/.test(own + ' ' + heading(foreground));
+    const buttons = actionsIn(foreground).filter(e => e.matches('button, [role="button"]') &&
+        !e.matches('a, button[type="submit"], [href]') && !e.closest('form') && daySevenAction.test(name(e)) &&
+        (explicitFree || /\bfree\b/.test(name(e))));
+    const confirmed = !buttons.length && /\b(?:reward|bonus|prize) (?:has been |was )?(?:successfully )?(?:claimed|collected)\b/.test(own) &&
+        !/\b(?:already|not|failed|unable|could not)\b/.test(own);
+    return {followUp:{element:only(buttons), ambiguous:buttons.length > 1, confirmed}};
 }
 if (foreground && !dailyRoot(foreground)) {
     const value = heading(foreground) + ' ' + text(foreground);
@@ -484,6 +505,9 @@ async def realprize_casino(ctx, driver, channel):
 async def _claim(driver):
     opened = finished = False
     clicked_phase = None
+    daily_confirmed = False
+    quiet_after_confirmation = 0
+    attempted_followup = False
     before = set()
     dismiss_attempts = {}
     popup_clicks = 0
@@ -496,8 +520,28 @@ async def _claim(driver):
             print(f"[Real Prize] {state['manual']}; leaving the page untouched.")
             return UNVERIFIED, None
         receipts = set(state.get("receipts") or [])
-        if clicked_phase and receipts - before:
-            return CLAIMED, "realprize_claimed.png"
+        daily_confirmed |= bool(clicked_phase and (receipts - before))
+        followup = state.get("followUp")
+        if followup is not None:
+            quiet_after_confirmation = 0
+            if clicked_phase == "daily":
+                if attempted_followup and followup.get("confirmed"):
+                    print("[Real Prize] Day-seven reward receipt verified.")
+                    return CLAIMED, "realprize_claimed.png"
+                if not attempted_followup and not followup.get("blocked") and not followup.get("ambiguous") and followup.get("element") is not None:
+                    # Do not repeat a dispatched reward click if its outcome is unclear.
+                    attempted_followup = True
+                    _click(followup["element"], "day-seven reward Collect")
+            if poll < round(CLAIM_WAIT / POLL_INTERVAL):
+                await asyncio.sleep(POLL_INTERVAL)
+            continue
+        if daily_confirmed and not attempted_followup:
+            quiet_after_confirmation += 1
+            if quiet_after_confirmation > FOLLOWUP_GRACE_POLLS:
+                return CLAIMED, "realprize_claimed.png"
+            if poll < round(CLAIM_WAIT / POLL_INTERVAL):
+                await asyncio.sleep(POLL_INTERVAL)
+            continue
         popup = state.get("popup")
         if popup:
             quiet_lobby_polls = 0
@@ -527,7 +571,10 @@ async def _claim(driver):
         else:
             quiet_lobby_polls = 0
         if clicked_phase and state.get("collected"):
-            return CLAIMED, "realprize_claimed.png"
+            daily_confirmed = True
+            if poll < round(CLAIM_WAIT / POLL_INTERVAL):
+                await asyncio.sleep(POLL_INTERVAL)
+            continue
         if state.get("error"):
             break
         if not clicked_phase and (state.get("collected") or state.get("unavailable")):
@@ -548,6 +595,10 @@ async def _claim(driver):
                     break
         if poll < round(CLAIM_WAIT / POLL_INTERVAL):
             await asyncio.sleep(POLL_INTERVAL)
+    if daily_confirmed:
+        if attempted_followup:
+            print("[Real Prize] Daily prize verified; day-seven reward not independently verified.")
+        return CLAIMED, "realprize_claimed.png"
     if not clicked_phase and not saw_reward_surface and quiet_lobby_polls >= LOBBY_STABLE_POLLS:
         print("[Real Prize] Authenticated lobby settled with no daily prize to collect.")
         return UNAVAILABLE, "realprize_unavailable.png"

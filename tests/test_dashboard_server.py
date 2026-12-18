@@ -120,6 +120,37 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(binary[:4], b"wOF2")
         self.assertEqual(self.request("GET", "/appearance.js", header=False)[0], 401)
 
+    def test_font_library_is_opt_in_authenticated_and_cached(self):
+        route = "/api/font-library"
+        self.assertEqual(self.request("GET", route, header=False)[0], 401)
+        raw = self.request("GET", route)[2]
+        self.assertGreaterEqual(len(raw["fonts"]), 200)
+        self.assertEqual(len({item["id"] for item in raw["fonts"]}), len(raw["fonts"]))
+        self.assertTrue(all(set(item) == {"id", "name", "category", "weight"} for item in raw["fonts"]))
+        font = raw["fonts"][0]["id"]
+        path = "/fonts/library/" + font + ".woff2"
+        payload = (Path(__file__).parents[1] / "dashboard/static/fonts/inter-latin-wght-normal.woff2").read_bytes()
+        with patch("dashboard.font_library._download", return_value=payload) as get:
+            self.assertEqual(self.request("GET", route)[0], 200)
+            self.assertEqual(self.request("GET", path)[0], 404)
+            self.assertEqual(self.request("POST", route, {"id":font}, header=False)[0], 401)
+            self.assertEqual(self.request("POST", route, {"id":font}, extra={"Origin": "https://elsewhere.test"})[0], 403)
+            self.assertEqual(self.request("POST", route, {"id":"https://elsewhere.test/font.woff2"})[0], 400)
+            self.assertEqual(self.request("POST", route, {"id":font, "url":"https://elsewhere.test/font.woff2"})[0], 400)
+            get.assert_not_called()
+            self.assertEqual(self.request("POST", route, {"id":font})[2], {"installed":font})
+            get.assert_called_once()
+            self.assertRegex(get.call_args.args[0], r"^https://fonts\.gstatic\.com/s/.+\.woff2$")
+            self.assertEqual(self.request("GET", path, header=False)[0], 401)
+            status, headers, body = self.request("GET", path)
+            self.assertEqual((status, body), (200, payload))
+            self.assertEqual(headers["Content-Type"], "font/woff2")
+            self.assertIn("font-src 'self'", headers["Content-Security-Policy"])
+            self.assertNotIn("fonts.gstatic.com", headers["Content-Security-Policy"])
+            self.assertEqual(self.request("POST", route, {"id":font})[0], 200)
+            self.assertEqual(self.request("HEAD", path)[0], 200)
+            get.assert_called_once()
+
     def test_cupertino_uses_the_system_font_without_packaged_apple_assets(self):
         self.assertEqual(self.request("GET", "/cupertino.css", header=False)[0], 401)
         status, headers, css = self.request("GET", "/cupertino.css")

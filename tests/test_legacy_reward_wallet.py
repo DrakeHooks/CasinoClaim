@@ -41,18 +41,19 @@ class LegacyRewardWalletTests(unittest.IsolatedAsyncioTestCase):
         self.driver.execute_script.side_effect = observe
 
     async def test_cashoomo_reports_then_scans_the_existing_browser(self):
-        wait = Mock()
-        control = Mock()
-        control.click.side_effect = lambda: self.actions.append("click")
-        wait.return_value.until.return_value = control
-        self.driver.save_screenshot = Mock()
-        with (patch.object(cash, "WebDriverWait", wait),
-              patch.object(cash.asyncio, "sleep", new_callable=AsyncMock),
-              patch.object(cash.discord, "File", return_value=object()),
-              patch.object(cash.os, "remove")):
+        widget, collect = Mock(), Mock()
+        widget.click.side_effect = lambda: self.actions.append("open")
+        collect.click.side_effect = lambda: self.actions.append("collect")
+        with (patch.object(cash, "_daily_view", side_effect=[
+                {"state":"pending"}, {"state":"widget","element":widget},
+                {"state":"claim","element":collect,"receipts":[]},
+                {"state":"unavailable"}, {"state":"unavailable"}]),
+              patch.object(cash,"observe_site_access",return_value=None),
+              patch.object(cash.asyncio, "sleep", new_callable=AsyncMock)):
+            self.driver.get_screenshot_as_png.return_value = None
             with wallets.shared_balance_run("cashoomo", self.driver):
                 await cash.claim_cashoomo_bonus(None, self.driver, self.channel)
-                self.assertEqual(self.actions, ["marker", "click", "click", "report"])
+                self.assertEqual(self.actions, ["marker", "open", "collect", "report"])
             self.sink.assert_called_once_with("cashoomo", balance=4.25)
 
     async def test_funrize_keeps_modal_before_countdown_and_then_scans(self):

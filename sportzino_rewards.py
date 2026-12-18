@@ -13,7 +13,7 @@ const visible=el=>{
 const query=(root,sel)=>[...root.querySelectorAll(sel)];
 const clean=s=>(s||'').replace(/\s+/g,' ').trim();
 const words=el=>clean(el.innerText);
-const dailyTitle=/^(?:(?:progressive|serial) )?daily (?:bonus|rewards?|prize)[!.]?$/i;
+const dailyTitle=/^(?:(?:progressive|serial) )?daily (?:login )?(?:bonus|rewards?|prize)[!.]?$/i;
 const labels=el=>[el.getAttribute('aria-label'),el.title,words(el)].map(clean).filter(Boolean);
 const controls='button,[role="button"]';
 const rewardTitleNodes='h1,h2,h3,h4,h5,h6,[role="heading"],div,span,p,strong,b,[aria-label]';
@@ -320,7 +320,7 @@ if(stores.length){
         return scroll.scrollTop>old;
     }
     if(['daily','daily-target','daily-focus'].includes(act)){
-        const collection=/^(?:collect|claim)(?: now| (?:your )?(?:(?:progressive|serial) )?(?:daily )?(?:bonus|reward))?[!.]?$/i;
+        const collection=/^(?:collect|claim)(?: (?:your |the )?(?:(?:progressive|serial) )?(?:daily (?:login )?)?(?:bonus|reward|prize))?(?: now)?[!.]?$/i;
         const tile='.coin-store-free-rewards-row-item,.coin-store-free-rewards-card,'+
             '[class*="free-rewards-card" i],[data-sentry-component*="FreeRewardsCard" i],article';
         const identity=el=>[el.id,el.getAttribute('class'),el.getAttribute('aria-label'),el.title,
@@ -329,8 +329,8 @@ if(stores.length){
         const named=el=>titled(el,dailyTitle);
         const localProof=el=>named(el) || query(el,rewardTitleNodes).some(named);
         const blocked=el=>forbidden.test(identity(el)+' '+words(el)+' '+assetCopy(el)) ||
-            query(el,'img[src],use[href],a[href],[data-testid],[data-action]').slice(0,38).some(n=>
-                forbidden.test(identity(n)+' '+(n.getAttribute('src') || '')));
+            query(el,'img[src],use,a[href],[data-testid],[data-action]').some(n=>
+                forbidden.test(identity(n)+' '+(n.getAttribute('src') || '')+' '+(n.getAttribute('xlink:href') || '')));
         const isSafe=el=>visible(el) && !blocked(el) && !unrelatedReward.test(words(el)+' '+assetCopy(el));
         const isCollect=el=>visible(el) && labels(el).some(t=>collection.test(t));
         const owned=(btn,card)=>{
@@ -363,6 +363,7 @@ if(stores.length){
         const busy=root.closest('[aria-busy="true"]') || cards.some(card=>card.closest('[aria-busy="true"]') ||
             query(card,'[aria-busy="true"]').some(visible));
         const button=!busy && cards.length===1 && enabled.length===1 ? enabled[0] : null;
+        const focusTarget=cards.length===1 ? (button || cards[0]) : null;
         // Use the native click's in-view center on a partially visible button.
         // A sibling or covering element is never a valid hit.
         const ready=button && (() => {
@@ -372,14 +373,17 @@ if(stores.length){
             return x2>x1 && y2>y1 && button.contains(
                 document.elementFromPoint(Math.floor((x1+x2)/2),Math.floor((y1+y2)/2)));
         })();
-        if(act!=='daily'){
-            if(!button) return null;
-            if(act==='daily-focus'){
-                if(!ready) button.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
-                return true;
-            }
-            return ready ? button : null;
+        if(act==='daily-focus'){
+            // Some stores only enable/hydrate the card after it enters the
+            // scroll viewport. Scrolling a named card is safe even when its
+            // control is pending or not yet mounted; it cannot trigger Claim.
+            if(!focusTarget || ready || (!button && atPoint(focusTarget))) return false;
+            const before=focusTarget.getBoundingClientRect();
+            focusTarget.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+            const after=focusTarget.getBoundingClientRect();
+            return Math.abs(after.top-before.top)>1 || Math.abs(after.left-before.left)>1;
         }
+        if(act==='daily-target') return ready ? button : null;
         const empty=!cards.length && query(root,'[role="status"],h2,h3,p').some(el=>visible(el) &&
             /^(?:no (?:free rewards|daily (?:bonuses|rewards)) (?:available|at this time)|there are no (?:free|daily) rewards(?: available)?)[!.]?$/i.test(words(el)));
         return {dailyRootCount:cards.length,dailyText:cards.map(words).join(' | ').slice(0,500),

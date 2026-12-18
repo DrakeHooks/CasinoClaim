@@ -863,6 +863,21 @@ for (const root of nodes(document,header).slice(0,36).filter(visible)) {
         (!btn.hasAttribute('type') || btn.getAttribute('type')==='button') &&
         !labels(btn).some(value=>/\b(?:buy|purchase|checkout|deposit|withdraw|redeem|claim|reward|offer|jackpot|wager|spin)\b/i.test(value)));
     const sweeps=eligible.filter(btn=>unit(btn)==='sc'), gold=eligible.filter(btn=>unit(btn)==='gc');
+    // The inactive GC side may collapse entirely. On Yay's own currency
+    // bar the active FCoins branch and a distinct GCoins sibling establish
+    // the account chip without reading the hidden branch or clicking it.
+    for (const sweep of sweeps) {
+        const branch=sweep.closest('.FCButtonItem.FCoins');
+        const bar=branch?.closest('.FCButtonSection');
+        if (!branch || !bar || !root.contains(bar) || selected(sweep,branch)!==true ||
+            sweep.closest('[aria-busy="true"],[data-loading="true"]') ||
+            !bar.closest('.header-auth-currency-bar,.header-auth,[data-sentry-component="HeaderAuth"]')) continue;
+        const goldBranch=nodes(bar,'.FCButtonItem.GCoins').filter(el=>el.closest('.FCButtonSection')===bar);
+        if (goldBranch.length!==1 || goldBranch[0].contains(sweep) ||
+            goldBranch[0].matches('.active,.selected,.is-active,[data-state="active"],[data-state="checked"]')) continue;
+        const value=read(sweep);
+        if (value!==null) records.set(sweep,{mode:'sc',amount:value,sweep,gold:null});
+    }
     for (const sweep of sweeps) for (const g of gold) {
         let group=sweep.parentElement;
         for (let n=0; group && !group.contains(g) && n<5; ++n) group=group.parentElement;
@@ -999,7 +1014,7 @@ if (signedOut || !/^\/(?:lobby\/?)?$/i.test(location.pathname) ||
 const result = (()=>{ __YAY_PAIR__ })();
 if (!result?.mode || result.conflicting || !result.pair) return null;
 const control=el => {
-    if (!el.matches('button,[role="tab"],[role="radio"],[role="switch"]') || el.disabled ||
+    if (!el || !el.matches('button,[role="tab"],[role="radio"],[role="switch"]') || el.disabled ||
         el.getAttribute('aria-disabled')==='true') return null;
     const rect=el.getBoundingClientRect();
     const hit=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
@@ -1259,7 +1274,8 @@ const dailyLayer = el => el.matches(rewardMark) || nodes(el,rewardMark).slice(0,
         (nodes(el,'button,[role="button"]').slice(0,60).some(btn=>visible(btn) &&
             /^(?:collect|claim)(?: (?:daily )?(?:bonus|rewards?|prize))?[!.]?$/i.test(name(btn))) ||
         /\b(?:already (?:claimed|collected)|(?:bonus|reward|prize) (?:claimed|collected)|successfully (?:claimed|collected)|next daily|available in|come back tomorrow)\b/i.test(text(el).slice(0,1600))));
-const storeLayer = el => ['winbonanza.com','sportzino.com'].includes(expected) && el.matches(storeShell) &&
+const storeLayer = el => ['yaycasino.com','winbonanza.com','sportzino.com'].includes(expected) &&
+    (expected!=='yaycasino.com' || !unsafeModal) && el.matches(storeShell) &&
     ([name(el),...nodes(el,'h1,h2,h3,[role="heading"]').slice(0,18).filter(visible).map(text)]
         .some(value=>/^(?:coin store|free coins|daily rewards|claim free rewards)$/i.test(value)) ||
      (expected==='sportzino.com' && /\bspecial offers\b/i.test(text(el).slice(0,900)) &&

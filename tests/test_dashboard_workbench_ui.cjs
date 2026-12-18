@@ -42,6 +42,9 @@ const attack = '<img src="/must-not-load" onerror="window.injected=1">';
 test('dashboard live activity, migrated layout, restart, search and Settings', async () => {
   const state = structuredClone(initial);
   const mutations = [];
+  const installedFonts = new Set();
+  const fontGets = [];
+  const catalogFonts = require('../dashboard/font_catalog.json').map(([id,name,category,weight])=>({id,name,category,weight}));
   const nowSeconds = Math.floor(Date.now()/1000);
   state.sites[0].available_at = nowSeconds + 3600;
   state.sites.push({id:'funrize', name:'Funrize', reward_expires_at:nowSeconds + 7200});
@@ -84,6 +87,14 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       return json({stream, cursor: rows.at(-1)?.id || 0,
         entries: rows.filter(row => previousStream !== stream || row.id > after)});
     }
+    if (req.method === 'GET' && route === '/api/font-library') return json({fonts:catalogFonts});
+    if (route.startsWith('/fonts/library/')) {
+      const id = path.basename(route,'.woff2');
+      fontGets.push(id);
+      if (!installedFonts.has(id)) return json({},404);
+      const body = await fs.readFile(path.join(staticPath,'fonts/inter-latin-wght-normal.woff2'));
+      res.writeHead(200,{'Content-Type':'font/woff2'}); res.end(body); return;
+    }
     if (req.method === 'POST') {
       if (req.headers['x-dashboard-request'] !== '1' ||
           req.headers.origin !== 'http://' + req.headers.host) return json({}, 403);
@@ -91,6 +102,10 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks));
       mutations.push({route, body});
+      if (route === '/api/font-library') {
+        installedFonts.add(body.id);
+        return json({installed:body.id});
+      }
       if (route === '/api/workspace') state.workspace.home = body.widgets;
       else if (route === '/api/config') state.config = body.config;
       else if (route === '/api/layout') state.layout = body.layout;
@@ -514,6 +529,41 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.reload({waitUntil:'networkidle0'});
     assert.equal(await page.$eval('html', e => e.dataset.theme), 'original');
     assert.equal(await page.$eval('html', e => e.dataset.dashboardFont), 'original');
+
+    await page.setViewport({width: 1280, height: 900, isMobile: false, hasTouch: false});
+    await page.click('label:has([value=lavender])');
+    await page.select('#dashboard-top-bar','cupertino');
+    assert.equal(await page.$eval('html',e=>e.dataset.theme),'lavender');
+    assert.equal(await page.$eval('html',e=>e.dataset.topBar),'cupertino');
+    for (const route of ['/', '/redemptions', '/settings']) {
+      await page.goto(origin + route, {waitUntil:'networkidle0'});
+      assert.equal(await page.$eval('html',e=>e.dataset.theme),'lavender');
+      assert.equal(await page.$eval('.mast',e=>getComputedStyle(e).position),'sticky');
+      assert.equal(await page.$eval('body',e=>getComputedStyle(e).backgroundColor),'rgb(244, 239, 251)');
+    }
+    await page.select('#dashboard-top-bar','classic');
+    assert.notEqual(await page.$eval('.mast',e=>getComputedStyle(e).position),'sticky');
+    assert.equal(await page.$eval('html',e=>e.dataset.theme),'lavender');
+    assert.deepEqual(fontGets, []);
+    assert.equal(installedFonts.size, 0);
+    await page.click('#font-library summary');
+    await page.waitForFunction(() => document.querySelector('#font-library-choice').options.length > 200);
+    assert.deepEqual(fontGets, []);
+    assert.equal(installedFonts.size, 0);
+    const candidate = catalogFonts.find(x=>x.name === 'Space Grotesk') || catalogFonts[0];
+    await page.type('#font-library-search', candidate.name);
+    await page.select('#font-library-choice', candidate.id);
+    await page.click('#font-library-apply');
+    await page.waitForFunction(() => [...document.fonts].some(face=>face.family.includes('CasinoClaim Library Selection') && face.status === 'loaded'));
+    assert.deepEqual([...installedFonts],[candidate.id]);
+    assert.deepEqual(fontGets,[candidate.id]);
+    await page.goto(origin, {waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('html',e=>e.dataset.dashboardFont),'library');
+    assert.match(await page.$eval('body',e=>getComputedStyle(e).fontFamily), /CasinoClaim Library Selection/);
+    assert.deepEqual([...installedFonts],[candidate.id]);
+    await page.goto(origin + '/settings', {waitUntil:'networkidle0'});
+    await page.click('#appearance-reset');
+    assert.equal(await page.$eval('html',e=>e.dataset.dashboardFont),'original');
 
     await page.setViewport({width: 300, height: 800, isMobile: true, hasTouch: true});
     for (const url of ['/settings', '/']) {

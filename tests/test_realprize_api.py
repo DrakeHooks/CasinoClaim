@@ -152,6 +152,36 @@ class RealPrizeFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(initial.clicks, 1)
         self.assertEqual(final.clicks, 1)
 
+    async def test_day_seven_followup_can_arrive_after_daily_receipt(self):
+        self.driver.login = {"auth": True}
+        follow = Element(lambda: setattr(self.driver, "daily", {"followUp": {"confirmed": True}}))
+        primary = Element(lambda: setattr(self.driver, "daily", {"collected": True}))
+        self.daily_action(primary)
+        with patch.object(api.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+            async def show_delayed_dialog(_):
+                if sleep.await_count == 3:
+                    self.driver.daily = {"followUp": {"element": follow}}
+            sleep.side_effect = show_delayed_dialog
+            self.assertEqual(await self.run_api(), (api.CLAIMED, "realprize_claimed.png"))
+        self.assertEqual((primary.clicks, follow.clicks), (1, 1))
+
+    async def test_day_seven_without_fresh_daily_click_is_left_alone(self):
+        self.driver.login = {"auth": True}
+        follow = Element()
+        self.driver.daily = {"followUp": {"element": follow}}
+        self.assertEqual(await self.run_api(), (api.UNVERIFIED, "realprize_unverified.png"))
+        self.assertEqual(follow.clicks, 0)
+
+    async def test_day_seven_unconfirmed_click_is_not_repeated(self):
+        self.driver.login = {"auth": True}
+        follow = Element()
+        primary = Element(lambda: setattr(self.driver, "daily", {
+            "followUp": {"element": follow},
+        }))
+        self.daily_action(primary)
+        self.assertEqual(await self.run_api(), (api.UNVERIFIED, "realprize_unverified.png"))
+        self.assertEqual((primary.clicks, follow.clicks), (1, 1))
+
     async def test_failed_collect_is_not_repeated(self):
         self.driver.login = {"auth": True}
         def failed_click():

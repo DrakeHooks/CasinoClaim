@@ -1,4 +1,4 @@
-"""Authenticated local dashboard, with private on-disk state and no site traffic."""
+"""Authenticated local dashboard, with private on-disk state and opt-in public assets."""
 
 import base64
 import binascii
@@ -28,6 +28,7 @@ from dotenv.parser import parse_stream
 
 from casino_credentials import MAX_ENV_BYTES, credential_env_path
 
+from .font_library import FontLibraryError, catalog_payload, install_font, parse_font_path, read_cached_font
 from .live_log import LiveLog
 from .performance import PerformanceMonitor
 from .public_feeds import public_feed_state
@@ -68,7 +69,7 @@ STATIC = {
     "/fonts/jetbrains-mono-latin-wght-normal.woff2": ("fonts/jetbrains-mono-latin-wght-normal.woff2", "font/woff2"),
     "/fonts/ibm-plex-mono-latin.woff2": ("fonts/ibm-plex-mono-latin.woff2", "font/woff2"),
 }
-MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions", "/api/workspace", "/api/update"))
+MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions", "/api/workspace", "/api/update", "/api/font-library"))
 SITE_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 CHART_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
 ENV_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
@@ -1011,6 +1012,14 @@ class Dashboard:
         return self.redemption_snapshot()
 
     def _dispatch(self, path, body, after_reply=None):
+        if path == "/api/font-library":
+            if set(body) != {"id"}:
+                raise RequestError("Choose one font from the library.")
+            try:
+                install_font(self._state_path.parent, body["id"])
+            except FontLibraryError as error:
+                raise RequestError(str(error)) from None
+            return {"installed": body["id"]}
         if path == "/api/update":
             try:
                 return queue_update(self._state_path.parent, body)
@@ -1146,6 +1155,14 @@ class Dashboard:
                         return
                     if self.path == "/api/state":
                         self._json(200, dashboard.snapshot())
+                    elif self.path == "/api/font-library":
+                        self._json(200, catalog_payload())
+                    elif font_slug := parse_font_path(self.path):
+                        font = read_cached_font(dashboard._state_path.parent, font_slug)
+                        if font is None:
+                            self._json(404, {"error": "Install this font from Appearance settings first."})
+                        else:
+                            self._reply(200, font, "font/woff2")
                     elif self.path in ("/api/performance", "/api/public-feeds"):
                         if (self.headers.get("Origin", dashboard._origin) != dashboard._origin or
                                 self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")):

@@ -4,19 +4,20 @@
 # Version 3.3
 # Updated: 2026.06.17
 
-import re
+import io
 import os
 import asyncio
 import discord
+from urllib.parse import urlsplit
 from balance_gatherer import checkpoint_wallet
 from dotenv import load_dotenv
 from casino_credentials import read_login
 from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import TimeoutException, NoSuchElementException, ElementClickInterceptedException
-from selenium.webdriver.common.action_chains import ActionChains
+from selenium.common.exceptions import TimeoutException, NoSuchElementException, WebDriverException
+from cashoomo_rewards import DAILY_REWARD_VIEW
+from site_access import observe_site_access
 
 # ───────────────────────────────────────────────────────────
 # Config & Constants
@@ -31,9 +32,6 @@ LOGIN_BUTTON_XPATH = "//div[@class='btn-secondary size-lg']"
 EMAIL_INPUT_XPATH = "//input[@type='email']"
 PASSWORD_INPUT_XPATH = "//input[@type='password']"
 LOGIN_SUBMIT_XPATH = "//div[@data-event_name='Submit Login']"
-
-REWARD_WIDGET_XPATH = "//div[@class='widget widget__daily-reward']"
-CLAIM_BUTTON_XPATH = "//div[contains(@class, 'modal-daily-bonus-claim__button')]"
 
 # ───────────────────────────────────────────────────────────
 # 0) Helpers
@@ -120,53 +118,94 @@ async def cashoomo_casino(ctx, driver, channel):
 # 2) Claim Bonus
 # ───────────────────────────────────────────────────────────
 
-async def claim_cashoomo_bonus(ctx, driver, channel):
-
-    print("[Cashoomo] Navigating to main...")
+def _daily_view(driver):
+    if observe_site_access(driver):
+        return {"state": "blocked"}
     try:
-        driver.get(MAIN_URL)
-        await asyncio.sleep(10)
-    except Exception as e:
-        print(f"Error: {e}")
+        view = driver.execute_script(DAILY_REWARD_VIEW)
+        return view if isinstance(view, dict) else {"state": "unknown"}
+    except WebDriverException:
+        return {"state": "unknown"}
 
-    # Record session context only. The shared runner scans after reporting.
-    checkpoint_wallet("cashoomo", driver)
 
-    print("[Cashoomo] Attempting to click widget...")
-    try:
-        widget = WebDriverWait(driver, 10).until((EC.element_to_be_clickable((By.XPATH, REWARD_WIDGET_XPATH))))
-        widget.click()
-        await asyncio.sleep(10)
-    except Exception:
-        print("[Cashoomo] Widget failed.")        
-
-    print("[Cashoomo] Attempting to claim daily bonus...")
-    try:
-        claim = WebDriverWait(driver, 10).until(EC.element_to_be_clickable((By.XPATH, CLAIM_BUTTON_XPATH)))
-        # normal click
+async def _claim_report(channel, driver, state):
+    message = {"claimed": "Cashoomo Daily Bonus Claimed!",
+               "unavailable": "Cashoomo Daily Bonus Unavailable.",
+               "unverified": "Cashoomo Daily Bonus Unverified.",
+               "blocked": "Cashoomo Daily Bonus Stopped: access or sign-in required."}[state]
+    snapshot = None
+    if state != "blocked" and _daily_view(driver).get("state") not in {"login", "blocked", "unknown"}:
         try:
-            claim.click()
-        except Exception:
-            # fallback JS click (very important for these sites)
-            driver.execute_script("arguments[0].click();", claim)
+            png = driver.get_screenshot_as_png()
+            if (isinstance(png, bytes) and png.startswith(b"\x89PNG\r\n\x1a\n")
+                    and _daily_view(driver).get("state") not in {"login", "blocked", "unknown"}):
+                snapshot = discord.File(io.BytesIO(png), filename=f"cashoomo_{state}.png")
+        except (AttributeError, OSError, WebDriverException):
+            pass
+    if snapshot is None:
+        await channel.send(message)
+    else:
+        try:
+            await channel.send(message, file=snapshot)
+        finally:
+            snapshot.close()
 
-        await asyncio.sleep(5)
 
-        # 📸 success screenshot
-        screenshot = "cashoomo_claim.png"
-        driver.save_screenshot(screenshot)
+async def claim_cashoomo_bonus(ctx, driver, channel):
+    # Preserve an already-open Daily panel instead of reloading it. Other shared
+    # browser jobs may leave a different casino open, so go to main at most once.
+    view = _daily_view(driver)
+    try:
+        same_site = urlsplit(driver.current_url).hostname in {"cashoomo.com", "www.cashoomo.com"}
+    except (AttributeError, TypeError, ValueError, WebDriverException):
+        same_site = False
+    if view.get("state") not in {"claim", "unavailable", "widget", "overlay"}:
+        if observe_site_access(driver) or (same_site and view.get("state") in {"blocked", "login"}):
+            await _claim_report(channel, driver, "blocked")
+            return
+        try:
+            driver.get(MAIN_URL)
+        except WebDriverException:
+            await _claim_report(channel, driver, "unverified")
+            return
 
-        await channel.send("Cashoomo Daily Bonus Claimed!",file=discord.File(screenshot))
-
-        os.remove(screenshot)
-
-    except Exception as e:
-        print(f"[Cashoomo] Claim failed: {e}")
-
-        # 📸 error screenshot
-        screenshot = "cashoomo_claim_error.png"
-        driver.save_screenshot(screenshot)
-
-        await channel.send("Cashoomo Daily Bonus Unavailable.",file=discord.File(screenshot))
-
-        os.remove(screenshot)         
+    checkpoint_wallet("cashoomo", driver)
+    opened = False
+    last_state = None
+    for _ in range(24):
+        view = _daily_view(driver)
+        state = view.get("state")
+        if state != last_state:
+            print(f"[Cashoomo] Daily reward state: {state or 'unknown'}.")
+            last_state = state
+        if state in {"blocked", "login"}:
+            await _claim_report(channel, driver, "blocked")
+            return
+        if state == "unavailable":
+            await _claim_report(channel, driver, "unavailable")
+            return
+        if state == "widget" and not opened:
+            opened = True
+            try:
+                view["element"].click()
+            except WebDriverException:
+                pass  # Do not force through an overlay.
+        if state == "claim":
+            previous_receipts = set(view.get("receipts", ()))
+            try:
+                view["element"].click()
+            except WebDriverException:
+                # WebDriver can report a timeout after dispatching the click.
+                pass
+            for _ in range(24):
+                await asyncio.sleep(0.35)
+                after = _daily_view(driver)
+                if after.get("state") in {"blocked", "login"}:
+                    await _claim_report(channel, driver, "blocked")
+                    return
+                if set(after.get("receipts", ())) - previous_receipts or after.get("state") == "unavailable":
+                    await _claim_report(channel, driver, "claimed")
+                    return
+            break  # Never click Collect twice for one run.
+        await asyncio.sleep(0.35)
+    await _claim_report(channel, driver, "unverified")

@@ -85,8 +85,6 @@ CLAIMED_MARKERS: Tuple[str, ...] = (
     "DAILY BONUS CLAIMED",
     "BONUS IS CLAIMED",
     "ALREADY CLAIMED",
-    "COME BACK TOMORROW",
-    "SEE YOU TOMORROW",
 )
 
 LOGIN_ERROR_MARKERS: Tuple[str, ...] = (
@@ -1184,26 +1182,28 @@ def _wait_for_daily_surface(sb: SB):
     used_daily_tab = False
     scroll_budget = 6
     focus_budget = 4
+    locked_polls = 0
     for _ in range(40):
         state = _rewards_stage(sb)
         previous = _log_rewards_stage(sb, state, previous)
         if state == "protected":
             return
+        if state != "rewards":
+            locked_polls = 0
         if state in {"promo", "inbox"}:
             if _click_rewards_control(sb, "dismiss"):
                 print(f"[Sportzino] Dismissed {state} over the Daily Bonus view.")
         elif state == "rewards":
             pending = _daily_claim_observation(sb)
-            if _daily_unavailable(pending) or pending.get("readyCollectCount") == 1:
+            locked_polls = locked_polls + 1 if _daily_unavailable(pending) else 0
+            if pending.get("readyCollectCount") == 1 or locked_polls >= 3:
                 return
-            if (focus_budget and pending.get("dailyRootCount") == 1 and
-                    pending.get("enabledCollectCount") == 1 and not pending.get("busy")):
-                # Enabled is not necessarily visible to the pointer. Scroll
-                # the proven daily control into view and let overlays settle
-                # before taking the pre-claim snapshot or attempting a click.
-                focus_budget -= 1
+            if focus_budget and pending.get("dailyRootCount") == 1:
+                # Bring the proven card into view even while its action is
+                # pending. Some cards finish loading only in the viewport.
                 if _safe_js(sb, REWARDS_DOM, "daily-focus", default=False) is True:
-                    print("[Sportzino] Daily Collect enabled; waiting for an unobstructed click.")
+                    focus_budget -= 1
+                    print("[Sportzino] Daily Bonus scrolled into view; waiting for an unobstructed Collect.")
             if not pending.get("dailyRootCount") and not pending.get("busy"):
                 store_idle += 1
                 if store_idle >= 3:
@@ -1292,17 +1292,41 @@ def _visible_checkout_detected(sb: SB) -> bool:
 
 
 def _click_daily_collect(sb: SB) -> bool:
-    if not _rewards_dialog_open(sb) or _visible_checkout_detected(sb):
-        print("[Sportzino] Claim canceled: Coin Store is not exclusively open.")
+    open_now = _rewards_dialog_open(sb)
+    if _visible_checkout_detected(sb):
+        print("[Sportzino] Claim canceled: checkout is open.")
         return False
-    _safe_js(sb, REWARDS_DOM, "daily-focus", default=False)
-    # Select again on the current DOM, not by XPath or a recycled marker.
-    if not _click_rewards_control(sb, "daily-target"):
-        print("[Sportzino] No unique, unobstructed Progressive Daily Bonus control.")
-        return False
-    print("[Sportzino] Clicked the verified Progressive Daily Bonus control.")
-    emit_casino_event("sport_rewards_clicked", "sportzino")
-    return True
+    if open_now:
+        _safe_js(sb, REWARDS_DOM, "daily-focus", default=False)
+    # A repaint or an ordinary promo can happen between waiting for the card
+    # and capturing a screenshot. Re-find the target when no click has been
+    # attempted; a native dispatch (even one that raises) is never repeated.
+    for attempt in range(6):
+        if attempt:
+            sb.wait(0.25)
+        if attempt or not open_now:
+            state = _rewards_stage(sb)
+            if state == "protected" or _visible_checkout_detected(sb):
+                return False
+            if state in {"promo", "inbox"}:
+                _click_rewards_control(sb, "dismiss")
+                continue
+            if state != "rewards":
+                continue
+        target = _safe_js(sb, REWARDS_DOM, "daily-target")
+        if target is None or isinstance(target, dict):
+            continue
+        try:
+            target.click()
+        except Exception as error:
+            print(f"[Sportzino] Daily Collect click did not complete: {type(error).__name__}; not repeating.")
+            return False
+        print("[Sportzino] Clicked the verified Progressive Daily Bonus control.")
+        emit_casino_event("sport_rewards_clicked", "sportzino")
+        return True
+    print("[Sportzino] No unique, unobstructed Progressive Daily Bonus control.")
+    return False
+
 
 def _daily_claim_observation(sb: SB) -> Dict[str, Any]:
     data = _safe_js(sb, REWARDS_DOM, "daily", default={})
@@ -1319,10 +1343,30 @@ def _daily_unavailable(observation) -> bool:
     if observation.get("dailyRootCount") != 1:
         return False
     daily = observation.get("dailyText", "")
-    return _contains_any(daily, CLAIMED_MARKERS + ("DAILY BONUS UNAVAILABLE", "REWARD UNAVAILABLE")) or bool(
+    return _contains_any(daily, CLAIMED_MARKERS + (
+        "ALREADY COLLECTED", "DAILY BONUS HAS BEEN COLLECTED", "DAILY BONUS UNAVAILABLE", "REWARD UNAVAILABLE",
+    )) or bool(
         re.search(r"(?:available (?:again )?in|next (?:daily )?(?:bonus|reward)(?: in)?)[ :]+"
                   r"(?:\d{1,2}:\d{2}(?::\d{2})?|\d+\s*[hms]\b)", daily, re.I)
     )
+
+
+def _claim_lock_cues(observation) -> set[str]:
+    """Read specific lock cues without treating a generic error as a receipt."""
+    text = _up(observation.get("dailyText", ""))
+    cues = set()
+    if re.search(
+        r"\b(?:(?:ALREADY|SUCCESSFULLY) (?:CLAIMED|COLLECTED)|"
+        r"(?:DAILY |TODAY(?:['’]S|S)? )?(?:BONUS|REWARD|PRIZE) "
+        r"(?:(?:HAS BEEN|IS|WAS) )?(?:CLAIMED|COLLECTED))\b", text
+    ):
+        cues.add("claimed")
+    if re.search(
+        r"\b(?:AVAILABLE (?:AGAIN )?IN|NEXT (?:DAILY )?(?:BONUS|REWARD)(?: IN)?)[ :]+"
+        r"(?:\d{1,2}:\d{2}(?::\d{2})?|\d+\s*[HMS]\b)", text
+    ):
+        cues.add("cooldown")
+    return cues
 
 
 def _current_state(sb: SB) -> Dict[str, str]:
@@ -1351,6 +1395,7 @@ def _wait_for_claim_result(
     loops = max(1, int(timeout / step))
     stable_locked = 0
     previous = None
+    prior_lock_cues = _claim_lock_cues(before)
     for _ in range(loops):
         state = _current_state(sb)
         status = state["status"]
@@ -1367,7 +1412,8 @@ def _wait_for_claim_result(
             obs = _daily_claim_observation(sb) if status in {"rewards", "unavailable"} else {}
             if (status == "unavailable" and before.get("dailyRootCount") == 1 and
                     before.get("enabledCollectCount") == 1 and
-                    obs.get("dailyRootCount") == 1 and _daily_unavailable(obs)):
+                    obs.get("dailyRootCount") == 1 and _daily_unavailable(obs) and
+                    _claim_lock_cues(obs) - prior_lock_cues):
                 stable_locked += 1
                 if stable_locked >= 3:
                     return {"status":"success", "reason":"Coin Store daily card changed from available to explicitly claimed or locked"}
