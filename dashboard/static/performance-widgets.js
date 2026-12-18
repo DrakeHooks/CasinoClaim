@@ -410,7 +410,7 @@
       if (!mounted()) { armed = false; notice = ''; }
       if (!canRun()) {
         stopPending();
-        renderStatus(!enabled ? 'Disabled on the bot host.' : !supported ? 'Preview not supported in this browser.' :
+        renderStatus(!enabled ? 'Save the layout to enable preview.' : !supported ? 'Preview not supported in this browser.' :
           armed ? 'Waiting for the preview to be in view…' : notice || 'Paused');
       } else if (!request && !timeout) {
         renderStatus('Connecting…');

@@ -1,6 +1,7 @@
 import io
 import os
 import subprocess
+import stat
 import tempfile
 import threading
 import unittest
@@ -8,6 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from PIL import Image
+from dotenv import dotenv_values
 from dashboard.live_view import LiveView, _capture_jpeg, _display_socket
 import test_dashboard_server as fixture
 
@@ -25,14 +27,54 @@ class LiveViewHTTPTests(unittest.TestCase):
     request = fixture.DashboardTests.request
     state = fixture.DashboardTests.state
 
-    def test_live_view_disabled_by_default_and_optional_layout_can_be_saved(self):
+    def test_layout_add_enables_persists_reloads_and_remove_revokes(self):
+        original = self.env_file.read_bytes()
         self.assertEqual(self.state()["live_view"], {"enabled": False})
         self.assertEqual(self.state()["workspace"], {})
         self.assertEqual(self.request("GET", ROUTE, extra=HEADERS)[0], 404)
         widget = {"id": "live-view", "width": 4, "height": 3, "pinned": True}
-        code, _, state = self.request("POST", "/api/workspace", {"page": "home", "widgets": [widget]})
+        body = {"page": "home", "widgets": [widget]}
+        for headers in ({"Origin": "https://other.example"}, {"X-Dashboard-Request": "0"}):
+            self.assertEqual(self.request("POST", "/api/workspace", body, extra=headers)[0], 403)
+        self.assertEqual(self.env_file.read_bytes(), original)
+        code, _, state = self.request("POST", "/api/workspace", body)
         self.assertEqual(code, 200)
         self.assertEqual(state["workspace"]["home"], [widget])
+        self.assertEqual(state["live_view"], {"enabled": True})
+        self.assertTrue(self.env_file.read_bytes().startswith(original))
+        self.assertEqual(stat.S_IMODE(self.env_file.stat().st_mode), 0o600)
+        self.assertEqual(dotenv_values(self.env_file)["DASHBOARD_LIVE_VIEW"], "1")
+        with patch.dict(os.environ, {"DASHBOARD_LIVE_VIEW": "0"}):
+            self.assertTrue(self.new_dashboard()._live_view.enabled)
+        body["widgets"] = []
+        code, _, state = self.request("POST", "/api/workspace", body)
+        self.assertEqual((code, state["live_view"]), (200, {"enabled": False}))
+        self.assertEqual(self.request("GET", ROUTE, extra=HEADERS)[0], 404)
+        self.assertEqual(dotenv_values(self.env_file)["DASHBOARD_LIVE_VIEW"], "0")
+        with patch.dict(os.environ, {"DASHBOARD_LIVE_VIEW": "1"}):
+            self.assertFalse(self.new_dashboard()._live_view.enabled)
+
+    def test_existing_saved_tile_is_migrated_but_unrelated_widget_does_not_enable_it(self):
+        code, _, state = self.request("POST", "/api/workspace", {
+            "page": "home", "widgets": [{"id": "logs", "width": 4, "height": 3}],
+        })
+        self.assertEqual((code, state["live_view"]), (200, {"enabled": False}))
+        self.assertNotIn("DASHBOARD_LIVE_VIEW", dotenv_values(self.env_file))
+        legacy = dict(self.dashboard._state)
+        legacy["workspace"] = {"home": [{"id": "live-view", "width": 4, "height": 3}]}
+        self.dashboard._write_state(legacy)
+        reloaded = self.new_dashboard()
+        self.assertTrue(reloaded._live_view.enabled)
+        self.assertEqual(dotenv_values(self.env_file)["DASHBOARD_LIVE_VIEW"], "1")
+
+    def test_unwritable_env_does_not_enable_or_save_a_disabled_tile(self):
+        widget = {"id": "live-view", "width": 4, "height": 3}
+        with patch.object(self.dashboard, "_save_live_view_setting", side_effect=OSError):
+            code, _, body = self.request("POST", "/api/workspace", {"page": "home", "widgets": [widget]})
+            self.assertEqual(code, 400, body)
+            self.assertIn("writable", body["error"])
+        self.assertFalse(self.state()["live_view"]["enabled"])
+        self.assertEqual(self.state()["workspace"], {})
 
     def test_frame_requires_auth_host_and_same_origin_intent(self):
         capture = Mock(enabled=True)

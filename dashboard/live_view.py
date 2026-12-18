@@ -57,6 +57,13 @@ class LiveView:
         self._jpeg = None
         self._expires_at = 0.0
 
+    def set_enabled(self, enabled):
+        with self._lock:
+            self.enabled = bool(enabled)
+            if not self.enabled:
+                self._jpeg = None
+                self._expires_at = 0.0
+
     def frame(self):
         if not self.enabled or not self._display:
             return None
@@ -65,6 +72,8 @@ class LiveView:
         if not self._lock.acquire(blocking=False):
             return None
         try:
+            if not self.enabled:  # The widget may have been removed while we acquired the lock.
+                return None
             if time.monotonic() >= self._expires_at:
                 self._jpeg = _capture_jpeg(self._display)
                 self._expires_at = time.monotonic() + _CACHE_SECONDS

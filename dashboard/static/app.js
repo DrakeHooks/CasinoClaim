@@ -579,7 +579,11 @@ $('site-filter').addEventListener('input', () => { if (state) { renderSites(); t
 $('balance-filter').addEventListener('input', () => { if (state) renderBalances(); });
 
 const workbench = new CCWorkbench('home',{
-  onSaved:data=>{ if(state) state={...state,workspace:data.workspace}; },
+  onSaved:data=>{
+    if (!state) return;
+    state = {...state,workspace:data.workspace,live_view:data.live_view};
+    window.CCWidgets.setLiveView(state.live_view?.enabled === true);
+  },
 });
 const widgetPins = [
   {button: $('logs-pin'), id: 'logs', label: 'live logs'},

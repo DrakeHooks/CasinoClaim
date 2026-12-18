@@ -498,7 +498,7 @@ class Dashboard:
         self._env_path = credential_env_path()
         self._state_path = Path(os.getenv("DASHBOARD_STATE_PATH", "dashboard-state.json"))
         self._performance = PerformanceMonitor(self._state_path.parent)
-        self._live_view = LiveView(enabled=os.getenv("DASHBOARD_LIVE_VIEW", "").strip() == "1")
+        self._live_view = LiveView(enabled=False)
         self._name = os.getenv("DASHBOARD_NAME", "Drake").strip()[:80] or "Drake"
         self._discord_enabled = discord_enabled
         invite = os.getenv("DASHBOARD_DISCORD_INVITE", "").strip() if discord_enabled else ""
@@ -515,6 +515,33 @@ class Dashboard:
         self._server = None
         self._thread = None
         self._state = self._load_state()
+        self._restore_live_view()
+
+    @staticmethod
+    def _layout_has_live_view(state):
+        return any(widget["id"] == "live-view" for widget in state.get("workspace", {}).get("home", ()))
+
+    def _save_live_view_setting(self, enabled):
+        # Only this fixed boolean is GUI-managed here. Use the same atomic
+        # private writer as credentials; never accept client-supplied env keys.
+        key = "DASHBOARD_LIVE_VIEW"
+        value = "1" if enabled else "0"
+        saved = [entry.value for entry in parse_stream(io.StringIO(_read_env(self._env_path)))
+                 if entry.key == key]
+        if saved != [value]:
+            _replace_env_keys(self._env_path, {key: value})
+
+    def _restore_live_view(self):
+        # A saved widget is the opt-in, not a possibly stale container env
+        # captured by Watchtower. It also restores layouts created on v0.6.37.
+        if not self._password or not self._layout_has_live_view(self._state):
+            return
+        try:
+            self._save_live_view_setting(True)
+        except (OSError, UnicodeError, RequestError):
+            LOG.warning("Live Browser could not enable: the dashboard settings file is not writable.")
+        else:
+            self._live_view.set_enabled(True)
 
     @staticmethod
     def _validated_invite(invite):
@@ -1060,12 +1087,36 @@ class Dashboard:
         if set(body) != {"page", "widgets"}:
             raise RequestError("The workspace layout is invalid.")
         page, widgets = body["page"], body["widgets"]
-
-        def update(candidate):
-            clean = _workspace_widgets(page, widgets, candidate["layout"])
+        with self._lock:
+            clean = _workspace_widgets(page, widgets, self._state["layout"])
+            candidate = copy.deepcopy(self._state)
             candidate.setdefault("workspace", {})[page] = clean
+            was_present = self._layout_has_live_view(self._state)
+            will_be_present = self._layout_has_live_view(candidate)
+            turning_on = page == "home" and will_be_present and not self._live_view.enabled
+            turning_off = page == "home" and was_present and not will_be_present
 
-        self._mutate(update)
+            if turning_on:
+                try:
+                    self._save_live_view_setting(True)
+                except (OSError, UnicodeError, RequestError):
+                    raise RequestError(
+                        "Could not enable Live Browser. The dashboard settings file must be writable."
+                    ) from None
+
+            if candidate != self._state:
+                self._write_state(candidate)
+
+            if turning_off:
+                # Removing the widget revokes view access even if an operator
+                # made the settings file read-only after enabling Live Browser.
+                self._live_view.set_enabled(False)
+                try:
+                    self._save_live_view_setting(False)
+                except (OSError, UnicodeError, RequestError):
+                    LOG.warning("Live Browser was disabled, but the dashboard settings file could not be updated.")
+            elif turning_on:
+                self._live_view.set_enabled(True)
 
     def redemption_snapshot(self):
         with self._lock:
@@ -1282,7 +1333,10 @@ class Dashboard:
                         elif not dashboard._live_view.enabled:
                             self._json(404, {"error": "Live view is disabled on this host."})
                         elif (frame := dashboard._live_view.frame()) is None:
-                            self._json(503, {"error": "The bot display is not ready. Retrying is safe."})
+                            if not dashboard._live_view.enabled:
+                                self._json(404, {"error": "Live view is disabled on this host."})
+                            else:
+                                self._json(503, {"error": "The bot display is not ready. Retrying is safe."})
                         else:
                             self._reply(200, frame, "image/jpeg")
                     elif self.path in ("/api/performance", "/api/public-feeds"):

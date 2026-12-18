@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           docker pull "$IMAGE"
           container=$(docker run -d --network none \
-            -e DASHBOARD_LIVE_VIEW=1 \
+            -e DASHBOARD_LIVE_VIEW=0 \
             -e DASHBOARD_ORIGIN=http://127.0.0.1:8787 \
             -e DASHBOARD_PASSWORD=fixture-only-private-viewer \
             "$IMAGE")

@@ -74,21 +74,22 @@ require Discord cannot be completed in this mode.
 
 ## Enable the compact live browser viewer
 
-On the bot host, add `DASHBOARD_LIVE_VIEW=1` to your existing
-`dashboard-secrets/.env` and recreate only `casino-bot` using the same Compose
-files and project. In the authenticated dashboard, choose **Edit layout →
-Widgets → Live Browser**. Press **Start preview** in the widget. It stays
-inside the dashboard, starts paused on reload, and has no mouse or keyboard
-controls.
+In the authenticated dashboard, choose **Edit layout → Widgets → Live
+Browser → Apply selection → Save layout**. Saving enables the widget
+immediately and updates the active environment file. No manual edit or
+container restart is needed. Press **Start preview** to see the display.
+The compact viewer stays inside the dashboard, starts paused on reload, and
+has no mouse or keyboard controls.
 
-The preview shows the same virtual display as the container's VNC session,
-without routing VNC traffic to your browser. It does not open or require port
-5900. Keep the dashboard private: the widget can show unredacted account
-details on screen. Anyone with dashboard credentials can see it while the
-host option is enabled. Use SSH forwarding or your existing protected HTTPS
-route, never public HTTP. Frames are sampled only on request, at most once
-per second on the host, and are not written to disk.
-Remove the setting and recreate the bot to disable access for all viewers.
+Keep the dashboard private: anyone with dashboard access can start the
+preview while enabled and may see unredacted account details. Use SSH
+forwarding or a protected HTTPS route, not public HTTP. The browser does not
+connect to port 5900. Frames are sampled only on request and are not written
+to disk.
+
+To disable the preview for all dashboard viewers, remove **Live Browser**
+from the widget list and **Save layout**. Pausing the preview stops it only
+in your tab.
 
 ## Open the dashboard from another computer
 

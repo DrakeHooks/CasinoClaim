@@ -77,6 +77,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       const initiator = req.headers.origin ?? new URL(req.headers.referer || 'about:blank').origin;
       if (req.headers['x-dashboard-request'] !== '1' || initiator !== expectedOrigin)
         return json({},403);
+      if (!state.live_view?.enabled) return json({},404);
       res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'no-store'}); res.end(sampleJpeg); return;
     }
     if (route === '/api/recent-claims') {
@@ -126,7 +127,10 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
         installedFonts.add(body.id);
         return json({installed:body.id});
       }
-      if (route === '/api/workspace') state.workspace.home = body.widgets;
+      if (route === '/api/workspace') {
+        state.workspace.home = body.widgets;
+        state.live_view = {enabled:body.widgets.some(row=>row.id==='live-view')};
+      }
       else if (route === '/api/config') state.config = body.config;
       else if (route === '/api/layout') state.layout = body.layout;
       else if (route === '/api/balance') {
@@ -387,13 +391,12 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await chooseWidgets(['live-view']);
     await page.$eval('#live-view-toggle', e=>e.scrollIntoView({block:'center'}));
     assert.equal(await page.$eval('#live-view-toggle', e=>e.disabled),true);
-    assert.match(await page.$eval('#live-view-status', e=>e.textContent),/Disabled/);
+    assert.match(await page.$eval('#live-view-status', e=>e.textContent),/Save the layout/);
     assert.equal(framePolls,0);
     await page.click('#layout-save');
     await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
-    state.live_view = {enabled:true};
-    await page.reload({waitUntil:'networkidle0'});
-    await page.waitForFunction(() => !document.getElementById('live-view-toggle').disabled);
+    assert.equal(state.live_view.enabled,true);
+    assert.equal(await page.$eval('#live-view-toggle', e=>e.disabled),false,'Saving enables and renders preview controls without a reload');
     assert.equal(await page.$eval('[data-widget="live-view"]', e=>e.dataset.span),'4');
     assert.equal(await page.$eval('#live-view-status', e=>e.textContent),'Paused');
     await page.evaluate(() => scrollTo(0,0));
@@ -420,6 +423,18 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.reload({waitUntil:'networkidle0'});
     assert.equal(await page.$eval('#live-view-status', e=>e.textContent),'Paused');
     assert.equal(await page.$eval('#live-view-canvas', e=>e.hidden),true);
+    await page.click('#live-view-toggle');
+    await page.waitForSelector('#live-view-canvas:not([hidden])');
+    await page.click('#layout-edit');
+    await chooseWidgets(['live-view']);
+    assert.equal(await page.$eval('#live-view-canvas', e=>e.hidden),true);
+    assert.equal(state.live_view.enabled,true,'The layout draft does not change host settings');
+    await page.click('#layout-save');
+    await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
+    assert.equal(state.live_view.enabled,false);
+    assert.equal(await page.$eval('[data-widget="live-view"]', e=>e.hidden),true);
+    assert.equal(await page.$eval('#live-view-toggle', e=>e.disabled),true);
+
 
 
 
