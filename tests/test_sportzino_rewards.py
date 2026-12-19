@@ -103,7 +103,7 @@ class RewardsFlowTests(unittest.TestCase):
     def test_reacquires_after_a_repaint_only_before_dispatch(self):
         sb = Mock()
         target = Mock()
-        with patch.object(api, "_safe_js", side_effect=[True, None, target]), \
+        with patch.object(api, "_safe_js", side_effect=[True, None, True, target]), \
              patch.object(api, "_rewards_dialog_open", return_value=True), \
              patch.object(api, "_rewards_stage", return_value="rewards"), \
              patch.object(api, "_visible_checkout_detected", return_value=False):
@@ -649,6 +649,84 @@ document.querySelector('pre').textContent=JSON.stringify(cases);
             "lobby", "store", "promo", "close", None, "close-mail", None,
             "rewards", None, "protected", "protected", None, "protected", "protected", None,
         ])
+
+    def test_serial_daily_row_requires_its_own_collect_not_facebook_or_noise(self):
+        self.assertEqual(self._render_cases(r"""
+const main=document.querySelector('main');
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const collect=(id,attrs='')=>'<button id="'+id+'" class="coin-store-collect-button" '+
+    'data-sentry-component="CoinStoreCollectButton" data-sentry-source-file="CoinStoreCollectButton.tsx" '+attrs+'>COLLECT</button>';
+const daily=(action, extra='', label='Progressive Daily Bonus')=>
+    '<div class="coin-store-free-rewards-row-item"><div class="coin-store-free-rewards-card">'+
+    '<div class="coin-store-free-rewards-three-row-layout-flex-grow-section"><span>'+label+'</span>50,000 GC</div>'+
+    '<div class="coin-store-free-rewards-three-row-layout-bottom-section">'+
+    '<div class="coin-store-serial-daily-bonus-button-row"><div class="coin-store-serial-daily-bonus-button-row-item">'+
+    action+'</div><div class="coin-store-serial-daily-bonus-button-row-item"><button>SEE MORE</button></div></div>'+
+    extra+'</div></div></div>';
+// Shared Collect component; no Facebook text/asset in this transient state.
+const social='<div class="coin-store-free-rewards-row-item"><div class="coin-store-free-rewards-card">'+
+    '<span></span>'+collect('social')+'</div></div>';
+function probe(cards) {
+    main.innerHTML='<div role="dialog" class="coin-store" style="height:200px;overflow:auto">'+
+        '<h2>Coin Store</h2><div style="height:1300px">Store Packages</div>'+
+        '<div>CLAIM FREE REWARDS</div><div style="display:flex">'+cards+'</div></div>';
+    const before=scan('daily-target')?.id ?? null;
+    const focused=scan('daily-focus') === true;
+    const observation=scan('daily');
+    return [before,focused,scan('daily-target')?.id ?? null,observation.enabledCollectCount,observation.selection];
+}
+document.querySelector('pre').textContent=JSON.stringify([
+    probe(daily(collect('daily'),collect('outside-row'))+social),
+    probe(social+daily(collect('daily','disabled'))),
+    probe(social+daily('',collect('outside-row'))),
+    probe(social+daily(collect('daily')+collect('other','disabled'))),
+    probe(social+daily(collect('daily'),'','')),
+    probe(social+daily(collect('daily','aria-disabled="true"')))
+]);
+"""), [
+            [None, True, "daily", 1, "serial-daily-row"],
+            [None, True, None, 0, "serial-daily-row"],
+            [None, True, None, 0, "serial-daily-row"],
+            [None, True, None, 1, "serial-daily-row"],
+            [None, False, None, 0, "serial-daily-row"],
+            [None, True, None, 0, "serial-daily-row"],
+        ])
+
+    def test_art_only_account_connect_popup_can_close_without_using_the_cta(self):
+        self.assertEqual(self._render_cases(r"""
+const main=document.querySelector('main');
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const launch='<header><button id="store">Coin Store</button></header>';
+const offer='<div id="portal" style="position:fixed;inset:0;z-index:3;background:#0008">'+
+    '<div style="position:absolute;top:90px;left:180px;width:400px;height:300px">'+
+    '<img alt="" width="400" height="300" src="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27/%3E">'+
+    '<button id="connect" style="position:absolute;bottom:40px;left:100px">Connect Account Now</button></div>'+
+    '<button id="close" aria-label="Close" style="position:absolute;left:565px;top:82px">×</button></div>';
+main.innerHTML=launch+offer;
+const first=[scan('observe').kind,scan('store')?.id ?? null,scan('daily-target')?.id ?? null,scan('dismiss')?.id ?? null];
+let connect=0;
+document.querySelector('#connect').onclick=()=>connect++;
+document.querySelector('#close').onclick=()=>document.querySelector('#portal').remove();
+scan('dismiss')?.click();
+const after=[scan('observe').stage,scan('store')?.id ?? null,connect];
+main.innerHTML=launch+offer.replace('Connect Account Now','Verify your identity');
+const required=scan('dismiss')?.id ?? null;
+main.innerHTML=launch+offer.replace(/<img[^>]+>/,'');
+document.querySelector('pre').textContent=JSON.stringify([first,after,required,scan('dismiss')?.id ?? null]);
+"""), [["social-connect", None, None, "close"], ["lobby", "store", 0], None, None])
+
+    def _render_cases(self, script):
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp, "sportzino-regression.html")
+            fixture.write_text("<!doctype html><meta charset=utf-8><main></main><pre></pre><script>"
+                               + "const FORM=" + json.dumps(REWARDS_DOM) + ";\n" + script + "</script>", encoding="utf-8")
+            proc = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", fixture.as_uri()],
+                                  check=True, capture_output=True, text=True, timeout=30)
+        results = re.search(r"<pre>(.*?)</pre>", proc.stdout, re.S)
+        self.assertTrue(results and results[1], proc.stderr)
+        return json.loads(results[1])
 
     def test_rewards_below_paid_packs_in_plain_div_store(self):
         # Screenshot layout: graphic banner, repeated packs, then two Collect

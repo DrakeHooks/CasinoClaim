@@ -1315,6 +1315,8 @@ def _click_daily_collect(sb: SB) -> bool:
                 continue
             if state != "rewards":
                 continue
+        if attempt:
+            _safe_js(sb, REWARDS_DOM, "daily-focus", default=False)
         target = _safe_js(sb, REWARDS_DOM, "daily-target")
         if target is None or isinstance(target, dict):
             continue
@@ -1568,7 +1570,8 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                   f"enabled_collect={before.get('enabledCollectCount', 0)} "
                   f"ready_collect={before.get('readyCollectCount', 0)} "
                   f"disabled_collect={before.get('disabledCollectCount', 0)} "
-                  f"busy={bool(before.get('busy'))}")
+                  f"busy={bool(before.get('busy'))} "
+                  f"selection={before.get('selection', 'no-daily-scope')}")
 
             if pre_state["status"] == "login":
                 await evidence.send(

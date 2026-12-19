@@ -89,6 +89,7 @@ const promoAction=/^(?:play(?: now)?|(?:browse|explore|view|see|discover) (?:gam
 const frenzyCopy=/\b(?:sportzino[-_ ]+frenzy|frenzy[-_ ]+jackpot|(?:the )?jackpot is growing|(?:our |the )?next big winner)\b/i;
 const socialCTA=/^(?:connect (?:my |your )?(?:facebook )?account(?: now)?|(?:connect|link) (?:(?:to|with|your) )?facebook(?: account)?)(?:[!.])?$/i;
 const socialCopy=/\b(?:want some extra coins|facebook|connect with (?:your )?(?:facebook )?account to get)\b/i;
+const accountNow=/^connect account now[!.]?$/i;
 const socialHeading=/\bwant some extra coins\b/i;
 // Never use social marketing copy, CTA labels, amounts or notifications as a receipt.
 const unrelatedReward=/\b(?:facebook|social connect|extra coins|connect (?:with|account)|link (?:your )?(?:account|facebook)|google grab|purchase|checkout|unclaimed|failed to claim)\b/i;
@@ -218,6 +219,26 @@ const closeIcon=btn=>{
 // Some campaigns omit standard modal markup and rename their buttons and
 // CSS. Infer an optional campaign from independent surface and content
 // evidence, never from the existence of a Close button alone.
+// The account offer sometimes paints its headline and coin amounts into
+// artwork. Exact account CTA + standalone backdrop + card-sized art permits
+// finding its own corner X, not dispatching the account CTA.
+for(const cta of query(document,controls+',a').filter(el=>visible(el) && labels(el).some(t=>accountNow.test(t)))){
+    const frame=overlayFrame(cta);
+    if(!frame || requiresUser(frame) || knownDaily(frame)) continue;
+    for(let el=cta.parentElement,depth=0;el && el!==frame && depth<8;el=el.parentElement,depth++){
+        if(el.matches(boundary) || crossesStore(el) || requiresUser(el) || knownDaily(el)) break;
+        const r=el.getBoundingClientRect();
+        if(r.width<175 || r.height<150 || r.width>innerWidth*.94 || r.height>innerHeight*.98) continue;
+        const actions=query(el,controls+',a').filter(visible);
+        if(!actions.every(node=>node===cta || labels(node).some(t=>closeText.test(t)) ||
+            closeIcon(node) || [...node.classList].some(t=>closeMarker.test(t)))) continue;
+        if(!modalArtwork(el,r)) continue;
+        promos.add(el);
+        socials.add(el);
+        promoFrames.set(el,frame);
+        break;
+    }
+}
 const inferredPromos=new Map();
 const inferredScopes=new Set();
 const semanticDismiss=/^(?:no thanks|maybe later|not now|remind me later|skip for now)[.!]?$/i;
@@ -401,7 +422,13 @@ if(stores.length){
     if(['daily','daily-target','daily-focus'].includes(act)){
         const collection=/^(?:collect|claim)(?: (?:your |the )?(?:(?:progressive|serial) )?(?:daily (?:login )?)?(?:bonus|reward|prize))?(?: now)?[!.]?$/i;
         const tile='.coin-store-free-rewards-row-item,.coin-store-free-rewards-card,'+
-            '[class*="free-rewards-card" i],[data-sentry-component*="FreeRewardsCard" i],article';
+            '[class*="free-rewards-card" i],[data-sentry-component*="FreeRewardsCard" i],'+
+            '.new-coin-store-reward-package,.coin-store-reward-package,[data-sentry-component="CoinStoreRewardPackage"],article';
+        const dailyRow='.coin-store-serial-daily-bonus-button-row';
+        const dailyRowItem='.coin-store-serial-daily-bonus-button-row-item';
+        // CoinStoreCollectButton and the CSS class can be shared with Facebook.
+        // Only the verified DAILY action row and its owning card give them meaning.
+        const storeCollect='button.coin-store-collect-button,button[data-sentry-component="CoinStoreCollectButton"]';
         const identity=el=>[el.id,el.getAttribute('class'),el.getAttribute('aria-label'),el.title,
             ...['data-testid','data-tid','data-sentry-component','data-action','href','data-href'].map(k=>el.getAttribute(k))].join(' ');
         const forbidden=/(?:facebook|social.?connect|social.?reward|fb[-_ ]friendly|google.?grab|oauth|checkout|purchase|buy now|extra coins|connect (?:with|account))/i;
@@ -414,17 +441,30 @@ if(stores.length){
         const isCollect=el=>visible(el) && labels(el).some(t=>collection.test(t));
         const owned=(btn,card)=>{
             for(let n=btn;n && n!==card;n=n.parentElement){
-                if(forbidden.test(identity(n)) || n.matches(tile) && blocked(n)) return false;
+                if(forbidden.test(identity(n)) || n.matches(dialogs) ||
+                    n.matches(tile) && (!card.contains(n) || !localProof(n) || blocked(n))) return false;
             }
             const wrapper=btn.closest(tile);
             return !wrapper || !root.contains(wrapper) || !blocked(wrapper);
         };
-        const foundCards=new Set(query(root,dailyCard).filter(c=>isSafe(c) && localProof(c)));
-        for(const heading of query(root,rewardTitleNodes).filter(named)){
+        const rowOwners=new Map();
+        const rows=query(root,dailyRow).filter(visible);
+        for(const row of rows){
+            const card=row.closest(tile);
+            if(!card || card===root || !root.contains(card) || !isSafe(card) ||
+                !query(card,rewardTitleNodes).some(h=>named(h) && h.closest(tile)===card)) continue;
+            if(!rowOwners.has(card)) rowOwners.set(card,[]);
+            rowOwners.get(card).push(row);
+        }
+        const foundCards=new Set(rows.length ? rowOwners.keys() :
+            query(root,dailyCard).filter(c=>isSafe(c) && localProof(c)));
+        // As in Zula, anchor on the title and never climb past its own tile.
+        // A partial daily tile must not borrow its neighbor's action.
+        for(const heading of rows.length ? [] : query(root,rewardTitleNodes).filter(named)){
             for(let node=heading.parentElement,depth=0;node && node!==root && depth<7;node=node.parentElement,depth++){
                 const copy=words(node);
-                if(copy.length>800 || !isSafe(node)) break;
-                const own=query(node,controls).filter(isCollect);
+                if(copy.length>800 || !isSafe(node) || query(node,tile).filter(visible).length>1) break;
+                const own=query(node,controls).filter(b=>isCollect(b) && owned(b,node));
                 if(own.length===1 || /\b(?:already (?:claimed|collected)|unavailable|next (?:daily )?(?:bonus|reward)|available in|come back tomorrow)\b/i.test(copy)){
                     foundCards.add(node);break;
                 }
@@ -435,14 +475,22 @@ if(stores.length){
         // lane can contain a Facebook card with an identical Collect button.
         const bounded=[...foundCards].filter(c=>![...foundCards].some(other=>other!==c && c.contains(other) &&
             (query(other,controls).some(isCollect) || /\b(?:claimed|unavailable|available in|come back)\b/i.test(words(other)))));
-        const buttons=[...new Set(bounded.flatMap(card=>query(card,controls).filter(b=>isCollect(b) && owned(b,card))))];
-        const enabled=buttons.filter(btn=>buttonOK(btn) && !btn.closest('[aria-busy="true"],[disabled],[aria-disabled="true"],[data-disabled="true"],.disabled,.is-disabled') &&
+        const buttons=[...new Set(bounded.flatMap(card=>{
+            const ownedRows=rowOwners.get(card);
+            if(!ownedRows) return query(card,controls).filter(b=>isCollect(b) && owned(b,card));
+            if(ownedRows.length!==1) return [];
+            const [row]=ownedRows;
+            return query(row,storeCollect).filter(b=>isCollect(b) && owned(b,card) &&
+                b.closest(dailyRow)===row && !!b.closest(dailyRowItem) &&
+                row.contains(b.closest(dailyRowItem)) && b.closest(tile)===card);
+        }))];
+        const enabled=buttons.filter(btn=>buttonOK(btn) && !btn.closest('[aria-busy="true"],:disabled,[disabled],[aria-disabled="true"],[data-disabled="true"],.disabled,.is-disabled') &&
             getComputedStyle(btn).pointerEvents!=='none');
         const cards=bounded;
         const busy=root.closest('[aria-busy="true"]') || cards.some(card=>card.closest('[aria-busy="true"]') ||
             query(card,'[aria-busy="true"]').some(visible));
-        const button=!busy && cards.length===1 && enabled.length===1 ? enabled[0] : null;
-        const focusTarget=cards.length===1 ? (button || cards[0]) : null;
+        const button=!busy && cards.length===1 && enabled.length===1 && (!rows.length || buttons.length===1) ? enabled[0] : null;
+        const focusTarget=cards.length===1 ? (buttons.length===1 ? buttons[0] : cards[0]) : null;
         // Use the native click's in-view center on a partially visible button.
         // A sibling or covering element is never a valid hit.
         const ready=button && (() => {
@@ -456,7 +504,7 @@ if(stores.length){
             // Some stores only enable/hydrate the card after it enters the
             // scroll viewport. Scrolling a named card is safe even when its
             // control is pending or not yet mounted; it cannot trigger Claim.
-            if(!focusTarget || ready || (!button && atPoint(focusTarget))) return false;
+            if(!focusTarget || ready || atPoint(focusTarget)) return false;
             const before=focusTarget.getBoundingClientRect();
             focusTarget.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
             const after=focusTarget.getBoundingClientRect();
@@ -468,7 +516,7 @@ if(stores.length){
         return {dailyRootCount:cards.length,dailyText:cards.map(words).join(' | ').slice(0,500),
             collectCount:buttons.length,enabledCollectCount:enabled.length,disabledCollectCount:buttons.length-enabled.length,
             readyCollectCount:ready ? 1 : 0,
-            busy:!!busy,empty};
+            busy:!!busy,empty,selection:rows.length ? 'serial-daily-row' : 'daily-title-scope'};
     }
     return {stage:'rewards',path};
 }
