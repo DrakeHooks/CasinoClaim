@@ -105,6 +105,25 @@ class LiveViewHTTPTests(unittest.TestCase):
         })
         self.assertEqual((code, body), (200, JPEG))
 
+    def test_full_view_uses_private_shell_and_existing_opt_in(self):
+        for asset in ("/live-view", "/live-view.js", "/live-view.css"):
+            with self.subTest(asset=asset):
+                self.assertEqual(self.request("GET", asset, header=False)[0], 401)
+                code, headers, _ = self.request("GET", asset)
+                self.assertEqual(code, 200)
+                self.assertIn("no-store", headers["Cache-Control"])
+                self.assertEqual(headers["X-Frame-Options"], "DENY")
+                self.assertEqual(headers["Referrer-Policy"], "same-origin")
+        capture = Mock(enabled=False)
+        self.dashboard._live_view = capture
+        _, _, shell = self.request("GET", "/live-view")
+        self.assertIn(b'data-standalone-live-view', shell)
+        self.assertIn(b'id="live-view-canvas"', shell)
+        self.assertEqual(self.request("GET", ROUTE, extra=HEADERS)[0], 404)
+        self.assertEqual(self.request("POST", "/live-view", {"enabled": True})[0], 404)
+        capture.frame.assert_not_called()
+        capture.set_enabled.assert_not_called()
+
     def test_display_errors_are_retryable_and_do_not_leak_host_details(self):
         self.dashboard._live_view = Mock(enabled=True, frame=Mock(return_value=None))
         code, _, body = self.request("GET", ROUTE, extra=HEADERS)

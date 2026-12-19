@@ -38,7 +38,14 @@
       <div class="appearance-body">
         <p class="appearance-intro">Choose a palette, fonts, and top bar. Changes preview immediately and save in this browser.</p>
         <fieldset>
-          <legend>Theme</legend>
+          <legend>Theme presets</legend>
+          <div class="appearance-preset-controls">
+            <label>Find a preset<input id="appearance-search" type="search" autocomplete="off" placeholder="Search themes"></label>
+            <label>Collection<select id="appearance-group">
+              <option value="all">All collections</option><option value="appearance-essentials">Essentials</option><option value="appearance-blue">Blues</option><option value="appearance-pink">Pink studio</option><option value="appearance-chill">Chill computing</option><option value="appearance-classics">Classics</option>
+            </select></label>
+            <p id="appearance-preset-count" role="status"></p>
+          </div>
           <section class="appearance-collection" aria-labelledby="appearance-essentials">
             <div class="appearance-collection-head"><h3 id="appearance-essentials">Essentials</h3><p>Default, adaptive and high-contrast options.</p></div>
             <div class="appearance-themes">
@@ -101,6 +108,14 @@
             </div>
           </section>
         </fieldset>
+        <details class="appearance-custom" id="appearance-custom">
+          <summary>Customize this preset <small id="appearance-custom-status">Base colors</small></summary>
+          <p>Changes apply to this preset and stay in this browser.</p>
+          <div id="appearance-colors"></div>
+          <p id="appearance-contrast" class="appearance-contrast" role="status" hidden></p>
+          <button type="button" id="appearance-palette-reset" class="layout-button">Reset this palette</button>
+        </details>
+        <div class="appearance-section-heading"><h3>Typography and layout</h3><p>These settings stay the same when you switch palettes.</p></div>
         <div class="appearance-type">
           <label for="dashboard-font">Interface font
             <select id="dashboard-font">
@@ -140,6 +155,8 @@
             </select>
             <span id="top-bar-help">Use the floating top bar with any palette.</span>
           </label>
+          <label>Panel spacing<select id="appearance-density"><option value="theme">Theme default</option><option value="compact">Compact</option><option value="roomy">Roomy</option></select></label>
+          <label>Panel corners<select id="appearance-corners"><option value="theme">Theme default</option><option value="square">Square</option><option value="soft">Soft</option><option value="round">Rounded</option></select></label>
           <p class="appearance-sample" aria-hidden="true"><span>Next unlock</span><br><b class="timer-font-sample">02:17:43</b></p>
           <button type="button" id="appearance-reset" class="layout-button">Restore defaults</button>
         </div>

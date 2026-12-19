@@ -78,8 +78,9 @@ In the authenticated dashboard, choose **Edit layout → Widgets → Live
 Browser → Apply selection → Save layout**. Saving enables the widget
 immediately and updates the active environment file. No manual edit or
 container restart is needed. Press **Start preview** to see the display.
-The compact viewer stays inside the dashboard, starts paused on reload, and
-has no mouse or keyboard controls.
+The compact viewer stays inside the dashboard. Choose **Open full view** to
+watch the same feed in a separate dashboard tab with more room. Both views
+start paused and are read-only: they never send input to the browser.
 
 Keep the dashboard private: anyone with dashboard access can start the
 preview while enabled and may see unredacted account details. Use SSH
@@ -87,9 +88,9 @@ forwarding or a protected HTTPS route, not public HTTP. The browser does not
 connect to port 5900. Frames are sampled only on request and are not written
 to disk.
 
-To make the preview larger, use **Edit layout**, then drag the widget’s bottom
-corner or use its size controls and select **Save layout**. The preview scales
-with the widget without cropping the browser frame.
+To make the inline preview larger, use **Edit layout**, drag the widget’s bottom-right
+corner diagonally, then select **Save layout**. The size controls also work with
+the keyboard. Both views fit the whole browser frame without cropping it.
 
 To disable the preview for all dashboard viewers, remove **Live Browser**
 from the widget list and **Save layout**. Pausing the preview stops it only
@@ -228,8 +229,10 @@ redemption. Keep the ledger in the same private backup as dashboard-state.json.
 Use **Edit layout** on Dashboard or Redemptions to arrange its panels. On
 Dashboard, the edit controls also include **Add chart**. Save the layout to
 keep the chart's placement. Drag a panel by its handle or move it with the
-up/down controls; resize from the lower corner or with the keyboard controls. **Save layout** keeps each page's
-arrangement independently. Pinned charts stay put until unpinned. **Reset**
+up/down controls. Drag the bottom-right resize handle to change width and height
+together; the widget snaps to the grid when you release it. On a single-column
+phone layout, the handle changes height. The size controls are also keyboard
+accessible. **Save layout** keeps each page's arrangement independently. Pinned charts stay put until unpinned. **Reset**
 previews the defaults without changing site data or ledger entries.
 
 For optional in-dashboard updates on an Alpine host, see the [host updater setup](../docs/dashboard-updater.md).
@@ -271,6 +274,9 @@ Back up the bot's mounted config directory, including dashboard-state.json and
 the scheduler TOML, to separate storage. Keep the runtime .env backup separate
 and encrypted, and don't include it in support logs. Appearance and dashboard
 behavior live in browser storage; saved widget layouts live in dashboard state.
+Customize the dashboard from **Settings → Appearance**. Presets are a starting
+point; you can tune colors, typography, and the way panels are spaced without
+altering saved layouts or changing the dashboard for other browsers.
 
 **Social casino news** and **Public freebies** are optional RSS panels.
 Sources are curated public feeds. Readers only visit a publisher if they

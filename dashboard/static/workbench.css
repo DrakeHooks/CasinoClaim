@@ -67,13 +67,21 @@
 .tile-tools,.tile-corner{display:none}
 .is-editing .widget{border:1px dashed var(--theme-line,#a8bbab)}
 .is-editing .widget[data-locked="true"]{border-style:solid;border-color:var(--theme-line,#d8e2d9)}
-.is-editing .tile-tools{display:flex;align-items:center;flex-wrap:wrap;gap:4px;border-top:1px solid var(--theme-line,#dce6d9);background:var(--theme-wash,#f5f8f3);padding:5px 31px 5px 8px;border-radius:0 0 15px 15px}
+.is-editing .tile-tools{display:flex;align-items:center;flex-wrap:wrap;gap:4px;border-top:1px solid var(--theme-line,#dce6d9);background:var(--theme-wash,#f5f8f3);padding:5px 37px 5px 8px;border-radius:0 0 15px 15px}
 .tile-tools button,.tile-corner{border:none;background:transparent;color:var(--theme-accent,#3a6851);min-height:26px;min-width:24px;padding:1px 3px;border-radius:5px;line-height:1;font-size:13px;font-weight:500}
 .tile-tools .tile-size{font:10px/1 var(--mono);color:var(--muted);margin:0 2px}
 .tile-tools .tile-height{border-bottom:1px solid var(--theme-line,#b6cab8)}
 .tile-grip,.tile-corner{touch-action:none;user-select:none}
 .tile-tools .tile-grip{cursor:grab}
-.is-editing .tile-corner{display:block;position:absolute;bottom:3px;right:3px;cursor:nwse-resize;font-size:19px;width:26px;height:28px}
+.is-editing .tile-corner{display:grid;place-items:center;position:absolute;bottom:1px;right:1px;cursor:nwse-resize;width:34px;height:34px}
+.tile-corner::before{content:'';width:15px;height:15px;clip-path:polygon(100% 0,100% 100%,0 100%);background:repeating-linear-gradient(135deg,currentColor 0 1px,transparent 1px 4px)}
+.is-editing .tile-corner:disabled{cursor:not-allowed}
+.is-editing.is-resizing{overflow-x:clip}
+.is-editing .widget.tile-resizing{width:var(--resize-width);height:var(--resize-height);z-index:4;outline:2px solid var(--focus);outline-offset:-1px;box-shadow:0 14px 30px #172b3829}
+@media(max-width:720px){
+  .is-editing .tile-tools{padding-right:46px}
+  .is-editing .tile-corner{width:44px;height:44px;cursor:ns-resize}
+}
 .is-editing .tile-moving{box-shadow:0 0 0 1px var(--theme-accent,#759e82),0 12px 26px #1835201f}
 .is-editing .tile-drop-before{outline:2px solid var(--theme-accent,#4d8c67);outline-offset:2px}
 .is-editing .tile-drop-after{outline:2px dashed var(--theme-accent,#4d8c67);outline-offset:2px}

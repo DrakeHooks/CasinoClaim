@@ -12,6 +12,7 @@
   <script defer src="/rain-glass.js"></script>
   <link rel="stylesheet" href="/performance-widgets.css">
   <link rel="stylesheet" href="/cupertino.css">
+  <script defer src="/live-view.js"></script>
   <script defer src="/performance-widgets.js"></script>
   <script defer src="/workspace.js"></script>
   <script defer src="/visuals.js"></script>
@@ -168,7 +169,7 @@
         </div>
         <div class="widget-scroll live-view-body" id="live-view-body">
           <div class="live-view-stage"><canvas id="live-view-canvas" role="img" aria-label="Latest read-only frame from the bot’s browser" hidden></canvas><span id="live-view-placeholder">No preview</span></div>
-          <div class="live-view-tools"><span id="live-view-status" role="status" aria-live="polite">Checking availability…</span><button id="live-view-toggle" type="button" class="layout-button" aria-describedby="live-view-privacy" disabled>Start preview</button></div>
+          <div class="live-view-tools"><span id="live-view-status" role="status" aria-live="polite">Checking availability…</span><div class="live-view-actions"><button id="live-view-toggle" type="button" class="layout-button" aria-describedby="live-view-privacy" disabled>Start preview</button><a id="live-view-open" href="/live-view" target="_blank" rel="noopener noreferrer" aria-describedby="live-view-new-tab" hidden>Open full view <span aria-hidden="true">↗</span></a><span id="live-view-new-tab" class="visually-hidden">Opens in a new tab</span></div></div>
           <p class="optional-note" id="live-view-privacy">Read-only. Private account details may be visible.</p>
         </div>
       </section>
