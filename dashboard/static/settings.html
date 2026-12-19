@@ -36,7 +36,7 @@
     <section id="appearance" class="settings-panel appearance-panel" aria-labelledby="appearance-title" hidden>
       <div class="widget-heading"><h2 id="appearance-title">Appearance</h2><span>This browser</span></div>
       <div class="appearance-body">
-        <p class="appearance-intro">Choose a palette, font, and top bar. Changes preview immediately and save in this browser.</p>
+        <p class="appearance-intro">Choose a palette, fonts, and top bar. Changes preview immediately and save in this browser.</p>
         <fieldset>
           <legend>Theme</legend>
           <section class="appearance-collection" aria-labelledby="appearance-essentials">
@@ -53,6 +53,7 @@
           <section class="appearance-collection" aria-labelledby="appearance-blue">
             <div class="appearance-collection-head"><h3 id="appearance-blue">Blues</h3><p>Light and dark palettes with restrained blue accents.</p></div>
             <div class="appearance-themes">
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="rain-of-april"><span class="appearance-card"><span class="appearance-preview" data-palette="rain-of-april" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Rain of April</span><small class="appearance-palette-detail">Pure white · postcard blue</small></span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="steel-blue"><span class="appearance-card"><span class="appearance-preview" data-palette="steel-blue" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Steel Blue</span><small class="appearance-palette-detail">Light · slate and white</small></span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="cobalt"><span class="appearance-card"><span class="appearance-preview" data-palette="cobalt" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Cobalt</span><small class="appearance-palette-detail">Light · crisp royal blue</small></span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="ocean"><span class="appearance-card"><span class="appearance-preview" data-palette="ocean" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Ocean</span><small class="appearance-palette-detail">Light · soft coastal blue</small></span></label>
@@ -115,6 +116,22 @@
               <option value="georgia">Georgia</option>
             </select>
           </label>
+          <label for="dashboard-timer-font">Timer font
+            <select id="dashboard-timer-font" aria-describedby="timer-font-help">
+              <option value="theme">Theme default</option>
+              <option value="interface">Follow interface font</option>
+              <option value="inter">Inter</option>
+              <option value="plex-sans">IBM Plex Sans</option>
+              <option value="manrope">Manrope</option>
+              <option value="work-sans">Work Sans</option>
+              <option value="source-serif">Source Serif 4</option>
+              <option value="jetbrains">JetBrains Mono</option>
+              <option value="plex-mono">IBM Plex Mono</option>
+              <option value="system">System UI</option>
+              <option value="georgia">Georgia</option>
+            </select>
+            <span id="timer-font-help">Site timers and unlock countdowns.</span>
+          </label>
           <label for="dashboard-top-bar">Top bar
             <select id="dashboard-top-bar" aria-describedby="top-bar-help">
               <option value="theme">Follow theme (default)</option>
@@ -123,7 +140,7 @@
             </select>
             <span id="top-bar-help">Use the floating top bar with any palette.</span>
           </label>
-          <p class="appearance-sample" aria-hidden="true"><span>Balance overview</span><br><b>1,284.50 SC</b></p>
+          <p class="appearance-sample" aria-hidden="true"><span>Next unlock</span><br><b class="timer-font-sample">02:17:43</b></p>
           <button type="button" id="appearance-reset" class="layout-button">Restore defaults</button>
         </div>
         <p id="font-library-active" class="appearance-caption" hidden></p>

@@ -526,7 +526,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
 
     await page.waitForSelector('.appearance-panel:not([hidden])');
     assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');
-    assert.equal((await page.$$('[name=dashboard-theme]')).length, 35);
+    assert.equal((await page.$$('[name=dashboard-theme]')).length, 36);
     assert.equal((await page.$$('#dashboard-font option')).length, 10);
     const paletteIssues = await page.evaluate(() => {
       function luminance(hex) {
@@ -556,9 +556,42 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     });
     assert.deepEqual(paletteIssues, []);
     const apiWrites = mutations.length;
+    assert.equal(await page.$eval('#dashboard-timer-font', e=>e.value), 'theme');
+    await page.click('label:has([value=rain-of-april])');
+    await page.select('#dashboard-font', 'inter');
+    await page.select('#dashboard-timer-font', 'georgia');
+    assert.match(await page.$eval('.timer-font-sample', e=>getComputedStyle(e).fontFamily), /^Georgia,/);
+    assert.equal(await page.$eval('body', e=>getComputedStyle(e).backgroundColor), 'rgb(255, 255, 255)');
+    assert.equal(await page.$eval('html', e=>getComputedStyle(e).getPropertyValue('--theme-brand').trim()), '#21abe1');
+    await page.goto(origin, {waitUntil:'networkidle0'});
+    await page.waitForSelector('.row-time [data-deadline]');
+    assert.match(await page.$eval('.row-time [data-deadline]', e=>getComputedStyle(e).fontFamily), /^Georgia,/);
+    assert.match(await page.$eval('body', e=>getComputedStyle(e).fontFamily), /^Inter,/);
+    if (process.env.RAIN_APRIL_SHOT) await page.screenshot({path:process.env.RAIN_APRIL_SHOT});
+    assert.equal(mutations.length, apiWrites);
+    await page.click('#layout-edit');
+    await chooseWidgets(['next-claims']);
+    assert.match(await page.$eval('.unlock-queue [data-unlock-ms]', e=>getComputedStyle(e).fontFamily), /^Georgia,/);
+    await page.click('#layout-cancel');
+    // Check SVG/timeline and row durations use the same preference.
+    const chartFont = await page.evaluate(() => {
+      const now = Date.now();
+      const chart = window.CCVisuals.unlock([{site:{name:'Fixture'},time:now+3600000}],now);
+      document.body.append(chart);
+      const font = getComputedStyle(chart.querySelector('.viz-clock')).fontFamily;
+      chart.remove();
+      return font;
+    });
+    assert.match(chartFont, /^Georgia,/);
+    await page.goto(origin+'/settings', {waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('#dashboard-timer-font', e=>e.value),'georgia');
+    await page.select('#dashboard-timer-font','interface');
+    assert.match(await page.$eval('.timer-font-sample', e=>getComputedStyle(e).fontFamily), /^Inter,/);
+    await page.select('#dashboard-timer-font','theme');
+    await page.select('#dashboard-font','original');
     const bluePanel = '[aria-labelledby="appearance-blue"]';
     assert.deepEqual(await page.$$eval(bluePanel + ' [name=dashboard-theme]', radios => radios.map(r => r.value)),
-      ['steel-blue', 'cobalt', 'ocean', 'harbor', 'midnight-navy']);
+      ['rain-of-april', 'steel-blue', 'cobalt', 'ocean', 'harbor', 'midnight-navy']);
     for (const [theme, scheme] of [['steel-blue','light'], ['cobalt','light'], ['harbor','dark'], ['midnight-navy','dark']]) {
       await page.click('label:has([value=' + theme + '])');
       assert.equal(await page.$eval('html', root => root.dataset.theme), theme);
@@ -607,6 +640,11 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.equal(await page.$eval('html',e=>getComputedStyle(e).colorScheme),'light');
     assert.equal(await page.$eval('body',e=>getComputedStyle(e).backgroundColor),'rgb(242, 243, 246)');
     assert.notEqual(await page.$eval('.mast',e=>getComputedStyle(e).backdropFilter),'none');
+    await page.select('#dashboard-timer-font','jetbrains');
+    await page.goto(origin, {waitUntil:'networkidle0'});
+    assert.match(await page.$eval('.row-time [data-deadline]', e=>getComputedStyle(e).fontFamily), /JetBrains Mono/);
+    await page.goto(origin+'/settings', {waitUntil:'networkidle0'});
+    await page.select('#dashboard-timer-font','theme');
     for (const route of ['/', '/redemptions', '/settings']) {
       await page.goto(origin + route, {waitUntil:'networkidle0'});
       assert.equal(await page.$eval('html',e=>e.dataset.theme),'cupertino');

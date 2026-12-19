@@ -130,7 +130,7 @@ html[data-top-bar="cupertino"] {scroll-padding-top:93px}
   font-weight:650;letter-spacing:-.036em;
 }
 [data-theme="cupertino"] :is(.widget-summary .metric:first-child .value,#bot-state,.viz-headline) {color:var(--ink)}
-[data-theme="cupertino"] :is(.viz-clock,.row-time,.timer,.viz-bin-count) {
+[data-theme="cupertino"] :is(.row-time,.viz-bin-count) {
   font-family:var(--interface);font-variant-numeric:tabular-nums;
 }
 [data-theme="cupertino"] .api-rows :is(.row-time,.timer) {white-space:normal;line-height:1.2}

@@ -148,6 +148,18 @@
   --theme-positive:#9ee3b3;--theme-negative:#ffb4ab;--theme-warning:#f5c883;--theme-on-accent:#101117;
 }
 /* Blue collection: neutrals for surfaces; blue is reserved for emphasis. */
+/* Blue from the Rain of April wordmark screenshot. Use deeper blue for small text. */
+:root[data-theme="rain-of-april"],[data-palette="rain-of-april"] {
+  --theme-brand:#21abe1;
+  --theme-canvas:#fff;--theme-paper:#fff;--theme-wash:#f2f8fb;--theme-line:#cadde7;
+  --theme-ink:#162b3a;--theme-muted:#496172;--theme-accent:#08668f;--theme-alternate:#326584;
+  --theme-scheme:light;--theme-positive:#206140;--theme-negative:#97303e;--theme-warning:#774b12;--theme-on-accent:#fff;
+}
+[data-theme="rain-of-april"] button.primary {
+  border-color:var(--theme-accent);background:var(--theme-brand);color:var(--theme-ink);
+}
+[data-theme="rain-of-april"] button.primary:hover:not(:disabled){background:#71c9ea}
+html[data-theme="rain-of-april"] .section-nav a[aria-current]{border-bottom-color:var(--theme-brand)}
 :root[data-theme="steel-blue"],[data-palette="steel-blue"] {
   --theme-canvas:#f1f4f7;--theme-paper:#ffffff;--theme-wash:#e9eff5;--theme-line:#cdd7e2;--theme-ink:#182a3b;--theme-muted:#465a6e;--theme-accent:#254e78;--theme-alternate:#32655e;
   --theme-scheme:light;
@@ -236,12 +248,12 @@
 .appearance-preview i,.appearance-preview b{display:block;position:absolute;border-radius:2px}
 .appearance-preview i{top:15px;left:15px;width:35%;max-width:36px;height:3px;background:var(--theme-ink)}
 .appearance-preview i::after{content:"";display:block;margin-top:8px;width:75%;height:2px;border-radius:1px;background:var(--theme-line)}
-.appearance-preview b{right:15px;bottom:14px;width:21px;height:8px;background:var(--theme-accent)}
+.appearance-preview b{right:15px;bottom:14px;width:21px;height:8px;background:var(--theme-brand,var(--theme-accent))}
 @media(max-width:400px){.appearance-collection-head{display:grid;gap:2px}}
 
 /* Catalog assets are first fetched by the server only after explicit selection. */
 :root[data-dashboard-font="library"]{--interface:"CasinoClaim Library Selection",system-ui,Arial,sans-serif}
-#top-bar-help{color:var(--muted);font-size:11px;font-weight:400}
+#top-bar-help,#timer-font-help{color:var(--muted);font-size:11px;font-weight:400}
 .appearance-font-library{margin-top:13px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
 .appearance-font-library summary{cursor:pointer;font-size:12px;font-weight:650}
 .appearance-font-library summary span{margin-inline-start:5px;color:var(--muted);font-size:10px;font-weight:400}
@@ -251,3 +263,20 @@
 #font-library-form :is(input,select){width:100%;min-width:0;min-height:35px;border-radius:6px;border:1px solid var(--line);padding:5px 7px;background:var(--paper);color:var(--ink)}
 #font-library-form button{justify-self:start;font-size:11px}
 @media(max-width:500px){#font-library-form{grid-template-columns:1fr}}
+
+/* Override only live durations and the timer sample, not the rest of the data typography. */
+:root{--timer-default:var(--mono)}
+:root[data-theme="cupertino"]{--timer-default:var(--interface)}
+:root[data-timer-font="interface"]{--timer-face:var(--interface)}
+:root[data-timer-font="inter"]{--timer-face:"Inter",Arial,sans-serif}
+:root[data-timer-font="plex-sans"]{--timer-face:"IBM Plex Sans",Arial,sans-serif}
+:root[data-timer-font="manrope"]{--timer-face:"Manrope",Arial,sans-serif}
+:root[data-timer-font="work-sans"]{--timer-face:"Work Sans",Arial,sans-serif}
+:root[data-timer-font="source-serif"]{--timer-face:"Source Serif 4",Georgia,serif}
+:root[data-timer-font="jetbrains"]{--timer-face:"JetBrains Mono",monospace}
+:root[data-timer-font="plex-mono"]{--timer-face:var(--mono)}
+:root[data-timer-font="system"]{--timer-face:system-ui,sans-serif}
+:root[data-timer-font="georgia"]{--timer-face:Georgia,"Times New Roman",serif}
+:root :is(.timer[data-deadline], .unlock-label, .unlock-queue [data-unlock-ms], .timer-font-sample) {
+  font-family:var(--timer-face,var(--timer-default));font-variant-numeric:tabular-nums;
+}

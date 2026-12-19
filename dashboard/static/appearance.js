@@ -8,9 +8,10 @@
     'rose', 'latte', 'solarized-light', 'paper', 'ocean', 'lavender', 'high-contrast',
     'hot-pink', 'pink-terminal', 'strawberry-milk', 'cloud-study', 'moss-station',
     'rain-on-glass', 'rain-glass-live', 'dusk-film', 'oat-ink', 'mint-console', 'after-hours',
-    'steel-blue', 'cobalt', 'harbor', 'midnight-navy']);
+    'steel-blue', 'cobalt', 'harbor', 'midnight-navy', 'rain-of-april']);
   const fonts = new Set(['original', 'inter', 'plex-sans', 'manrope', 'work-sans',
     'source-serif', 'jetbrains', 'plex-mono', 'system', 'georgia']);
+  const timerFonts = new Set(['theme', 'interface', ...[...fonts].filter(id => id !== 'original')]);
   const topBars = new Set(['theme', 'classic', 'cupertino']);
   const system = window.matchMedia('(prefers-color-scheme: dark)');
   const libraryId = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -28,6 +29,7 @@
       theme: themes.has(raw?.theme) ? raw.theme : 'original',
       font: fonts.has(raw?.font) ? raw.font : raw?.font === 'library' && libraryFont ? 'library' : 'original',
       libraryFont,
+      timerFont: timerFonts.has(raw?.timerFont) ? raw.timerFont : 'theme',
       rainPaused: raw?.rainPaused === true,
       topBar: topBars.has(raw?.topBar) ? raw.topBar : 'theme',
     };
@@ -69,6 +71,7 @@
     document.documentElement.dataset.theme =
       state.theme === 'system' ? (system.matches ? 'dark' : 'original') : state.theme;
     document.documentElement.dataset.dashboardFont = state.font;
+    document.documentElement.dataset.timerFont = state.timerFont;
     document.documentElement.dataset.topBar = state.topBar === 'theme'
       ? (state.theme === 'cupertino' ? 'cupertino' : 'classic') : state.topBar;
     document.documentElement.dataset.rainPaused = String(state.rainPaused);
@@ -104,6 +107,7 @@
     const panel = document.querySelector('.appearance-panel');
     if (!panel) return;
     const font = panel.querySelector('#dashboard-font');
+    const timerFont = panel.querySelector('#dashboard-timer-font');
     const activeFont = panel.querySelector('#font-library-active');
     const topBar = panel.querySelector('#dashboard-top-bar');
     const motion = panel.querySelector('#rain-motion');
@@ -114,6 +118,7 @@
       activeFont.textContent = state.font === 'library' ? 'Current library font: ' + state.libraryFont.name : '';
       activeFont.hidden = state.font !== 'library';
       topBar.value = state.topBar;
+      timerFont.value = state.timerFont;
       font.options[0].textContent = state.theme === 'cupertino'
         ? 'Theme default (Apple system font)' : 'Original (Helvetica + IBM Plex Mono)';
       motion.hidden = state.theme !== 'rain-glass-live';
@@ -124,10 +129,11 @@
       if (choice.checked) select({theme: choice.value});
     });
     font.addEventListener('change', () => select({font: font.value}));
+    timerFont.addEventListener('change', () => select({timerFont: timerFont.value}));
     topBar.addEventListener('change', () => select({topBar: topBar.value}));
     pause.addEventListener('change', () => select({rainPaused: pause.checked}));
     panel.querySelector('#appearance-reset').addEventListener('click', () => {
-      select({theme: 'original', font: 'original', rainPaused: false, topBar: 'theme', libraryFont: null});
+      select({theme: 'original', font: 'original', timerFont: 'theme', rainPaused: false, topBar: 'theme', libraryFont: null});
     });
     setupLibrary(panel);
     panel.hidden = false;
