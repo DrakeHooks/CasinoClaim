@@ -717,6 +717,47 @@ main.innerHTML=launch+offer.replace(/<img[^>]+>/,'');
 document.querySelector('pre').textContent=JSON.stringify([first,after,required,scan('dismiss')?.id ?? null]);
 """), [["social-connect", None, None, "close"], ["lobby", "store", 0], None, None])
 
+    def test_daily_row_accepts_wrapper_and_button_class_drift_without_choosing_a_neighbor(self):
+        self.assertEqual(self._render_cases(r"""
+const main=document.querySelector('main');
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const social='<article><h3>Facebook Friendly</h3><button id="facebook">Collect</button></article>';
+const daily=(rows)=>'<article><h3>Progressive Daily Bonus</h3>'+rows+'</article>';
+const action='<button id="daily" class="renamed" aria-label="Collect your Daily Bonus"><svg></svg></button>';
+const known='<div class="coin-store-serial-daily-bonus-button-row"><div><span>'+action+'</span></div></div>';
+const generic='<section role="group" aria-label="Progressive Daily Bonus Actions"><div>'+action+'</div></section>';
+function probe(cards) {
+    main.innerHTML='<div class="coin-store" role="dialog"><h2>Claim Free Rewards</h2>'+cards+'</div>';
+    return scan('daily-target')?.id ?? null;
+}
+document.querySelector('pre').textContent=JSON.stringify([
+    probe(daily(known)+social),
+    probe(social+daily(generic)),
+    probe(daily(generic.replace('aria-label="Collect your Daily Bonus"', 'aria-label="Collect your Daily Bonus" disabled'))+social),
+    probe(daily(generic.replace('</section>','<button disabled>Collect</button></section>'))+social),
+    probe(daily(known.replace(action,''))+social),
+    probe(daily(generic.replace('id="daily"','id="daily" data-tid="facebook-reward"'))+social)
+]);
+"""), ["daily", "daily", None, None, None, None])
+
+    def test_unnamed_confirmation_portal_is_not_the_store_or_a_social_offer(self):
+        self.assertEqual(self._render_cases(r"""
+const main=document.querySelector('main');
+const scan=new Function('location','return function(){'+FORM+'};')(
+    {hostname:'sportzino.com',protocol:'https:',port:'',pathname:'/'});
+const copy='<div><h3>Congratulations!</h3><p>You have received free GC and SC to your account.</p></div>'+
+    '<p>50,000 GC + FREE 2.00 SC</p><div><button>Start Playing</button></div>';
+const markup=copy=>'<div style="position:fixed;inset:0;background:#1128">'+
+    '<div style="position:fixed;inset:90px 120px 90px;width:340px;background:#ddd">'+copy+'</div></div>';
+function probe(html) { main.innerHTML=html; return scan('receipts').length ?? 0; }
+document.querySelector('pre').textContent=JSON.stringify([
+    probe(markup(copy)),probe(copy),probe(markup(copy.replace('Start Playing','Connect Account Now'))),
+    probe(markup(copy.replace('50,000 GC','Facebook Friendly'))),
+    probe(markup(copy)+'<div role="alertdialog">Verify your identity</div>'),
+]);
+"""), [1, 0, 0, 0, 0])
+
     def _render_cases(self, script):
         with tempfile.TemporaryDirectory() as temp:
             fixture = Path(temp, "sportzino-regression.html")

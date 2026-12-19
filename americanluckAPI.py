@@ -1,6 +1,6 @@
 # Drake Hooks + WaterTrooper
 # Casino Claim 3
-# American Luck API — SeleniumBase UC
+# American Luck API — connected SeleniumBase WebDriver
 #
 # Discord output policy:
 # - Send the single Launching message.
@@ -41,6 +41,7 @@ from selenium.common.exceptions import (
     ElementClickInterceptedException,
     ElementNotInteractableException,
     StaleElementReferenceException,
+    TimeoutException,
     WebDriverException,
 )
 
@@ -1177,16 +1178,62 @@ UNVERIFIED = "American Luck Daily Bonus Unverified."
 LOGIN_FAILED = "American Luck Login Failed."
 
 
+_STARTUP_TRANSIENT_ERRORS = (
+    "ERR_CONNECTION_TIMED_OUT", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_RESET",
+    "ERR_NAME_NOT_RESOLVED", "ERR_NETWORK_CHANGED",
+)
+
+
+def _navigate_to_native_login(sb):
+    """Keep startup and form interaction on the same connected WebDriver."""
+    driver = sb.driver
+    driver.set_page_load_timeout(14)
+    for attempt in range(2):
+        print(f"[American Luck] Opening the native login page (attempt {attempt + 1}).")
+        retryable = False
+        try:
+            # SeleniumBase.open() may change transport in UC mode; keep
+            # navigation, classification and credential input on WebDriver.
+            driver.get(LOGIN_URL)
+        except TimeoutException:
+            retryable = True
+        except WebDriverException as exc:
+            msg = (exc.msg or "").upper()
+            if not any(signal in msg for signal in _STARTUP_TRANSIENT_ERRORS):
+                return "browser navigation failed"
+            retryable = True
+
+        try:
+            url = driver.current_url
+        except WebDriverException:
+            return "browser session became unavailable before login"
+        if first_party(url):
+            gate = observe_site_access(driver)
+            if gate:
+                return gate
+            if _on_login_page(sb):
+                return "login"
+            # A previously authenticated site can send the browser straight to
+            # its lobby. The caller still checks the lobby before touching it.
+            if urlsplit(url).path.rstrip("/") in {urlsplit(LOBBY_URL).path, "", "/casino"}:
+                return "lobby"
+            return "American Luck opened an unexpected sign-in page"
+        # Never retry over access or sign-in redirects to another host. The
+        # only retry is a read-only GET after a blank/native network error.
+        if url not in {"about:blank", "data:,", "chrome-error://chromewebdata/"}:
+            return "American Luck opened an unexpected sign-in page"
+        if not retryable or attempt:
+            return "the American Luck login page did not load"
+        sb.wait(0.6)
+    return "the American Luck login page did not load"
+
+
 def _run_in_browser(sb, evidence, username, password):
-    sb.open(LOGIN_URL)
+    landing = _navigate_to_native_login(sb)
     evidence.checkpoint(sb)
-    sb.wait_for_ready_state_complete()
-    if not _first_party(sb):
-        return LOGIN_FAILED, "American Luck opened an unexpected sign-in page."
-    gate = observe_site_access(sb.driver)
-    if gate:
-        return LOGIN_FAILED, f"Sign-in stopped: {gate.replace('_', ' ')}."
-    if _on_login_page(sb):
+    if landing not in {"login", "lobby"}:
+        return LOGIN_FAILED, f"Sign-in stopped: {landing.replace('_', ' ')}."
+    if landing == "login":
         accept_cookie_banner(sb, passes=2)
         login_result = _email_login(sb, username, password)
         if login_result != "submitted":
@@ -1230,7 +1277,7 @@ def _run_in_browser(sb, evidence, username, password):
 
 
 async def americanluck_uc(ctx, channel: discord.abc.Messageable) -> None:
-    await channel.send("Launching **American Luck (UC)**…")
+    await channel.send("Launching **American Luck**…")
     evidence = Evidence()
     current = None
     status, reason = LOGIN_FAILED, "The browser did not start."
@@ -1240,7 +1287,11 @@ async def americanluck_uc(ctx, channel: discord.abc.Messageable) -> None:
         if not username.strip() or not password:
             status, reason = LOGIN_FAILED, "American Luck credentials are missing or incomplete."
         else:
-            with balance_browser(SB(uc=True, headed=True), "americanluck") as sb:
+            print("[American Luck] Starting the headed Chrome worker.")
+            with balance_browser(
+                SB(browser="chrome", uc=False, headed=True, page_load_strategy="eager"),
+                "americanluck",
+            ) as sb:
                 try:
                     status, reason = _run_in_browser(sb, evidence, username, password)
                 except Exception as error:
@@ -1250,4 +1301,6 @@ async def americanluck_uc(ctx, channel: discord.abc.Messageable) -> None:
                     current = capture(sb)
     except Exception as error:
         print(f"[American Luck] Browser or configuration error: {type(error).__name__}")
+        if reason == "The browser did not start.":
+            reason = f"The Chrome worker did not start ({type(error).__name__})."
     await evidence.send(channel, status, reason, current=current)

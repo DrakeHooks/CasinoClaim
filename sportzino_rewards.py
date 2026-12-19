@@ -370,19 +370,36 @@ if(inboxes.length) return {stage:'inbox',closeCount,path};
 const covered=layers.some(layer=>!inStore(layer) && atPoint(layer)) ||
     query(document,'div,section,aside').some(el=>isBackdrop(el) && !inStore(el) && !el.querySelector(boundary));
 const receiptSelector=dialogs+',[role="status"],[role="alert"],[class*="toast" i],[class*="notification" i],[class*="receipt" i]';
-const receiptCopy=/\b(?:daily (?:bonus|reward) (?:has been |was |is )?(?:successfully )?(?:claimed|collected)|successfully (?:claimed|collected) (?:your |the )?daily (?:bonus|reward)|congratulations[!.]? you have received free (?:gc and sc|sc and gc|gc|sc)\b)/i;
+const dailyReceipt=/\b(?:daily (?:bonus|reward) (?:has been |was |is )?(?:successfully )?(?:claimed|collected)|successfully (?:claimed|collected) (?:your |the )?daily (?:bonus|reward))\b/i;
+const coinReceipt=/\bcongratulations[!.,:]? (?:you(?: have|['’]ve)? (?:received|earned)) free (?:gc (?:and|\+) sc|sc (?:and|\+) gc|gc|sc)\b/i;
 if(act==='receipts'){
-    const receipts=query(document,receiptSelector).filter(el=>{
+    const candidates=new Set(query(document,receiptSelector));
+    const heading=/^congratulations[!.,:]?$/i;
+    const receiptCTA=el=>query(el,controls).some(btn=>visible(btn) &&
+        labels(btn).some(t=>/^start playing$/i.test(t)));
+    // Some variants render the receipt in an unnamed portal. Anchor on its
+    // visible heading and require a fixed overlay before looking for proof.
+    for(const title of query(document,rewardTitleNodes).filter(node=>titled(node,heading)).slice(0,24)){
+        for(let el=title.parentElement,depth=0;el && el!==document.body && depth<7;el=el.parentElement,depth++){
+            if(el.matches(boundary) || el.querySelector(boundary) || crossesStore(el)) break;
+            const copy=words(el);
+            if(copy.length>800) break;
+            if(coinReceipt.test(copy) && receiptCTA(el) && overlayFrame(el) && atPoint(el)){
+                candidates.add(el);
+                break;
+            }
+        }
+    }
+    const receipts=[...candidates].filter(el=>{
         if(!visible(el) || requiresUser(el) || (covered && !atPoint(el))) return false;
         const copy=words(el);
-        const compact=copy && copy.length<=800 && receiptCopy.test(copy) &&
+        const compact=copy && copy.length<=800 && (dailyReceipt.test(copy) || coinReceipt.test(copy)) &&
             !unrelatedReward.test(copy+' '+assetCopy(el)) && !stopCopy.test(copy) &&
             !/\b(?:already (?:claimed|collected)|not (?:claimed|collected)|unable to claim|try again)\b/i.test(copy);
         if(!compact) return false;
-        // A generic free-coins receipt must also have the observed Daily Bonus
-        // receipt CTA; an explicit Daily Bonus receipt needs no secondary CTA.
-        return /daily (?:bonus|reward)/i.test(copy) ||
-            query(el,controls).some(btn=>visible(btn) && labels(btn).some(t=>/^start playing$/i.test(t)));
+        // A generic all-currencies receipt needs its CTA as evidence; this
+        // code only reads it and never clicks Start Playing.
+        return dailyReceipt.test(copy) || receiptCTA(el);
     });
     return [...new Set(receipts.filter(el=>!receipts.some(other=>other!==el && el.contains(other))).map(words))];
 }
@@ -424,7 +441,15 @@ if(stores.length){
         const tile='.coin-store-free-rewards-row-item,.coin-store-free-rewards-card,'+
             '[class*="free-rewards-card" i],[data-sentry-component*="FreeRewardsCard" i],'+
             '.new-coin-store-reward-package,.coin-store-reward-package,[data-sentry-component="CoinStoreRewardPackage"],article';
-        const dailyRow='.coin-store-serial-daily-bonus-button-row';
+        const dailyRow='.coin-store-serial-daily-bonus-button-row,'+
+            '[data-testid="daily-bonus-actions"],[data-tid="daily-bonus-actions"]';
+        const rowSelector=dailyRow+',[role="group"][aria-label]';
+        const isDailyRow=node=>node.matches(dailyRow) || (node.matches('[role="group"]') &&
+            /^(?:(?:progressive|serial) )?daily (?:login )?(?:bonus|reward) actions$/i.test(node.getAttribute('aria-label')||''));
+        const nearestRow=node=>{
+            for(let el=node.parentElement;el && el!==root;el=el.parentElement) if(isDailyRow(el)) return el;
+            return null;
+        };
         const dailyRowItem='.coin-store-serial-daily-bonus-button-row-item';
         // CoinStoreCollectButton and the CSS class can be shared with Facebook.
         // Only the verified DAILY action row and its owning card give them meaning.
@@ -448,7 +473,7 @@ if(stores.length){
             return !wrapper || !root.contains(wrapper) || !blocked(wrapper);
         };
         const rowOwners=new Map();
-        const rows=query(root,dailyRow).filter(visible);
+        const rows=query(root,rowSelector).filter(el=>visible(el) && isDailyRow(el));
         for(const row of rows){
             const card=row.closest(tile);
             if(!card || card===root || !root.contains(card) || !isSafe(card) ||
@@ -480,9 +505,14 @@ if(stores.length){
             if(!ownedRows) return query(card,controls).filter(b=>isCollect(b) && owned(b,card));
             if(ownedRows.length!==1) return [];
             const [row]=ownedRows;
-            return query(row,storeCollect).filter(b=>isCollect(b) && owned(b,card) &&
-                b.closest(dailyRow)===row && !!b.closest(dailyRowItem) &&
-                row.contains(b.closest(dailyRowItem)) && b.closest(tile)===card);
+            const scoped=query(row,'button').filter(b=>isCollect(b) && owned(b,card) &&
+                nearestRow(b)===row && b.closest(tile)===card);
+            const existing=scoped.filter(b=>b.matches(storeCollect) &&
+                b.closest(dailyRowItem) && row.contains(b.closest(dailyRowItem)));
+            // Preserve the deployed DOM path. If the CTA class or wrappers
+            // move, take one native Collect only within this proven row, never
+            // the next tile. A second plausible button makes either path ambiguous.
+            return scoped.length===1 && existing.length===1 ? existing : scoped;
         }))];
         const enabled=buttons.filter(btn=>buttonOK(btn) && !btn.closest('[aria-busy="true"],:disabled,[disabled],[aria-disabled="true"],[data-disabled="true"],.disabled,.is-disabled') &&
             getComputedStyle(btn).pointerEvents!=='none');

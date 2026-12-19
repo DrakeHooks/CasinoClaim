@@ -170,6 +170,38 @@ class SportzinoScreenshotTests(unittest.IsolatedAsyncioTestCase):
             _wait_for_claim_result=MagicMock(side_effect=result),
         )
 
+    async def test_claimed_uses_receipt_frame_after_coin_store_is_closed(self):
+        receipt = PNG + b"verified-receipt"
+        states = iter([set(), {"New scoped receipt"}, {"New scoped receipt"}, {"New scoped receipt"}])
+
+        def verify(sb, before, timeout, *, on_verified):
+            # The receipt takes over the lobby, not the Coin Store.
+            return original(sb, before, timeout, on_verified=on_verified)
+
+        original = api._wait_for_claim_result
+        self.sb.driver.get_screenshot_as_png.side_effect = [PNG, PNG, receipt]
+        with self.ready_worker(verify), \
+             patch.object(api, "_rewards_dialog_open", side_effect=[True, False]), \
+             patch.object(api, "_current_state", side_effect=[{"status": "rewards"}, {"status": "overlay"}]), \
+             patch.object(api, "_daily_receipts", side_effect=lambda *args: next(states)):
+            await api.Sportzino(None, None, self.channel)
+        self.assertEqual(self.messages, [
+            ("Sportzino Daily Bonus Claimed!", ("sportzino_claimed.png", receipt)),
+        ])
+
+    async def test_receipt_that_disappears_during_capture_is_not_labeled_confirmation(self):
+        original = api._wait_for_claim_result
+        states = iter([set(), {"New scoped receipt"}, {"New scoped receipt"}, set()])
+        self.sb.driver.get_screenshot_as_png.side_effect = [PNG, PNG, PNG + b"blank"]
+        with self.ready_worker(original), \
+             patch.object(api, "_current_state", side_effect=[{"status": "rewards"}, {"status": "overlay"}]), \
+             patch.object(api, "_daily_receipts", side_effect=lambda *args: next(states)):
+            await api.Sportzino(None, None, self.channel)
+        self.assertEqual(self.messages, [
+            ("Sportzino Daily Bonus Claimed!\nScreenshot: earlier Sportzino screen.",
+             ("sportzino_claimed_earlier.png", PNG)),
+        ])
+
     async def test_normal_unverified_worker_result_captures_from_live_browser(self):
         with self.ready_worker(lambda *args, **kwargs: {"status": "unverified"}):
             await api.Sportzino(None, None, self.channel)

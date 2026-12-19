@@ -335,15 +335,19 @@ def _valid_png(image):
     return isinstance(image, bytes) and len(image) > len(_PNG_SIGNATURE) and image.startswith(_PNG_SIGNATURE)
 
 
-def _capture_status_png(sb: SB):
+def _capture_status_png(sb: SB, *, still_valid=None):
     if not _on_screenshot_origin(sb):
         print("[Sportzino] Screenshot skipped: Sportzino page not confirmed")
         return None
     mask = "_ccSportzinoShot" + uuid4().hex
+
+    def safe_frame():
+        return (_on_screenshot_origin(sb) and sb.execute_script(_STATUS_MASK_ACTIVE, mask) is True
+                and (still_valid is None or still_valid()))
+
     try:
-        if (sb.execute_script(_STATUS_MASK, mask) is not True or not _on_screenshot_origin(sb)
-                or sb.execute_script(_STATUS_MASK_ACTIVE, mask) is not True):
-            print("[Sportzino] Screenshot skipped: redaction could not be verified")
+        if sb.execute_script(_STATUS_MASK, mask) is not True or not safe_frame():
+            print("[Sportzino] Screenshot skipped: page, redaction, or confirmation not verified")
             return None
         try:
             image = sb.driver.get_screenshot_as_png()
@@ -351,14 +355,14 @@ def _capture_status_png(sb: SB):
             print(f"[Sportzino] WebDriver screenshot failed: {type(error).__name__}")
             image = None
         if not _valid_png(image):
-            if not _on_screenshot_origin(sb) or sb.execute_script(_STATUS_MASK_ACTIVE, mask) is not True:
+            if not safe_frame():
                 return None
             # SeleniumBase expects the filename and directory separately.
             with tempfile.TemporaryDirectory(prefix="sportzino-shot-") as folder:
                 sb.save_screenshot("status.png", folder=folder)
                 image = (Path(folder) / "status.png").read_bytes()
 
-        if _valid_png(image) and _on_screenshot_origin(sb) and sb.execute_script(_STATUS_MASK_ACTIVE, mask) is True:
+        if _valid_png(image) and safe_frame():
             return image
         print("[Sportzino] Screenshot discarded: invalid image or page/redaction changed during capture")
     except Exception as error:
@@ -379,6 +383,7 @@ async def _send_screenshot(
     discord_message: Optional[str] = None,
     *,
     last_safe: Optional[bytes] = None,
+    verified_frame: Optional[bytes] = None,
     capture_current: bool = True,
 ):
     """Send one concise status with a masked screenshot when available."""
@@ -387,7 +392,7 @@ async def _send_screenshot(
         "Sportzino Login Failed." if "login" in prefix or "session_lost" in prefix
         else "Sportzino Daily Bonus Unverified."
     )
-    image = _capture_status_png(sb) if capture_current else None
+    image = verified_frame or (_capture_status_png(sb) if capture_current else None)
     earlier = image is None and last_safe is not None
     if earlier:
         image = last_safe
@@ -405,24 +410,29 @@ async def _send_screenshot(
                 return
             finally:
                 attachment.close()
-    if status in {"Sportzino Daily Bonus Unverified.", "Sportzino Login Failed."}:
+    if status in {"Sportzino Daily Bonus Unverified.", "Sportzino Login Failed.", "Sportzino Daily Bonus Claimed!"}:
         status += ("\nDiscord rejected the screenshot attachment." if image else
                    "\nNo safe Sportzino screenshot was available.")
     await channel.send(status)
 
 
 class _StatusEvidence:
-    """Keep at most one masked checkpoint, only for this browser run."""
+    """Keep only this run’s masked checkpoint and verified claim frame."""
 
     def __init__(self, sb, channel):
         self.sb, self.channel, self.last_safe = sb, channel, None
         self.login_in_progress = False
+        self.verified_frame = None
 
     def checkpoint(self):
         self.last_safe = _capture_status_png(self.sb) or self.last_safe
 
+    def record_confirmation(self, still_valid):
+        self.verified_frame = _capture_status_png(self.sb, still_valid=still_valid)
+
     async def send(self, *args, **kwargs):
-        await _send_screenshot(self.sb, self.channel, *args, last_safe=self.last_safe, **kwargs)
+        frame = self.verified_frame if kwargs.get("discord_message") == "Sportzino Daily Bonus Claimed!" else None
+        await _send_screenshot(self.sb, self.channel, *args, last_safe=self.last_safe, verified_frame=frame, **kwargs)
         event = {
             "Sportzino Daily Bonus Claimed!": "sport_rewards_claimed",
             "Sportzino Daily Bonus Unavailable.": "sport_rewards_unavailable",
@@ -1392,7 +1402,7 @@ def _current_state(sb: SB) -> Dict[str, str]:
 
 
 def _wait_for_claim_result(
-    sb: SB, before: Dict[str, Any], timeout: float = 18
+    sb: SB, before: Dict[str, Any], timeout: float = 18, *, on_verified=None
 ) -> Dict[str, str]:
     """Verify one native click; overlays and generic toasts are not success."""
     step = 0.5
@@ -1400,6 +1410,15 @@ def _wait_for_claim_result(
     stable_locked = 0
     previous = None
     prior_lock_cues = _claim_lock_cues(before)
+    prior_receipts = before.get("successSignatures", set())
+
+    def record(still_valid):
+        if on_verified is not None:
+            try:
+                on_verified(still_valid)
+            except Exception as error:
+                print(f"[Sportzino] Could not save verified screenshot: {type(error).__name__}")
+
     for _ in range(loops):
         state = _current_state(sb)
         status = state["status"]
@@ -1410,8 +1429,11 @@ def _wait_for_claim_result(
                 print(f"[Sportzino] Dismissed {status} while verifying the one-shot claim.")
             stable_locked = 0
         else:
-            fresh_receipts = _daily_receipts(sb) - before.get("successSignatures", set())
+            fresh_receipts = _daily_receipts(sb) - prior_receipts
             if fresh_receipts:
+                # The Coin Store often closes automatically when the receipt
+                # arrives. Capture now, before leaving this verification poll.
+                record(lambda: bool(_daily_receipts(sb) - prior_receipts))
                 return {"status":"success", "reason":"New scoped Daily Bonus receipt after Coin Store click"}
             obs = _daily_claim_observation(sb) if status in {"rewards", "unavailable"} else {}
             if (status == "unavailable" and before.get("dailyRootCount") == 1 and
@@ -1420,6 +1442,15 @@ def _wait_for_claim_result(
                     _claim_lock_cues(obs) - prior_lock_cues):
                 stable_locked += 1
                 if stable_locked >= 3:
+                    def still_confirmed():
+                        if _daily_receipts(sb) - prior_receipts:
+                            return True
+                        if _rewards_stage(sb) != "rewards":
+                            return False
+                        current = _daily_claim_observation(sb)
+                        return _daily_unavailable(current) and bool(_claim_lock_cues(current) - prior_lock_cues)
+
+                    record(still_confirmed)
                     return {"status":"success", "reason":"Coin Store daily card changed from available to explicitly claimed or locked"}
             else:
                 stable_locked = 0
@@ -1638,6 +1669,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                 sb,
                 before=before,
                 timeout=18,
+                on_verified=evidence.record_confirmation,
             )
 
             print(f"[Sportzino] Final claim result: {result}")
@@ -1647,7 +1679,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                                         "Sportzino Daily Bonus Claimed!",
                     "sportzino_claimed",
                     discord_message="Sportzino Daily Bonus Claimed!",
-                    capture_current=_rewards_dialog_open(sb),
+                    capture_current=False,
                 )
                 return
 

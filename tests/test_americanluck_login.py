@@ -123,3 +123,38 @@ def test_allows_a_slow_lobby_without_resubmitting():
     with patch.object(api, "observe_site_access", return_value=None):
         assert api._wait_for_lobby(sb) == "authenticated"
     assert sb.wait.call_count == 4
+
+
+@pytest.mark.parametrize("first_url", ["about:blank", "chrome-error://chromewebdata/"])
+def test_navigation_uses_connected_driver_and_retries_only_a_browser_error(first_url):
+    from selenium.common.exceptions import TimeoutException
+
+    sb = Mock()
+    sb.driver.current_url = first_url
+
+    def landing(_url):
+        if sb.driver.get.call_count == 1:
+            raise TimeoutException()
+        sb.driver.current_url = api.LOGIN_URL
+
+    sb.driver.get.side_effect = landing
+    sb.get_current_url.return_value = api.LOGIN_URL
+    with patch.object(api, "observe_site_access", return_value=None):
+        assert api._navigate_to_native_login(sb) == "login"
+    assert [call.args for call in sb.driver.get.call_args_list] == [(api.LOGIN_URL,), (api.LOGIN_URL,)]
+    sb.driver.set_page_load_timeout.assert_called_once_with(14)
+    sb.open.assert_not_called()
+
+
+@pytest.mark.parametrize(("url", "access", "result"), [
+    ("https://accounts.google.com/signin", None, "American Luck opened an unexpected sign-in page"),
+    (api.LOGIN_URL, "human_verification", "human_verification"),
+    (api.LOGIN_URL, "access_denied", "access_denied"),
+])
+def test_navigation_never_retries_an_external_redirect_or_access_gate(url, access, result):
+    sb = Mock()
+    sb.driver.current_url = url
+    with patch.object(api, "observe_site_access", return_value=access):
+        assert api._navigate_to_native_login(sb) == result
+    sb.driver.get.assert_called_once_with(api.LOGIN_URL)
+    sb.wait.assert_not_called()

@@ -154,3 +154,35 @@ def test_masks_values_echoed_in_page_text_and_restores_styles(tmp_path):
         capture_output=True, text=True, timeout=25, check=True,
     )
     assert '<pre id="answer">[true,"0","0","0","1",false,"0.5","1"]</pre>' in result.stdout
+
+
+def test_worker_navigates_on_connected_webdriver_before_checking_the_login_form():
+    callback, sent = reporter()
+    browser = Mock()
+    browser.driver.current_url = api.LOGIN_URL
+    browser.get_current_url.return_value = api.LOGIN_URL
+
+    @contextmanager
+    def open_browser(*_):
+        yield browser
+
+    def login(*_):
+        browser.driver.get.assert_called_once_with(api.LOGIN_URL)
+        browser.open.assert_not_called()
+        return "form test failure"
+
+    with (
+        patch.object(api, "read_login", return_value="user@example.invalid:secret"),
+        patch.object(api, "SB") as browser_manager,
+        patch.object(api, "balance_browser", open_browser),
+        patch.object(api, "observe_site_access", return_value=None),
+        patch.object(api, "accept_cookie_banner"),
+        patch.object(api, "_email_login", side_effect=login),
+        patch.object(api, "capture", return_value=PNG),
+    ):
+        asyncio.run(api.americanluck_uc(None, callback))
+    browser_manager.assert_called_once_with(
+        browser="chrome", uc=False, headed=True, page_load_strategy="eager",
+    )
+    assert sent[-1] == (api.LOGIN_FAILED + "\nSign-in stopped: form test failure.",
+                        "americanluck_status.png", PNG)
