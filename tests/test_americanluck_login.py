@@ -37,6 +37,13 @@ const cases = [
     '<form><input autocomplete="username"><input type="password" autocomplete="current-password">'
         + '<button id="native">Continue with email</button></form>',
     form(e.replace('emailAddress', 'different-field') + native),
+    '<form class="login-v2__form" novalidate><input type="email" id="emailAddress" name="username">' +
+        '<input type="password" id="password" name="password" autocomplete="off">' +
+        '<button type="button" aria-label="Show password"></button>' +
+        '<button id="native" disabled class="rag-button login-v2__submit" data-sentry-component="RagButton">Log in</button></form>',
+    '<form class="login-v2__form">' + e + '<button type="button" id="native" class="login-v2__submit">Log in</button></form>',
+    '<form class="login-v2__form">' + e + '<button type="button" id="native" class="login-v2__submit" data-provider="google">Log in</button></form>',
+    form(e + '<button id="native" formaction="?provider=google">Sign in</button>'),
 ];
 document.querySelector('#answer').textContent = JSON.stringify(cases.map(markup => {
   document.querySelector('#surface').innerHTML = markup;
@@ -58,6 +65,7 @@ document.querySelector('#answer').textContent = JSON.stringify(cases.map(markup 
     assert json.loads(re.search(r'<pre id="answer">(.*?)</pre>', dom).group(1)) == [
         ["native", True], None, ["native", False], None, None, None, None, None,
         ["native", True], ["native", True], ["native", True], None,
+        ["native", False], ["native", True], None, None,
     ]
 
 
@@ -65,6 +73,8 @@ def test_auth_waits_for_native_submit_to_enable():
     sb = Mock()
     sb.get_current_url.return_value = api.LOGIN_URL
     email, password, submit = Mock(), Mock(), Mock()
+    email.get_property.side_effect = ["", "fixture@example.invalid", "fixture@example.invalid"]
+    password.get_property.side_effect = ["", "test-only", "test-only"]
     form = {"email": email, "password": password, "submit": submit}
     sb.driver.execute_script.side_effect = [
         {**form, "ready": False}, {**form, "ready": False}, {**form, "ready": True},
@@ -74,7 +84,7 @@ def test_auth_waits_for_native_submit_to_enable():
     email.send_keys.assert_called_once_with("fixture@example.invalid")
     password.send_keys.assert_called_once_with("test-only")
     submit.click.assert_called_once_with()
-    sb.wait.assert_called_once_with(0.25)
+    assert [call.args for call in sb.wait.call_args_list] == [(0.25,), (0.25,)]
 
 
 @pytest.mark.parametrize("url,access,reason", [
@@ -89,3 +99,27 @@ def test_does_not_interact_with_other_origins_or_verification(url, access, reaso
     with patch.object(api, "observe_site_access", return_value=access):
         assert api._email_login(sb, "fixture@example.invalid", "test-only") == reason
     sb.driver.execute_script.assert_not_called()
+
+
+def test_refills_one_control_if_a_render_resets_it():
+    sb = Mock()
+    sb.get_current_url.return_value = api.LOGIN_URL
+    email, password, submit = Mock(), Mock(), Mock()
+    email.get_property.side_effect = ["fixture@example.invalid"] * 3
+    password.get_property.side_effect = ["", "", "test-only"]
+    sb.driver.execute_script.return_value = {
+        "email": email, "password": password, "submit": submit, "ready": True,
+    }
+    with patch.object(api, "observe_site_access", return_value=None):
+        assert api._email_login(sb, "fixture@example.invalid", "test-only") == "submitted"
+    email.send_keys.assert_not_called()
+    assert password.send_keys.call_count == 2
+    submit.click.assert_called_once()
+
+
+def test_allows_a_slow_lobby_without_resubmitting():
+    sb = Mock()
+    sb.get_current_url.side_effect = [api.LOGIN_URL] * 8 + [api.LOBBY_URL] * 3
+    with patch.object(api, "observe_site_access", return_value=None):
+        assert api._wait_for_lobby(sb) == "authenticated"
+    assert sb.wait.call_count == 4
