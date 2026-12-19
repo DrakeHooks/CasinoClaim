@@ -526,7 +526,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
 
     await page.waitForSelector('.appearance-panel:not([hidden])');
     assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');
-    assert.equal((await page.$$('[name=dashboard-theme]')).length, 31);
+    assert.equal((await page.$$('[name=dashboard-theme]')).length, 35);
     assert.equal((await page.$$('#dashboard-font option')).length, 10);
     const paletteIssues = await page.evaluate(() => {
       function luminance(hex) {
@@ -543,7 +543,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
           const raw = style.getPropertyValue('--theme-' + name).trim();
           return luminance(raw.length === 4 ? '#' + [...raw.slice(1)].map(c => c + c).join('') : raw);
         };
-        for (const foreground of ['ink','muted','accent','positive','negative']) {
+        for (const foreground of ['ink','muted','accent','alternate','positive','negative','warning']) {
           for (const background of ['paper','canvas','wash']) {
             if (ratio(value(foreground),value(background)) < 4.5)
               warnings.push([card.dataset.palette,foreground,background]);
@@ -556,6 +556,32 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     });
     assert.deepEqual(paletteIssues, []);
     const apiWrites = mutations.length;
+    const bluePanel = '[aria-labelledby="appearance-blue"]';
+    assert.deepEqual(await page.$$eval(bluePanel + ' [name=dashboard-theme]', radios => radios.map(r => r.value)),
+      ['steel-blue', 'cobalt', 'ocean', 'harbor', 'midnight-navy']);
+    for (const [theme, scheme] of [['steel-blue','light'], ['cobalt','light'], ['harbor','dark'], ['midnight-navy','dark']]) {
+      await page.click('label:has([value=' + theme + '])');
+      assert.equal(await page.$eval('html', root => root.dataset.theme), theme);
+      assert.equal(await page.$eval('html', root => getComputedStyle(root).colorScheme), scheme);
+      assert.equal(await page.$eval('html', root => root.dataset.topBar), 'classic');
+    }
+    await page.goto(origin + '/', {waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('html', root => root.dataset.theme), 'midnight-navy');
+    assert.equal(await page.$eval('body', root => getComputedStyle(root).backgroundColor), 'rgb(13, 21, 36)');
+    if (process.env.BLUE_SHOTS) await page.screenshot({path:process.env.BLUE_SHOTS+'-midnight.png'});
+    await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
+    await page.goto(origin + '/settings', {waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('[name=dashboard-theme]:checked',radio=>radio.value),'midnight-navy');
+    const blueLayouts = await page.$eval(bluePanel, group=>{
+      const grid=group.querySelector('.appearance-themes');
+      return [grid.scrollWidth<=grid.clientWidth, getComputedStyle(grid).gridTemplateColumns.split(' ').length];
+    });
+    assert.deepEqual(blueLayouts,[true,2]);
+    await page.click('label:has([value=steel-blue])');
+    if (process.env.BLUE_SHOTS) await (await page.$(bluePanel)).screenshot({path:process.env.BLUE_SHOTS+'-picker-mobile.png'});
+    await page.setViewport({width:1300,height:930,isMobile:false,hasTouch:false});
+    if (process.env.BLUE_SHOTS) await (await page.$(bluePanel)).screenshot({path:process.env.BLUE_SHOTS+'-picker-desktop.png'});
+    assert.equal(mutations.length, apiWrites);
     await page.click('label:has([value=dracula])');
     await page.select('#dashboard-font', 'inter');
     await page.evaluate(() => document.fonts.load('400 14px Inter'));
@@ -607,7 +633,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.match(await page.$eval('body',e=>getComputedStyle(e).fontFamily),/^Inter,/);
     assert.equal(mutations.length,apiWrites);
     await page.click('label:has([value=rose])');
-    assert.equal(await page.$eval('body', e => getComputedStyle(e).backgroundColor), 'rgb(253, 243, 247)');
+    assert.equal(await page.$eval('body', e => getComputedStyle(e).backgroundColor), 'rgb(248, 243, 245)');
     await page.click('label:has([value=hot-pink])');
     assert.equal(await page.$eval('html',e=>e.dataset.theme),'hot-pink');
     await page.click('label:has([value=pink-terminal])');

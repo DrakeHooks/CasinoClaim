@@ -7,7 +7,8 @@
     'gruvbox', 'tokyo-night', 'catppuccin', 'one-dark', 'solarized-dark', 'github-dark',
     'rose', 'latte', 'solarized-light', 'paper', 'ocean', 'lavender', 'high-contrast',
     'hot-pink', 'pink-terminal', 'strawberry-milk', 'cloud-study', 'moss-station',
-    'rain-on-glass', 'rain-glass-live', 'dusk-film', 'oat-ink', 'mint-console', 'after-hours']);
+    'rain-on-glass', 'rain-glass-live', 'dusk-film', 'oat-ink', 'mint-console', 'after-hours',
+    'steel-blue', 'cobalt', 'harbor', 'midnight-navy']);
   const fonts = new Set(['original', 'inter', 'plex-sans', 'manrope', 'work-sans',
     'source-serif', 'jetbrains', 'plex-mono', 'system', 'georgia']);
   const topBars = new Set(['theme', 'classic', 'cupertino']);
