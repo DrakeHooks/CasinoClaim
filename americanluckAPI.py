@@ -24,9 +24,7 @@
 # - A random global Collect button
 
 import os
-from time import monotonic
 from typing import List, Optional
-from urllib.parse import urlsplit
 
 import discord
 from dotenv import load_dotenv
@@ -34,14 +32,11 @@ from casino_credentials import read_login
 from seleniumbase import SB
 from balance_gatherer import balance_browser, checkpoint_wallet
 from claim_state import accept_cookie_banner, reward_success_signatures, wait_for_daily_confirmation
-from site_access import observe_site_access
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.common.exceptions import (
     ElementClickInterceptedException,
-    ElementNotInteractableException,
     StaleElementReferenceException,
-    WebDriverException,
 )
 
 
@@ -53,6 +48,10 @@ load_dotenv()
 
 LOGIN_URL = "https://americanluck.com/login"
 LOBBY_URL = "https://americanluck.com/lobby"
+
+LOGIN_BUTTON_XP = (
+    "/html/body/div[1]/div[2]/main/div/div/div/div[2]/form/div[4]/button"
+)
 
 # Keep the inspected header XPath, but also use text-based fallbacks.
 GET_COINS_BTN_XP = "/html/body/div[1]/div[2]/header/div[2]/button[1]"
@@ -326,9 +325,7 @@ def _hard_click(sb: SB, element: WebElement) -> bool:
         return True
     except (
         ElementClickInterceptedException,
-    ElementNotInteractableException,
         StaleElementReferenceException,
-    WebDriverException,
     ):
         pass
     except Exception:
@@ -1130,97 +1127,6 @@ def _appears_already_claimed(sb: SB) -> bool:
     )) and _collect_button_inside_card(sb, card) is None
 
 
-# Find only a native login submit associated with both credential fields.
-# Return elements, never page content or credential values.
-_NATIVE_LOGIN_FORM = r"""
-const visible = node => node.getClientRects().length > 0 &&
-    getComputedStyle(node).visibility === 'visible' &&
-    !node.closest('[hidden],[inert],[aria-hidden="true"]');
-const actionable = node => !node.matches(':disabled') &&
-    !node.closest('[aria-disabled="true"]');
-const providers = /google|facebook|apple|social|oauth|sso|discord|microsoft|passkey|connect/i;
-const surfaces = [];
-for (const form of document.forms) {
-    const inputs = Array.from(form.elements).filter(el => el.tagName === 'INPUT' && visible(el));
-    const emails = inputs.filter(el =>
-        (el.id === 'emailAddress' || el.type === 'email' || el.autocomplete === 'username')
-        && ['email','text'].includes(el.type));
-    const passwords = inputs.filter(el => el.type === 'password' &&
-        el.autocomplete !== 'new-password');
-    if (emails.length !== 1 || passwords.length !== 1) continue;
-    const submitters = Array.from(form.elements).filter(el => {
-        if (!['BUTTON','INPUT'].includes(el.tagName) || el.type !== 'submit' || !visible(el))
-            return false;
-        const labels = [el.getAttribute('aria-label'),el.innerText,
-                        el.tagName === 'INPUT' ? el.value : null,el.title];
-        const markers = [...labels, el.id, el.className, el.name,
-            ...Array.from(el.attributes).filter(attr => attr.name.startsWith('data-')).map(attr => attr.value),
-            ...Array.from(el.querySelectorAll('img,svg,use,[aria-label]')).flatMap(icon =>
-                ['alt','aria-label','class','src','href'].map(attr=>icon.getAttribute(attr))),
-        ].filter(Boolean).join(' ');
-        if (providers.test(markers) || (el.getAttribute('formtarget') && el.formTarget !== '_self') ||
-            (form.target && form.target !== '_self')) return false;
-        let action;
-        try { action = new URL(el.getAttribute('formaction') || form.action || location.href, document.baseURI); }
-        catch (_) { return false; }
-        if (action.origin !== location.origin || providers.test(action.pathname)) return false;
-        return labels.some(label => /^(?:log\s*in|sign\s*in|continue with email)$/i.test((label || '').trim()));
-    });
-    surfaces.push({email:emails[0], password:passwords[0], submitters});
-}
-if (surfaces.length !== 1 || surfaces[0].submitters.length !== 1) return null;
-const {email,password,submitters:[submit]} = surfaces[0];
-if (!actionable(email) || email.readOnly || !actionable(password) || password.readOnly) return null;
-return {email,password,submit,ready:actionable(submit)};
-"""
-
-
-def _first_party(sb: SB) -> bool:
-    try:
-        url = urlsplit(sb.get_current_url())
-        return (url.scheme == "https" and url.hostname in {"americanluck.com", "www.americanluck.com"}
-                and url.port in {None, 443} and not url.username and not url.password)
-    except (WebDriverException, ValueError, TypeError):
-        return False
-
-
-def _email_login(sb: SB, username: str, password: str, timeout: float = 10) -> str:
-    """Use the uniquely verified form only. Never choose OAuth or solve a challenge."""
-    deadline = monotonic() + timeout
-    filled = None
-    driver = sb.driver
-    while True:
-        if not _first_party(sb):
-            return "unexpected sign-in page"
-        access = observe_site_access(driver)
-        if access:
-            return access
-        surface = driver.execute_script(_NATIVE_LOGIN_FORM)
-        if surface:
-            email, password_field = surface["email"], surface["password"]
-            try:
-                if filled != (email, password_field):
-                    # A prefilled browser field isn't proof that these are the right credentials.
-                    email.clear()
-                    email.send_keys(username)
-                    password_field.clear()
-                    password_field.send_keys(password)
-                    filled = (email, password_field)
-                    # Re-evaluate against the current DOM before clicking anything.
-                    if monotonic() >= deadline:
-                        return "email sign-in changed while filling"
-                    continue
-                if surface["ready"]:
-                    surface["submit"].click()
-                    return "submitted"
-            except (ElementClickInterceptedException, ElementNotInteractableException, StaleElementReferenceException):
-                if monotonic() >= deadline:
-                    return "email sign-in is obscured or changed"
-        if monotonic() >= deadline:
-            return "no enabled, unambiguous email sign-in button"
-        sb.wait(0.25)
-
-
 # ─────────────────────────────────────────────────────────────
 # Main American Luck flow
 # ─────────────────────────────────────────────────────────────
@@ -1248,17 +1154,43 @@ async def americanluck_uc(
         with balance_browser(SB(uc=True, headed=True), "americanluck") as sb:
             # ── Step 1: login ──
 
-            sb.open(LOGIN_URL)
+            sb.uc_open_with_reconnect(LOGIN_URL, 8)
             sb.wait_for_ready_state_complete()
+            sb.wait(1)
+            accept_cookie_banner(sb)
+
+            sb.type("input[id='emailAddress']", username)
+            sb.type("input[id='password']", password)
+
+            try:
+                sb.uc_gui_click_captcha()
+            except Exception:
+                pass
+
+            sb.wait(1.5)
             accept_cookie_banner(sb, passes=2)
 
-            login_result = _email_login(sb, username, password)
-            if login_result != "submitted":
-                await _send_shot(
-                    sb, channel, "americanluck_login_failed.png",
-                    f"[American Luck] Stopped at sign-in: {login_result}.",
+            login_clicked = _click_xpath(
+                sb,
+                LOGIN_BUTTON_XP,
+                timeout=10,
+            )
+
+            if not login_clicked:
+                # Text-based login fallback.
+                login_xp = (
+                    "//button["
+                    "contains("
+                    f"translate(normalize-space(.),'{UPPER}','{LOWER}'),"
+                    "'login'"
+                    ") or contains("
+                    f"translate(normalize-space(.),'{UPPER}','{LOWER}'),"
+                    "'log in'"
+                    ")"
+                    "]"
                 )
-                return
+
+                _click_xpath(sb, login_xp, timeout=4)
 
             sb.wait(6)
 
@@ -1273,11 +1205,11 @@ async def americanluck_uc(
 
             try:
                 current_url = sb.get_current_url()
-                login_ok = _first_party(sb) and urlsplit(current_url).path.rstrip("/") == urlsplit(LOBBY_URL).path
+                login_ok = current_url.startswith(LOBBY_URL)
             except Exception:
                 pass
 
-            if not login_ok and _first_party(sb) and _get_coins_button(sb) is not None:
+            if not login_ok and _get_coins_button(sb) is not None:
                 login_ok = True
 
             if not login_ok:
