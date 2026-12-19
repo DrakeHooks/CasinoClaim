@@ -1,6 +1,6 @@
 # CasinoClaim / Reel Zappy
 # Original adapter contributed by WaterTrooper.
-# Login flow from Drake Hooks' Reel Zappy API (Casino Claim 3, v1.0.1).
+# WaterTrooper + Drake Hooks Reel Zappy API (Casino Claim 3, v1.0.1).
 import io
 import re
 from time import monotonic
