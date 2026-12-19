@@ -1514,8 +1514,15 @@ async def _run_yaycasino(channel):
     await yaycasino_uc(None, channel)
 
 
+async def _call_reelzappy(ctx, channel):
+    run = _get_api_callable("reelzappyAPI", "reelzappy_uc", allow_global_fallback=False)
+    if run is None:
+        raise RuntimeError("Reel Zappy failed to load; check the startup logs for reelzappyAPI.")
+    await run(ctx, channel)
+
+
 async def _run_reelzappy(channel):
-    await reelzappy_uc(None, channel)
+    await _call_reelzappy(None, channel)
 
 
 async def _run_luckyland(channel):
@@ -3355,7 +3362,7 @@ async def reelzappy_cmd(ctx):
     await _run_manual_casino_command(
         ctx,
         "Reel Zappy",
-        lambda pctx, channel: reelzappy_uc(pctx, channel),
+        _call_reelzappy,
     )
 
 
@@ -3729,7 +3736,7 @@ async def _debug_worker_flow(ctx, channel, key: str):
         "nolimitcoins": lambda: nolimitcoins_flow(ctx, driver, channel),
         "funrize": lambda: funrize_flow(ctx, driver, channel),
         "yaycasino": lambda: yaycasino_uc(ctx, channel),
-        "reelzappy": lambda: reelzappy_uc(ctx, channel),
+        "reelzappy": lambda: _call_reelzappy(ctx, channel),
         "globalpoker": lambda: global_poker(ctx, driver, channel),
         "jefebet": lambda: jefebet_casino(ctx, driver, channel),
         "smilescasino": lambda: smilescasino_casino(ctx, driver, channel),
