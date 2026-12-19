@@ -35,6 +35,18 @@ class SemanticRuntimeTests(unittest.TestCase):
                 host, path = wallet._hostname(url), wallet._wallet_lobby_path(url)
                 with self.subTest(site=site):
                     self.sink.reset_mock()
+                    if site == "reelzappy":
+                        # The new sister-site profile deliberately has no
+                        # generic account/redeemable recovery outside its
+                        # guarded browser run. Its dedicated DOM tests cover
+                        # the post-claim lobby return; this verifies dispatch.
+                        driver = Mock(current_url=url)
+                        with patch("sportzino_wallet.read_reelzappy_wallet",
+                                   return_value=(8.12, "ready")) as read:
+                            wallet.capture_balance(site, driver)
+                        read.assert_called_once_with(driver, allow_display_switch=True)
+                        self.sink.assert_called_once_with(site, balance=8.12)
+                        continue
                     on_lobby = False
                     visits = []
 
@@ -69,7 +81,7 @@ class SemanticRuntimeTests(unittest.TestCase):
                     wallet.capture_balance(site, driver)
                     self.sink.assert_called_once_with(site, balance=8.12, redeemable=1.75)
                     self.assertEqual(visits, [path])
-        self.assertEqual(len(SITE_ROWS), 39)
+        self.assertEqual(len(SITE_ROWS), 40)
         for row in CATALOG:
             if row["mode"] in {"tracker", "legacy"}:
                 self.sink.reset_mock()
