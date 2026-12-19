@@ -71,6 +71,8 @@ DASHBOARD_ORIGIN=http://127.0.0.1:8787
 
 </details>
 
+**Reel Zappy:** Save your email and password in the Reel Zappy row in the dashboard, or set `REELZAPPY=email:password` in the active `.env`. The 24-hour scheduler and `!reelzappy` use the same integration. The SC wallet is read from the signed-in lobby; a countdown is recorded only when labeled on the daily bonus card. If the site asks for human verification, the run stops without claiming.
+
 **Discord is optional.** Leave both Discord fields unset for a dashboard-only install. For Discord commands and notifications, [create a Discord bot](discordBot.md) and add both `DISCORD_TOKEN` and `DISCORD_CHANNEL` to the same file. An existing install with both values keeps using Discord unless you explicitly opt out. To disable Discord without deleting its settings, set `CASINOCLAIM_DASHBOARD_ONLY=1` and recreate the bot with the same Compose files.
 
 You can add supported casino credentials from the dashboard after signing in. Do not send the password, Discord token, or environment file in chat or commit them to Git.
@@ -134,7 +136,7 @@ Commands and aliases come from [`main.py`](main.py); a registered command is not
 | Jolly Sweeps | `!jollysweeps` | Auto · 24h | — | Daily bonus; check the account for the amount | [$100 / $50](https://sweepsgrail.com/casino/jollysweeps)† | Low | #17 · [B](https://sweepsgrail.com/casino/jollysweeps) · normal (145) |
 | Chip’n WIN | `!chipnwin` | Auto · 24h | ✓ | [Daily GC, SC and Crystals](https://chipnwin.com/promotions); Monday streak unlocks day-six reward; separate Crystal Wheel excluded | [$100](https://chipnwin.com/sweepstakes-rules) / [$50](https://sweepsgrail.com/casino/chipnwin)†; rules list a $100 prize floor | Low | #19 · [B](https://sweepsgrail.com/casino/chipnwin) · normal (336) |
 | Dara Casino | `!dara` | Auto · 24h | ✓ | [Free daily login reward](https://daracasino.com/blog/daily-login-bonus-rules-and-eligibility.html); timer and Special Coin wallet when visible. | [$100](https://sweepsgrail.com/casino/dara) / — | Low | #20 · [B](https://sweepsgrail.com/casino/dara) · normal (186) |
-| Reel Zappy | `!reelzappy` | Auto · 24h | — | [Progressive daily GC + SC streak](https://reelzappy.com/promotions/daily-login-bonus); amount varies | [$50](https://sweepsgrail.com/casino/reelzappy)† / —; [rules floor 50 SC](https://reelzappy.com/guide/how-to-redeem-sweeps-coins) | Low | #21 · [B](https://sweepsgrail.com/casino/reelzappy) · normal (182) |
+| Reel Zappy | `!reelzappy` | Auto · 24h | ✓ | [Progressive daily GC + SC streak](https://reelzappy.com/promotions/daily-login-bonus); amount varies | [$50](https://sweepsgrail.com/casino/reelzappy)† / —; [rules floor 50 SC](https://reelzappy.com/guide/how-to-redeem-sweeps-coins) | Low | #21 · [B](https://sweepsgrail.com/casino/reelzappy) · normal (182) |
 | Gains | `!gains` | Auto · 24h | — | **Peak #1** · [0.10–2.50 SC / 24h by VIP tier](https://gains.com/vip); Iron+ only; [daily-claim lifetime redemption cap $100](https://help.gains.com/en/articles/15384833-why-is-my-redemption-under-review) | [$100](https://help.gains.com/en/articles/15384834-redemption-limits) / — | — | — |
 | JefeBet | `!jefebet`<br>`!jefe`, `!jb` | Auto · 2h | ✓ | Six-hour bonus; check the account for the amount | [$100](https://blog.jefebet.com/jefebet-promo-code/) / — | — | — |
 | Jumbo88 | `!jumbo` | Auto · 8h | ✓ | [Daily spin](https://jumbo88.com/faq); reward varies. Timer from the [Daily Rewards streak](https://jumbo88.com/challenges). | [$100](https://jumbo88.com/contact-us) / — | — | — |

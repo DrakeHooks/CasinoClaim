@@ -55,7 +55,13 @@ class WalletSiteCoverageTests(unittest.TestCase):
                 # Private drivers need an explicit session checkpoint. Shared
                 # drivers also have the central navigation and post-run hooks.
                 if key in wallet._PRIVATE_BROWSERS:
-                    self.assertTrue(checkpoint)
+                    # Reel Zappy's stronger pre-store reader also checkpoints
+                    # the session (tested via its dedicated wallet fixture).
+                    specialized = key == "reelzappy" and any(
+                        isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+                        and c.func.id == "capture_reelzappy_header" for c in ast.walk(module)
+                    )
+                    self.assertTrue(checkpoint or specialized)
                 wrapper = [c for c in ast.walk(module) if isinstance(c, ast.Call)
                            and isinstance(c.func, ast.Name) and c.func.id == "balance_browser"
                            and isinstance(c.args[1], ast.Constant) and c.args[1].value == key]

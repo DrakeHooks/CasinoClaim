@@ -64,19 +64,19 @@ if(s) {
 """
 
 
-def first_party(url):
+def first_party(url, *, hosts=FIRST_PARTY):
     try:
         parts = urlsplit(url)
-        return (parts.scheme == "https" and parts.hostname in FIRST_PARTY and parts.port in (None, 443)
+        return (parts.scheme == "https" and parts.hostname in hosts and parts.port in (None, 443)
                 and parts.username is None and parts.password is None)
     except (ValueError, TypeError, AttributeError):
         return False
 
 
-def _safe_url(sb):
+def _safe_url(sb, hosts):
     try:
         url = sb.get_current_url()
-        if first_party(url) and not re.search(
+        if first_party(url, hosts=hosts) and not re.search(
             r"/(?:checkout|payments?|deposit|cashier|redeem|verify|verification|auth/callback|connect/authorize)(?:/|$)",
             urlsplit(url).path, re.I,
         ):
@@ -90,15 +90,15 @@ def _png(image):
     return isinstance(image, bytes) and len(image) > len(PNG) and image.startswith(PNG)
 
 
-def capture(sb):
+def capture(sb, *, hosts=FIRST_PARTY, site_label="American Luck"):
     """Never attach an external page, a checkout, or a frame with an unverified mask."""
     token = "_ccAmericanLuckShot" + uuid4().hex
-    url = _safe_url(sb)
+    url = _safe_url(sb, hosts)
     if not url:
         return None
 
     def masked():
-        return _safe_url(sb) == url and sb.execute_script(_MASK_ACTIVE, token) is True
+        return _safe_url(sb, hosts) == url and sb.execute_script(_MASK_ACTIVE, token) is True
 
     try:
         if sb.execute_script(_MASK, token) is not True or not masked():
@@ -114,7 +114,7 @@ def capture(sb):
         if _png(image) and masked():
             return image
     except Exception as error:
-        print(f"[American Luck] Screenshot capture failed: {type(error).__name__}")
+        print(f"[{site_label}] Screenshot capture failed: {type(error).__name__}")
     finally:
         try:
             sb.execute_script(_RESTORE, token)

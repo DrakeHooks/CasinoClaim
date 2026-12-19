@@ -1,4 +1,4 @@
-"""Read Sportzino's signed-in balance switcher without using the Coin Store."""
+"""Read an explicitly identified SC/GC switcher in a signed-in lobby header."""
 
 import time
 
@@ -7,10 +7,7 @@ from sportzino_rewards import REWARDS_DOM
 
 # Reuse the first-party/protected-surface check. All amount and mode evidence
 # then comes from a small signed-in header region, not store/body text.
-WALLET_DOM = (
-    "const rewardView = (function () {\n" + REWARDS_DOM + "\n});\nconst safety = rewardView('wallet-guard');\n"
-    + r"""
-if (safety?.stage !== 'wallet-safe') return {state:'protected'};
+_SWITCHER_CONTEXT = r"""
 if (!/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:(?:lobby|slots|games|casino(?:\/(?:lobby|slots|games))?|coin[-_]?store|free[-_]?rewards)\/?)?$/i.test(location.pathname))
     return {state:'fallback'};
 const normalize=value=>String(value||'').replace(/\s+/g,' ').trim();
@@ -24,10 +21,13 @@ const visible=el=>{
     }
     return true;
 };
+"""
+
+_SWITCHER_DOM = r"""
 const privateArea='footer,article,form,a,[role="dialog"],[aria-modal="true"],[role="alertdialog"],dialog,'+
     '[class*="promo" i],[class*="package" i],[class*="jackpot" i],[class*="payment" i],[class*="checkout" i]';
-const roots='header,nav,[role="banner"],[class*="header-auth" i],[data-sentry-component="HeaderAuth"],'+
-    '[data-sentry-component="BalanceSwitcher"],[data-testid="balance-switcher"]';
+const roots='header,nav,[role="banner"],[class*="header-auth" i],[data-sentry-component="HeaderAuth"]'+
+    (reelZappy ? '' : ',[data-sentry-component="BalanceSwitcher"],[data-testid="balance-switcher"]');
 const control='button,[role="button"],[role="switch"],[role="tab"],[role="radio"]';
 const container='[class*="balance-switcher" i],[data-sentry-component*="BalanceSwitcher" i],'+
     '[role="tablist"],[role="radiogroup"],[data-testid*="currency-switch" i]';
@@ -159,7 +159,7 @@ if(stage?.kind==='social-connect'){
 // React can render the switcher in a separate portal rather than under nav.
 // Discover native wrappers from both currency controls; never trust a loose
 // count-up elsewhere on the page, which might be a social reward or jackpot.
-if(stage?.stage==='lobby' || stage?.stage==='rewards'){
+if(!reelZappy && (stage?.stage==='lobby' || stage?.stage==='rewards')){
     for(const sc of query(document,exactButton).filter(el=>isSafe(el) && badgeKind(el)==='sc').slice(0,12)){
         let group=sc.parentElement;
         for(let i=0;group && i<4;i++,group=group.parentElement){
@@ -180,7 +180,9 @@ const pairs=[], solitary=new Map(), nativeSC=new Map();
 for(const root of all){
     const controls=query(root,control).slice(0,150).filter(isSafe);
     const signedIn=controls.some(el=>texts(el).some(t=>account.test(t))) ||
-        query(root,'a').slice(0,50).some(el=>visible(el) && texts(el).some(t=>account.test(t)));
+        query(root,'a').slice(0,50).some(el=>visible(el) && texts(el).some(t=>account.test(t))) ||
+        (reelZappy && query(root,'button.coin-store-button').some(el=>visible(el) && !el.closest(privateArea)));
+    if(reelZappy && !signedIn) continue;
     const sweep=controls.filter(el=>badgeKind(el)==='sc');
     const gold=controls.filter(el=>badgeKind(el)==='gc');
     for(const sc of sweep){
@@ -220,8 +222,9 @@ for(const root of all){
     // A compact responsive header can render only the selected button.
     if(signedIn && sweep.length===1 && !gold.length){
         const sc=sweep[0];
-        if(sc.matches(exactButton) && sc.querySelector('.balance-switcher-button-numbers') &&
-            selected(sc,sc.parentElement)===true) solitary.set(sc,markedNumber(sc));
+        const recognized=(sc.matches(exactButton) && sc.querySelector('.balance-switcher-button-numbers')) ||
+            (reelZappy && sc.closest(container));
+        if(recognized && selected(sc,sc.parentElement)===true) solitary.set(sc,markedNumber(sc));
     }
 }
 if(pairs.length>1 || nativeSC.size>1 || (!pairs.length && solitary.size>1)) return {state:'conflict'};
@@ -231,7 +234,9 @@ if(pairs.length===1){
     const button=row.active==='gc' ? row.sc : row.gc;
     // An overlaid or offscreen control can be observed but not changed.
     // Never use a generic toggle or click through an unknown dialog.
-    const overlay=stage?.stage==='promo' || stage?.stage==='inbox' || query(document,'[role="dialog"],[aria-modal="true"],dialog[open]').some(visible);
+    const overlay=stage?.stage==='promo' || stage?.stage==='inbox' ||
+        query(document,'[role="dialog"],[aria-modal="true"],dialog[open]'+
+            (reelZappy ? ',.app-dialog,[class*="retarget" i],[class*="popup-overlay" i],[class*="promo-modal" i]' : '')).some(visible);
     return {state:'ready',active:row.active,amount:row.value ?? null,
         switchable:!overlay && hit(button) ? button : null};
 }
@@ -245,15 +250,52 @@ if(solitary.size===1){
 }
 return {state:'fallback'};
 """
+
+WALLET_DOM = (
+    "const reelZappy=false; const rewardView=(function () {\n" + REWARDS_DOM
+    + "\n});\nif(rewardView('wallet-guard')?.stage!=='wallet-safe') return {state:'protected'};\n"
+    + _SWITCHER_CONTEXT + _SWITCHER_DOM
 )
+
+# Do not run Sportzino's rewards navigation or popup actions on its sister
+# site. Read only a verified Reel Zappy header and the ordinary SC/GC switcher.
+_REELZAPPY_GUARD = r"""
+if(location.protocol!=='https:' || (location.port && location.port!=='443') ||
+    !['reelzappy.com','www.reelzappy.com'].includes(location.hostname) ||
+    /\/(?:login|log-in|sign-?in|register|sign-?up|auth|checkout|payment|deposit|cashier|redeem|verify|verification|blocked|accessdenied|captcha)(?:\/|$)/i.test(location.pathname))
+    return {state:'protected'};
+const rewardView=()=>null;
+const reelZappy=true;
+"""
+_REELZAPPY_PAGE_GUARD = r"""
+const protectedSurface='input[type="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-" i],'+
+    '#challenge-form,iframe[title*="verify" i],iframe[title*="captcha" i],iframe[title*="challenge" i],'+
+    'iframe[src*="challenges.cloudflare.com" i],iframe[src*="hcaptcha.com" i],iframe[src*="/recaptcha/api2/anchor" i],'+
+    '[data-testid="checkout-modal"],[data-testid="payment-modal"]';
+const requiredText=/\b(?:verify (?:that )?you are human|verify your (?:identity|location|age|account)|order summary|payment (?:method|details)|responsible (?:play|gaming)|self.exclusion|reality check|access denied|(?:identity|location|age|account|security) verification|sorry, you (?:have been|are) blocked|session (?:has )?expired)\b/i;
+if(/^(?:just a moment|access denied|403 forbidden|security verification|request blocked)\b/i.test(document.title) ||
+    query(document,protectedSurface).some(visible) ||
+    query(document,'h1,h2,[role="alert"],[role="dialog"],[aria-modal="true"],dialog[open],.app-dialog').some(
+        el=>visible(el) && requiredText.test(word(el).slice(0,2000)))) return {state:'protected'};
+"""
+
+REELZAPPY_WALLET_DOM = _REELZAPPY_GUARD + _SWITCHER_CONTEXT + _REELZAPPY_PAGE_GUARD + _SWITCHER_DOM
 
 
 def read_sportzino_wallet(driver, *, allow_display_switch=False, pause=time.sleep):
     """Return a stable header SC total, never a placeholder, price, or GC."""
+    return _read_switcher_wallet(driver, WALLET_DOM, allow_display_switch=allow_display_switch, pause=pause)
 
+
+def read_reelzappy_wallet(driver, *, allow_display_switch=False, pause=time.sleep):
+    """Read the visible Reel Zappy header using its own origin and access guard."""
+    return _read_switcher_wallet(driver, REELZAPPY_WALLET_DOM, allow_display_switch=allow_display_switch, pause=pause)
+
+
+def _read_switcher_wallet(driver, script, *, allow_display_switch, pause):
     def observe():
         try:
-            payload = driver.execute_script(WALLET_DOM)
+            payload = driver.execute_script(script)
         except Exception:
             return {}
         return payload if isinstance(payload, dict) else {}

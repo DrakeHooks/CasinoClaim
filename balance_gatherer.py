@@ -29,7 +29,7 @@ _wallet_run = ContextVar("wallet_run", default=None)
 # Different site names used in Discord are not different wallets.
 _COMMAND_KEYS = {"fortunewins": "fortunecoins", "zulacasino": "zula", "luckyparty": "luckparty"}
 _PRIVATE_BROWSERS = frozenset({
-    "americanluck", "dara", "fortunecoins", "luckparty", "modo", "sportzino", "spree",
+    "americanluck", "dara", "fortunecoins", "luckparty", "modo", "reelzappy", "sportzino", "spree",
     "winbonanza", "yaycasino", "zula",
 })
 
@@ -1191,7 +1191,7 @@ def configure_claim_countdown_sink(sink):
 def record_claim_countdown(site, value, *, kind="unlock"):
     """Save a normalized timer from an explicitly supported casino module."""
     sink = _claim_countdown_sink
-    if not sink or site not in {"yaycasino", "funrize", "scarletsands", "rollingriches", "taofortune", "stormrush", "sweepico", "cashoomo"}:
+    if not sink or site not in {"yaycasino", "funrize", "scarletsands", "rollingriches", "taofortune", "stormrush", "sweepico", "cashoomo", "reelzappy"}:
         return
     if kind != "unlock" and (kind != "expiry" or site != "funrize"):
         return
@@ -1242,6 +1242,7 @@ class _RunCheckpoint:
     session_seen_at: float | None = None
     post_claim: bool = False
     saved_sportzino_balance: float | None = None
+    saved_reelzappy_balance: float | None = None
 
 
 # The regular scan stops at any checkout copy. This separate preflight
@@ -1257,7 +1258,8 @@ if (signedOut || typeof lobby !== 'string' ||
 const path = location.pathname.replace(/\/+$/, '') || '/';
 const isLobby = path===lobby || (expected==='yaycasino.com' && [path,lobby].every(p=>p==='/' || p==='/lobby'));
 const storeShell = '[data-sentry-component="CoinStoreDialog"],[data-testid="coin-store-modal"],.new-coin-store-dialog,.coin-store-modal' +
-    (expected==='sportzino.com' ? ',[data-sentry-component="CoinStoreModal"],.coin-store,.coin-store-content' : '');
+    (expected==='sportzino.com' ? ',[data-sentry-component="CoinStoreModal"],.coin-store,.coin-store-content' : '') +
+    (expected==='reelzappy.com' ? ',.app-dialog' : '');
 const layers = nodes(document, modalSelector + ',' + storeShell).slice(0,45).filter(visible);
 const stop = /\b(?:verify|verification|captcha|access denied|restricted account|unavailable in your (?:region|location)|checking your browser|authenticat(?:e|ion)|security check|session (?:has )?expired|log in|sign in|responsible (?:gaming|play)|reality check|self.exclusion|deposit limit|geolocation|order summary|billing address|payment (?:method|details|pending|processing)|card number|confirm (?:your |a )?(?:payment|purchase|redeem|redemption|withdrawal))\b/i;
 const checkout = '[data-testid*="payment" i],[data-testid*="checkout" i]:not(button,a,[role="button"]),' +
@@ -1274,7 +1276,7 @@ const dailyLayer = el => el.matches(rewardMark) || nodes(el,rewardMark).slice(0,
         (nodes(el,'button,[role="button"]').slice(0,60).some(btn=>visible(btn) &&
             /^(?:collect|claim)(?: (?:daily )?(?:bonus|rewards?|prize))?[!.]?$/i.test(name(btn))) ||
         /\b(?:already (?:claimed|collected)|(?:bonus|reward|prize) (?:claimed|collected)|successfully (?:claimed|collected)|next daily|available in|come back tomorrow)\b/i.test(text(el).slice(0,1600))));
-const storeLayer = el => ['yaycasino.com','winbonanza.com','sportzino.com'].includes(expected) &&
+const storeLayer = el => ['yaycasino.com','winbonanza.com','sportzino.com','reelzappy.com'].includes(expected) &&
     (expected!=='yaycasino.com' || !unsafeModal) && el.matches(storeShell) &&
     ([name(el),...nodes(el,'h1,h2,h3,[role="heading"]').slice(0,18).filter(visible).map(text)]
         .some(value=>/^(?:coin store|free coins|daily rewards|claim free rewards)$/i.test(value)) ||
@@ -1285,6 +1287,8 @@ const memberHeader = 'header,nav,[role="banner"],[data-sentry-component="HeaderA
 const yayPair = (()=>{ __YAY_PAIR__ })();
 const account = signedIn || yayPair?.session || nodes(document, memberHeader).slice(0,28).some(root=>visible(root) &&
     nodes(root,'button,a,[role="button"]').slice(0,130).some(el=>visible(el) && /^(?:inbox|my profile|my account)$/i.test(name(el)))) ||
+    (expected==='reelzappy.com' && path===lobby && nodes(document, memberHeader).slice(0,28).some(root=>
+        visible(root) && nodes(root,'button.coin-store-button').some(visible))) ||
     (expected==='winbonanza.com' && path===lobby &&
         visibleOne('button[data-testid="coin-store-entry"],button.coin-store-button') &&
         visibleOne('[data-testid*="avatar" i],.FCButtonSection,.FCDropDown'));
@@ -1858,6 +1862,50 @@ def capture_sportzino_header(browser):
         LOG.debug("[Balances] Sportzino pre-claim observation skipped (%s)", type(error).__name__)
 
 
+def _capture_reelzappy_wallet(driver, *, checkpoint=None, before_claim=False):
+    """Use only authenticated Reel Zappy SC header evidence, not generic page numbers."""
+    from sportzino_wallet import read_reelzappy_wallet
+
+    sink = _sink
+    if sink is None:
+        return "fallback"
+    amount, state = read_reelzappy_wallet(driver, allow_display_switch=True)
+    if state in {"protected", "conflict"}:
+        _emit_wallet_event("wallet_protected" if state == "protected" else "wallet_conflicting", "reelzappy")
+        return state
+    values = _valid_amounts({"balance": amount})
+    if "balance" not in values:
+        return "fallback"
+    amount = values["balance"]
+    if checkpoint is not None and checkpoint.saved_reelzappy_balance == amount:
+        _emit_wallet_event("wallet_reelzappy_unchanged", "reelzappy")
+    elif sink("reelzappy", balance=amount) is False:
+        _emit_wallet_event("wallet_not_tracked", "reelzappy")
+    else:
+        if checkpoint is not None:
+            checkpoint.saved_reelzappy_balance = amount
+            checkpoint.session_seen_at = time.monotonic()
+        _emit_wallet_event("wallet_reelzappy_before" if before_claim else "wallet_reelzappy_after", "reelzappy")
+    return "ready"
+
+
+def capture_reelzappy_header(browser):
+    """Take a bounded pre-claim SC observation only in this Reel Zappy browser."""
+    run = _wallet_run.get()
+    if (_sink is None or "reelzappy" not in _sources or run is None or
+            run.site != "reelzappy" or run.browser is not browser or run.post_claim):
+        return
+    # Independent signed-in marker enables one post-claim lobby recovery,
+    # even if the pre-claim amount is unavailable.
+    checkpoint_wallet("reelzappy", browser)
+    try:
+        if _capture_reelzappy_wallet(browser.driver, checkpoint=run, before_claim=True) == "fallback":
+            _emit_wallet_event("wallet_reelzappy_header_missing", "reelzappy")
+    except Exception as error:
+        _emit_wallet_event("wallet_read_error", "reelzappy")
+        LOG.debug("[Balances] Reel Zappy pre-claim observation skipped (%s)", type(error).__name__)
+
+
 def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None):
     lobby = _sources.get(site)
     sink = _sink
@@ -1907,6 +1955,21 @@ def capture_balance(site, driver, *, allow_display_switch=False, checkpoint=None
                 _emit_wallet_event("wallet_protected" if state == "protected" else "wallet_conflicting", site)
                 return
         if site == "sportzino" and _capture_sportzino_wallet(driver, checkpoint=checkpoint) != "fallback":
+            return
+        if site == "reelzappy":
+            state = _capture_reelzappy_wallet(driver, checkpoint=checkpoint)
+            if state != "fallback":
+                return
+            if checkpoint is not None and checkpoint.post_claim:
+                prepared = _prepare_post_claim_wallet(site, driver, lobby, checkpoint)
+                if prepared is not True:
+                    if prepared is False:
+                        _emit_wallet_event("wallet_protected", site)
+                    return
+                if _capture_reelzappy_wallet(driver, checkpoint=checkpoint) != "fallback":
+                    return
+            # No page-wide or currency-ambiguous fallback for a new sister site.
+            _emit_wallet_event("wallet_reelzappy_header_missing", site)
             return
         if checkpoint is not None and checkpoint.post_claim:
             prepared = _prepare_post_claim_wallet(site, driver, lobby, checkpoint)
