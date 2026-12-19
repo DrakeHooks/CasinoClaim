@@ -1553,8 +1553,17 @@ async def _run_spinquest(channel):
     await spinquest_flow(None, driver, channel)
 
 
+async def _call_americanluck(ctx, channel):
+    run = _get_api_callable("americanluckAPI", "americanluck_uc", allow_global_fallback=False)
+    if run is None:
+        # The loader records the underlying traceback at startup; don't leak
+        # it to Discord or turn an import failure into an undefined name.
+        raise RuntimeError("American Luck failed to load; check the startup logs for americanluckAPI.")
+    await run(ctx, channel)
+
+
 async def _run_americanluck(channel):
-    await americanluck_uc(None, channel)
+    await _call_americanluck(None, channel)
 
 
 async def _run_fortunecoins(channel):
@@ -3566,7 +3575,7 @@ async def americanluck_cmd(ctx):
     await _run_manual_casino_command(
         ctx,
         "American Luck",
-        lambda pctx, channel: americanluck_uc(pctx, channel),
+        _call_americanluck,
     )
 
 
@@ -3742,7 +3751,7 @@ async def _debug_worker_flow(ctx, channel, key: str):
         "sweepico": lambda: sweepico_casino(ctx, driver, channel),
         "sweepshark": lambda: sweepshark_casino(ctx, driver, channel),
         "crowncoins": lambda: crowncoins_casino(driver, _bot(), ctx, channel),
-        "americanluck": lambda: americanluck_uc(ctx, channel),
+        "americanluck": lambda: _call_americanluck(ctx, channel),
         "rollingriches": lambda: rolling_riches_casino(ctx, driver, channel),
         "luckyland": lambda: luckyland_uc(ctx, channel),
         "stake": lambda: stake_claim(driver, _bot(), ctx, channel),

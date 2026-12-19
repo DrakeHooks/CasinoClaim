@@ -38,17 +38,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
-      - name: Login to Docker Hub
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_PASSWORD }}
-
-      - name: Build and push
+      - name: Build image for local verification
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
-          push: true
+          load: true
+          push: false
           # If you don't need ARM yet, set to linux/amd64
           platforms: linux/amd64
           tags: |
@@ -61,21 +56,36 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Smoke-test the private live viewer in the built image
+      - name: Smoke-test site startup and the private live viewer
         shell: bash
         timeout-minutes: 3
         env:
           IMAGE: drakehooks/casinoclaim:${{ steps.vars.outputs.SHORT_SHA }}
         run: |
           set -euo pipefail
-          docker pull "$IMAGE"
           container=$(docker run -d --network none \
+            -e CASINOCLAIM_DASHBOARD_ONLY=1 \
             -e DASHBOARD_LIVE_VIEW=0 \
             -e DASHBOARD_ORIGIN=http://127.0.0.1:8787 \
             -e DASHBOARD_PASSWORD=fixture-only-private-viewer \
             "$IMAGE")
           trap 'docker rm -f "$container" >/dev/null' EXIT
-          if ! docker exec -i "$container" /venv/bin/python - < tests/smoke_dashboard_live_view.py; then
+          if ! docker exec -i "$container" /venv/bin/python - < tests/smoke_dashboard_live_view.py ||
+             ! docker exec -i "$container" /venv/bin/python - < tests/smoke_site_imports.py; then
             docker logs --tail 60 "$container"
             exit 1
           fi
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+
+      - name: Publish the verified image
+        env:
+          RELEASE_TAG: ${{ steps.vars.outputs.TAG }}
+          SHORT_SHA: ${{ steps.vars.outputs.SHORT_SHA }}
+        run: |
+          docker push "drakehooks/casinoclaim:$SHORT_SHA"
+          docker push "drakehooks/casinoclaim:$RELEASE_TAG"
