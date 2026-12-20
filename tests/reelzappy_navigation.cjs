@@ -278,3 +278,75 @@ console.log('SC/GC display, overlay and conflicting balance checks passed')
 document.children=[new Element('header','SC 17.25 Get Coins',new Element('output','SC 17.25'),btn('Get Coins'))]
 assert.equal(observe().amount,17.25)
 assert.equal(observe().switchable,null)
+
+// RzCurrencySwitch uses one binary toggle, with a separate amount and add button.
+const rzNode=(tag,cls,copy,...kids)=>{
+    const node=new Element(tag,copy,...kids)
+    node.classList.push('rz-currency-switch__'+cls)
+    return node
+}
+const toggle=rzNode('button','toggle','')
+const currencyCode=rzNode('span','code','SC')
+const total=rzNode('span','amount','50.71',new Element('span','50.71'))
+const balance=rzNode('button','balance','SC 50.71',currencyCode,total)
+const plus=rzNode('button','add','+')
+plus['aria-label']='Get coins'
+const nativeGroup=new Element('div','SC 50.71 +',toggle,balance,plus)
+const nav=new Element('nav','SC 50.71 + Get Coins',nativeGroup,btn('Get Coins'))
+document.children=[nav,btn('Accept All'),new Element('div','Free SC 0.50')]
+const mode=sc=>{
+    nativeGroup.classList=['rz-currency-switch',sc?'rz-currency-switch--sc':'rz-currency-switch--gc']
+    toggle['aria-checked']=String(sc)
+    toggle['aria-label']=sc?'Sweeps Coins. Switch to Gold Coins':'Gold Coins. Switch to Sweeps Coins'
+    currencyCode.innerText=currencyCode['data-text']=sc?'SC':'GC'
+    balance['aria-label']=sc?'Sweeps Coins balance':'Gold Coins balance'
+    total.innerText=total.children[0].innerText=sc?'50.71':'250,000'
+    balance.innerText=currencyCode.innerText+' '+total.innerText
+}
+mode(true)
+document.elementFromPoint=()=>toggle
+assert.equal(observe().amount,50.71)
+assert.equal(observe().switchable,toggle)
+nativeGroup.children.reverse()
+assert.equal(observe().amount,50.71)
+total.innerText=''
+assert.equal(observe().amount,50.71,'inner amount span')
+mode(true)
+total.classList=[]
+assert.equal(observe().amount,50.71,'renamed amount wrapper')
+total.classList=['rz-currency-switch__amount']
+toggle['aria-checked']='false'
+assert.equal(observe().state,'fallback','transitioning')
+mode(false)
+assert.equal(observe().amount,null)
+assert.equal(observe().switchable,toggle)
+document.elementFromPoint=()=>plus
+assert.equal(observe().switchable,null)
+document.elementFromPoint=()=>toggle
+promo.innerText="Spin Storm Challenge"
+document.children.push(promo)
+assert.equal(observe().switchable,null)
+mode(true)
+assert.equal(observe().amount,50.71,'passive SC read behind promotion')
+assert.equal(observe().switchable,null)
+document.children.pop()
+const otherGroup=new Element("div","SC 12.00"); otherGroup.classList=["rz-currency-switch"]
+document.children.push(new Element("nav","SC 12.00",otherGroup))
+assert.equal(observe().state,'conflict')
+document.children.pop()
+toggle['aria-label']='Get coins'
+assert.equal(observe().switchable,null)
+mode(true)
+document.children.push(new Element('input[type="password"]',''))
+assert.equal(observe().state,'protected')
+console.log('Native Reel Zappy wallet, amount fallbacks, transitions, overlays and guards passed')
+document.children.pop()
+nativeGroup.classList=[]
+balance.classList=[]
+assert.equal(observe().amount,50.71,'recover group and balance from the nested amount')
+mode(false)
+document.children.push(new Element('.popup','We value your privacy Manage Cookies Accept All'))
+assert.equal(observe().switchable,toggle)
+document.elementFromPoint=()=>document.children.at(-1)
+assert.equal(observe().switchable,null,'cookie banner covering switch')
+console.log('Renamed wrappers and nonblocking cookie banner passed')

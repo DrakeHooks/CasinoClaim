@@ -277,7 +277,14 @@ async def reelzappy_uc(ctx, channel: discord.abc.Messageable):
                     # Preserve proof before exposing the header to balance_browser on exit.
                     if status == CLAIMED and image:
                         try:
-                            if _click(_probe(sb, "close-receipt")):
+                            # A late promotion can cover the receipt. Re-evaluate
+                            # the topmost reachable X after each transition.
+                            for _ in range(5):
+                                if _click(_probe(sb, "close-receipt")):
+                                    sb.wait(0.4)
+                                    break
+                                if not _click(_probe(sb, "dismiss")):
+                                    break
                                 sb.wait(0.4)
                         except Exception as error:
                             print(f"[Reel Zappy] Receipt close skipped ({type(error).__name__}).")

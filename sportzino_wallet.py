@@ -178,6 +178,88 @@ const signOut=/^(?:log in|login|sign in|sign up|register|join now)$/i;
 const account=/^(?:coin store|inbox|my account|profile|account menu|logout|log out|sign out|open account)$/i;
 if(all.some(root=>query(root,control+',a').slice(0,100).some(el=>visible(el) && texts(el).some(t=>signOut.test(t)))))
     return {state:'protected'};
+// Reel Zappy has one binary switch, a readout and a separate purchase button.
+// Never select by button index. The toggle label names BOTH currencies.
+if(reelZappy){
+    const overlays=dialogsForWallet();
+    const native='.rz-currency-switch,[data-sentry-component="RzCurrencySwitch"]';
+    const candidates=new Set(query(document,native+',[role="group"][aria-label="Wallet" i]'));
+    // A renamed outer wrapper can still be identified from its amount and switch.
+    for(const field of query(document,'.rz-currency-switch__amount').filter(visible)){
+        const parent=field.closest('button')?.parentElement;
+        if(parent && !field.closest(native) && parent.querySelector('.rz-currency-switch__toggle'))
+            candidates.add(parent);
+    }
+    const groups=[...candidates].filter(g=>visible(g) && g.closest(roots) &&
+        (g.matches(native) || g.querySelector('button[role="switch"],.rz-currency-switch__toggle')) &&
+        !g.closest(privateArea+',.app-dialog,.free-reward-card') && g.getBoundingClientRect().top<160);
+    if(groups.length>1) return {state:'conflict'};
+    if(groups.length===1){
+        const g=groups[0];
+        const toggles=query(g,'.rz-currency-switch__toggle,button[role="switch"]').filter(visible);
+        const balances=query(g,'button').filter(b=>visible(b) &&
+            (b.matches('.rz-currency-switch__balance,button[aria-label$=" balance" i]') ||
+             b.querySelector('.rz-currency-switch__amount')));
+        if(toggles.length>1 || balances.length>1) return {state:'conflict'};
+        const toggle=toggles[0], balance=balances[0];
+        if(!balance || balance===toggle || balance.closest('form,a') || danger.test(texts(balance).join(' ')))
+            return {state:'fallback'};
+        const modes=new Set();
+        const add=raw=>{
+            const value=modeText(normalize(raw));
+            if(value) modes.add(value);
+        };
+        if(g.matches('.rz-currency-switch--sc')) modes.add('sc');
+        if(g.matches('.rz-currency-switch--gc')) modes.add('gc');
+        add(normalize(balance.getAttribute('aria-label')).replace(/ balance$/i,''));
+        add(balance.getAttribute('data-currency'));
+        for(const code of query(balance,'.rz-currency-switch__code,[data-text]').filter(visible)){
+            add(code.getAttribute('data-text'));
+            add(word(code));
+        }
+        const full=word(balance).match(/^(SC|GC)\s*([\d,. ]+)$/i);
+        if(full) add(full[1]);
+        // Ignore intermediate React frames until the readout and switch agree.
+        if(modes.size!==1) return {state:'fallback'};
+        const active=[...modes][0];
+        const checked=toggle?.getAttribute('aria-checked');
+        const label=normalize(toggle?.getAttribute('aria-label'));
+        const hint=label.split(/[.,]?\s*switch to\s+/i);
+        const current=modeText(hint[0]), next=modeText(hint[1] || '');
+        if((checked==='true' && active!=='sc') || (checked==='false' && active!=='gc') ||
+            (current && current!==active) || next===active) return {state:'fallback'};
+        const safeToggle=toggle && toggle.matches('button') && toggle!==balance &&
+            !toggle.matches('.rz-currency-switch__add') && !toggle.form && isSafe(toggle) &&
+            !/\b(?:get|add|shop|store|connect|subscribe)\b/i.test(texts(toggle).join(' ')) &&
+            (toggle.matches('.rz-currency-switch__toggle') || (current && next)) &&
+            (checked==='true' || checked==='false' || (current && next));
+        if(overlays && active==='gc') return {state:'fallback',switchable:null,overlay:true};
+        const switchable=!overlays && safeToggle && hit(toggle) ? toggle : null;
+        let amount=null;
+        if(active==='sc' && !balance.closest(placeholder)){
+            const counters=query(balance,'.rz-currency-switch__amount').filter(n=>visible(n) && !n.closest(placeholder));
+            const values=new Set();
+            for(const n of counters){
+                if(n.querySelector(placeholder)) continue;
+                const value=parsed(word(n));
+                if(value!==null) values.add(value);
+                else {
+                    const leaves=query(n,'span,output').filter(part=>visible(part) && !part.children.length);
+                    if(leaves.length===1 && parsed(word(leaves[0]))!==null) values.add(parsed(word(leaves[0])));
+                }
+            }
+            if(!counters.length && !balance.querySelector(placeholder+',.rz-currency-switch__amount')){
+                // Renamed wrapper: require a single numeric total inside the balance button.
+                const value=parsed(full ? full[2] : word(balance));
+                if(value!==null) values.add(value);
+            }
+            if(values.size>1) return {state:'conflict'};
+            amount=[...values][0] ?? null;
+        }
+        return {state:'ready',active,amount,switchable,overlay:overlays};
+    }
+    if(overlays) return {state:'fallback',switchable:null,overlay:true};
+}
 // Reel Zappy can put the live label and total beside both currency tabs.
 // Require an explicit matching unit in a compact wallet, outside either tab.
 const sharedDisplay=(group,sc,gc)=>{
@@ -307,6 +389,16 @@ if(location.protocol!=='https:' || (location.port && location.port!=='443') ||
     return {state:'protected'};
 const rewardView=()=>null;
 const reelZappy=true;
+const dialogsForWallet=()=>query(document,'[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open],'+
+    '.app-dialog,.dialog-modal,.rag-popup,.modal,.popup,.daily-bonus-popup,.daily-bonus-modal,.challenge-modal,'+
+    '.coin-store-modal,.coin-store-dialog,[class*="retarget" i],[class*="popup-overlay" i],[class*="promo-modal" i]').some(el=>{
+        if(!visible(el)) return false;
+        // Leave a non-modal cookie banner alone. The toggle still has to pass hit testing.
+        const banner=el.getAttribute('aria-modal')!=='true' && !el.matches('dialog[open]') &&
+            /\b(?:we value your privacy|cookie preferences|we use cookies)\b/i.test(word(el)) &&
+            /\b(?:manage cookies|accept all|reject all)\b/i.test(word(el));
+        return !banner;
+    });
 """
 _REELZAPPY_PAGE_GUARD = r"""
 const protectedSurface='input[type="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-" i],'+
@@ -316,7 +408,7 @@ const protectedSurface='input[type="password"],input[autocomplete="one-time-code
 const requiredText=/\b(?:verify (?:that )?you are human|verify your (?:identity|location|age|account)|order summary|payment (?:method|details)|responsible (?:play|gaming)|self.exclusion|reality check|access denied|(?:identity|location|age|account|security) verification|sorry, you (?:have been|are) blocked|session (?:has )?expired)\b/i;
 if(/^(?:just a moment|access denied|403 forbidden|security verification|request blocked)\b/i.test(document.title) ||
     query(document,protectedSurface).some(visible) ||
-    query(document,'h1,h2,[role="alert"],[role="dialog"],[aria-modal="true"],dialog[open],.app-dialog').some(
+    query(document,'h1,h2,[role="alert"],[role="dialog"],[aria-modal="true"],dialog[open],.app-dialog,.modal,.popup,[role="alertdialog"]').some(
         el=>visible(el) && requiredText.test(word(el).slice(0,2000)))) return {state:'protected'};
 """
 
@@ -341,19 +433,42 @@ def _read_switcher_wallet(driver, script, *, allow_display_switch, pause):
             return {}
         return payload if isinstance(payload, dict) else {}
 
+    def clear_promotion():
+        # Reuse the claim adapter's scoped X detection. No CTA, store or consent clicks.
+        nonlocal dismissals
+        if not allow_display_switch or dismissals >= 5:
+            return False
+        from reelzappy_dom import REELZAPPY_DOM
+        try:
+            close = driver.execute_script(REELZAPPY_DOM, "dismiss")
+            if not callable(getattr(close, "click", None)):
+                return False
+            dismissals += 1
+            close.click()
+            return True
+        except Exception:
+            return False
+
     last = None
     streak = 0
     switched = False
-    settle_until = 0
     dismissals = 0
     try:
-        for attempt in range(15):
+        reel = script is REELZAPPY_WALLET_DOM
+        for attempt in range(24 if reel else 15):
             if attempt:
                 pause(0.22)
             reading = observe()
             state = reading.get("state")
             if state in {"protected", "conflict"}:
                 return None, state
+            if reel and state == "fallback" and reading.get("overlay"):
+                last, streak = None, 0
+                if clear_promotion():
+                    pause(0.18)
+                elif not allow_display_switch or attempt >= 5:
+                    return None, "fallback"
+                continue
             if state == "social-overlay":
                 if not allow_display_switch:
                     return None, state
@@ -372,8 +487,6 @@ def _read_switcher_wallet(driver, script, *, allow_display_switch, pause):
                 except Exception:
                     return None, "fallback"
                 switched = True
-                if script is REELZAPPY_WALLET_DOM:
-                    settle_until = attempt + 5
                 last, streak = None, 0
                 continue
             value = reading.get("amount")
@@ -384,17 +497,28 @@ def _read_switcher_wallet(driver, script, *, allow_display_switch, pause):
                 continue
             streak = streak + 1 if value == last else 1
             last = value
-            # As on Zula, allow a delayed GC counter to finish changing to SC.
-            if attempt < settle_until:
-                continue
-            if streak >= (3 if switched else 2):
+            # Require a full run of stable SC samples. Time spent handling a
+            # popup or waiting for the GC label to change cannot count.
+            required = (5 if reel else 3) if switched else 2
+            if streak >= required:
                 return value, "ready"
         return None, "social-overlay" if state == "social-overlay" else "fallback"
     finally:
         if switched:
-            reading = observe()
-            if reading.get("state") == "ready" and reading.get("active") == "sc" and reading.get("switchable") is not None:
-                try:
-                    reading["switchable"].click()
-                except Exception:
-                    pass
+            # Reacquire a freshly rendered toggle after each overlay. A binary
+            # switch must never be clicked twice when the first click is delayed.
+            for attempt in range(6 if reel else 1):
+                if attempt:
+                    pause(0.22)
+                reading = observe()
+                if reading.get("state") in {"protected", "conflict"} or reading.get("active") == "gc":
+                    break
+                if reel and reading.get("overlay"):
+                    clear_promotion()
+                    continue
+                if reading.get("state") == "ready" and reading.get("active") == "sc" and reading.get("switchable") is not None:
+                    try:
+                        reading["switchable"].click()
+                    except Exception:
+                        pass
+                    break
