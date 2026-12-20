@@ -163,8 +163,9 @@ def _run(sb, username, password, evidence):
 
     opened = _click(_probe(sb, "store"))
     reopened = False
-    interrupted = False
     quiet = 0
+    opened_at = monotonic()
+    reason = "Get Coins was not reachable in the lobby."
     deadline = monotonic() + 20
     while monotonic() < deadline:
         # A new campaign can cover an already mounted Daily Bonus card.
@@ -172,7 +173,7 @@ def _run(sb, username, password, evidence):
         if _blocked(popup):
             return UNVERIFIED, f"Daily Bonus stopped: {_blocked(popup)}.", None
         if _click(popup):
-            interrupted = opened
+            reason = "A popup was still covering the lobby or store."
             quiet = 0
             sb.wait(0.5)
             continue
@@ -182,6 +183,7 @@ def _run(sb, username, password, evidence):
         if isinstance(state, dict) and state.get("locked"):
             return UNAVAILABLE, "The Daily Bonus card is explicitly locked.", _timer(state.get("timer"))
         if isinstance(state, dict) and state.get("daily"):
+            reason = "The Daily Bonus card appeared, but Collect was not uniquely reachable."
             _probe(sb, "focus")
             evidence.checkpoint(sb)
             before = _probe(sb, "receipts")
@@ -195,17 +197,27 @@ def _run(sb, username, password, evidence):
                 except (StaleElementReferenceException, ElementClickInterceptedException, ElementNotInteractableException):
                     return UNVERIFIED, "The verified Daily Bonus click was interrupted.", None
                 break
+        elif isinstance(state, dict) and state.get("notice"):
+            reason = "The Daily Bonus reminder is still open. No safe close button was reachable."
+            quiet = 0
+        elif isinstance(state, dict) and state.get("store"):
+            reason = "The Coin Store opened, but no unique Daily Bonus card was found."
+            quiet = 0
         else:
-            # A late promo may intercept or cancel the initial store click.
+            # Re-query the lobby after each dismissal. Retry a lost opening
+            # once, only if Get Coins remains exposed and no store appeared.
             quiet += 1
-            if quiet >= 2 and (not opened or (interrupted and not reopened)):
+            reason = ("Get Coins was clicked, but the Coin Store did not appear." if opened
+                      else "No unique, reachable Get Coins button was found.")
+            if quiet >= 2 and (not opened or (not reopened and monotonic() - opened_at >= 4)):
                 if _click(_probe(sb, "store")):
                     reopened = opened
                     opened = True
-                    interrupted = False
+                    opened_at = monotonic()
+                    quiet = 0
         sb.wait(0.4)
     else:
-        return UNVERIFIED, "No unique, reachable Daily Bonus Collect was found.", None
+        return UNVERIFIED, reason, None
 
     deadline = monotonic() + 15
     locked = 0

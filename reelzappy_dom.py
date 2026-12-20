@@ -50,12 +50,27 @@ if (stage==='login'){
 if(all(document,'input[type=password]').some(visible))
     return stage==='signed-in' ? null : {blocked:'the login page is visible'};
 const controls='button,[role=button]';
+// The lobby reminder advertises the reward but is not the store or a receipt.
+const noticeCopy=copy=>/\b(?:your )?daily (?:login )?(?:bonus|reward) is ready\b/i.test(copy) &&
+    /\b(?:go to (?:the )?coins? store|uncover and collect your reward)\b/i.test(copy);
+const notice=el=>noticeCopy(text(el)) &&
+    !/\b(?:claimed|collected|congratulations|received|awarded|already|unavailable)\b/i.test(text(el)) &&
+    !all(el,controls+',a').some(btn=>visible(btn) && labels(btn).some(t=>/^(?:claim|collect|buy|purchase|pay)\b/i.test(t)));
 const named=el=>all(el,'h1,h2,h3,h4,[role=heading],[class*="title" i],[aria-label]').some(n=>
     visible(n) && !n.closest(controls+',a') &&
-    labels(n).some(t=>/^(?:coin store|claim free rewards|free rewards)$/i.test(t)));
-const stores=layers.concat(all(document,'.free-coin-dialog,.new-coin-store-dialog,.coin-store,[data-testid="coin-store"],[data-sentry-component="CoinStoreDialog"]'))
-    .filter((el,i,items)=>items.indexOf(el)===i && visible(el) &&
-       (named(el) || el.matches('.free-coin-dialog,.new-coin-store-dialog,.coin-store-dialog,.coin-store-modal,[data-testid="coin-store"],[data-sentry-component="CoinStoreDialog"]')));
+    labels(n).some(t=>/^(?:coins? store|claim free rewards|free rewards)$/i.test(t)));
+const storeShell='.free-coin-dialog,.new-coin-store-dialog,.coin-store-dialog,.coin-store-modal,'+
+    '.coin-store-content,[data-testid="coin-store"],[data-sentry-component="CoinStoreDialog"],[data-sentry-component="CoinStoreModal"]';
+const storePage=/^\/(?:lobby\/)?(?:get-coins|coins?-store|store)\/?$/i.test(location.pathname);
+const stores=[...new Set([...layers,...all(document,storeShell+',.coin-store')])].filter(el=>
+    visible(el) && (el.matches(storeShell) || named(el)) && !notice(el));
+if(!stores.length){
+    for(const page of all(document,'main,[role=main],.coin-store')){
+        if(visible(page) && (storePage || named(page)) &&
+            page.querySelector('.daily-bonus-collect-button,.daily-bonus-card,.free-reward-card,[data-sentry-component="DailyBonusCard"]'))
+            stores.push(page);
+    }
+}
 const root=stores.find(el=>stores.every(other=>el.contains(other)));
 // A portal can mark the entire lobby inert until the campaign is closed.
 // Read rendered member evidence, but only click enabled, unobscured targets.
@@ -71,18 +86,37 @@ const topBar=el=>{
     const r=el.getBoundingClientRect();
     return r.top>=0 && r.top<Math.min(160,innerHeight*.25) && r.height<160;
 };
-const storeLabel=/^(?:get\s*coins|coin\s*store)(?:\s+(?:get\s*coins|coin\s*store))?$/i;
-const headerControls=all(document,controls+',a,[class*="btn" i],[class*="button" i],[class*="coin-store-button"],[class*="get-coins"],[data-testid*="get-coins"]')
-    .filter(el=>rendered(el) && !el.closest(dialogs+',form') && (el.closest(headers) || topBar(el)));
-const guest=headerControls.some(el=>labels(el).some(l=>/^(?:log[ -]?in|sign[ -]?in|register|sign[ -]?up)$/i.test(l)));
-const storeButton=[...new Set(headerControls.filter(el=>{
-    if(el.closest('a')){
-        const link=new URL(el.closest('a').href || location.href,location.href);
-        if(link.origin!==location.origin || !/^\/(?:lobby\/?|(?:coin-)?store\/?|get-coins\/?|)$/i.test(link.pathname)) return false;
+const getCoins=/^get\s*coins(?:\s*get\s*coins)?$/i;
+const storeLabel=/^coins?\s*store$/i;
+const triggers=controls+',a,.coin-store-button,[class*="get-coins" i],[data-testid*="get-coins" i]';
+const candidates=all(document,triggers+',[class*="btn" i],[class*="button" i],[aria-label],[tabindex]');
+// Some skins render the store label in a plain span with a clickable wrapper.
+if(stage==='store' || stage==='signed-in' || signIn){
+    for(const node of all(document,'header span,nav span,[role=banner] span,[class*="header" i] span')){
+        if(getCoins.test(text(node)) && getComputedStyle(node).cursor==='pointer') candidates.push(node);
     }
-    return (el.matches('.coin-store-button') || labels(el).some(t=>storeLabel.test(t))) &&
-        !labels(el).some(t=>/\b(?:buy|purchase|play|claim|deposit|connect)\b/i.test(t));
-}).map(el=>el.closest(controls+',a') || el))];
+}
+const headerControls=candidates.filter(el=>rendered(el) && !el.closest(dialogs+',form') && (el.closest(headers) || topBar(el)));
+const guest=headerControls.some(el=>labels(el).some(l=>/^(?:log[ -]?in|sign[ -]?in|register|sign[ -]?up)$/i.test(l)));
+const storeScores=new Map();
+for(const seed of candidates){
+    const el=seed.closest(controls+',a') || seed.closest(triggers) || seed;
+    if(storeScores.has(el) || !rendered(el) || el.closest(dialogs+',form,.free-reward-card,[class*="promo-popup"]') ||
+        el.form || el.hasAttribute('formaction') || stores.some(store=>store.contains(el))) continue;
+    const names=labels(el);
+    const exact=names.some(t=>getCoins.test(t));
+    const known=el.matches('.coin-store-button,[data-testid="get-coins"]');
+    const header=!!el.closest(headers);
+    if(!exact && !known && !(header && names.some(t=>storeLabel.test(t)))) continue;
+    if(names.some(t=>/\b(?:proceed|buy|purchase|play|claim|collect|deposit|connect|checkout|pay)\b|[$€£]/i.test(t))) continue;
+    if(el.matches('a')){
+        let link;
+        try{link=new URL(el.href || location.href,location.href);}catch(_){continue;}
+        if(link.origin!==location.origin || !/^\/(?:lobby\/?|(?:coins?-)?store\/?|get-coins\/?|)$/i.test(link.pathname)) continue;
+    }
+    storeScores.set(el,(exact?32:0)+(header?16:0)+(topBar(el)?8:0)+(known?4:0)+(el.matches(controls)?2:0));
+}
+const storeButton=[...storeScores.keys()];
 const walletCopy=/\b(?:GC|SC)\s*\d[\d,.]*|\b\d[\d,.]*\s*(?:GC|SC)\b/i;
 const wallet=all(document,headers+',[class*="wallet" i],[class*="balance" i],[class*="currency" i],[data-testid*="balance" i]')
     .some(bar=>rendered(bar) && !bar.closest(dialogs+',form') && topBar(bar) &&
@@ -134,10 +168,10 @@ if(stage==='dismiss'){
             coords[0][1]===coords[1][3] && coords[0][3]===coords[1][1];
     };
     const optional=/\b(?:special offer|limited.time (?:offer|deal)|welcome (?:back )?(?:offer|bonus)|sale ends|flash sale|exclusive (?:offer|deal)|extra coins|connect (?:with|your) (?:google|facebook)|promotion ends|spin\s*storm\s*challenge|tournament|new games?|prize pool breakdown|leaderboard challenge|daily deals?)\b/i;
-    const protectedCopy=/\b(?:daily (?:login )?(?:bonus|rewards?)|congratulations|successfully claimed|verification|checkout|cookies?|privacy|security check|self.exclusion|terms and conditions|confirm payment|account locked|sign in|log in)\b/i;
+    const protectedCopy=/\b(?:congratulations|successfully claimed|verification|checkout|cookies?|privacy|security check|self.exclusion|terms and conditions|confirm payment|account locked|sign in|log in)\b/i;
     const action=/^(?:play(?: now)?|spin now|learn more|shop now|view (?:offer|games|event)|explore games|join now|see details)[!›→]?$/i;
-    const closeText=/^(?:[×✕✖x✗⨯]|close|dismiss|no thanks|not now|maybe later)(?: (?:offer|dialog|popup|modal|challenge|promotion))?$/i;
-    const shells=dialogs+',[class*="promo-modal"],[class*="promo-popup"],[class*="challenge-popup"],[data-sentry-component*="Modal"]';
+    const closeText=/^(?:[×✕✖x✗⨯]|close|dismiss|no thanks|not now|maybe later)(?: (?:offer|dialog|popup|modal|challenge|promotion|daily bonus(?: popup| reminder)?))?$/i;
+    const shells=dialogs+',.daily-bonus-popup,.daily-bonus-modal,[class*="bonus-notice"],[class*="promo-modal"],[class*="promo-popup"],[class*="challenge-popup"],[data-sentry-component*="Modal"]';
     const boundary='body,html,main,nav,footer,[role=main],[role=banner]';
     const choices=new Map();
     const hits=all(document,controls+',[class*="close" i],[aria-label*="close" i],[data-testid*="close" i],[tabindex],svg,[class*="dismiss" i],[data-testid*="dismiss" i]');
@@ -152,7 +186,7 @@ if(stage==='dismiss'){
         if(!(names.length || marker || icon) || !reachable(btn)) continue;
         const r=btn.getBoundingClientRect();
         for(let scope=btn.parentElement,d=0;scope && d<8;scope=scope.parentElement,d++){
-            if(scope.matches(boundary) || scope.querySelector('main,nav,[role=main],input[type=password],.free-reward-card,.daily-bonus-card') ||
+            if(scope.matches(boundary) || scope.querySelector('main,nav,[role=main],input[type=password],.free-reward-card') ||
                 stores.some(store=>scope.contains(store) || store===scope)) break;
             const box=scope.getBoundingClientRect();
             if(box.width<140 || box.height<100) continue;
@@ -161,20 +195,24 @@ if(stage==='dismiss'){
             const portal=scope.closest(shells) || getComputedStyle(scope).position==='fixed' ||
                 (scope.parentElement && getComputedStyle(scope.parentElement).position==='fixed') ||
                 scope.closest('[class*="overlay" i],[class*="backdrop" i],[class*="portal" i]');
-            if(!portal) continue;
-            if(scope.closest('.daily-bonus,.free-reward-card,.daily-bonus-card')) break;
+            const reminder=notice(scope);
+            if(!portal && !(reminder && getComputedStyle(scope).position==='absolute')) continue;
+            if(!reminder && scope.querySelector('.daily-bonus-card')) break;
+            if(!reminder && (/\bdaily (?:login )?(?:bonus|rewards?)\b/i.test(copy) ||
+                scope.closest('.daily-bonus,.free-reward-card,.daily-bonus-card'))) break;
+            if(reminder && names.some(t=>/^(?:not now|maybe later|no thanks)$/i.test(t))) break;
             const art=all(scope,'img,[role=img]').slice(0,8).map(img=>
                 [img.alt,img.getAttribute('aria-label'),img.getAttribute('src')].join(' ')).join(' ').replace(/[-_]/g,' ');
             const cta=all(scope,controls+',a').some(el=>el!==btn && visible(el) && labels(el).some(t=>action.test(t)));
             const artwork=art.trim() || all(scope,'img,picture,canvas').some(el=>el.getBoundingClientRect().width>120);
             const promo=optional.test(copy+' '+art) || (cta && (artwork || /\b(?:offer|challenge|prize pool|promotion|event|sale)\b/i.test(copy))) ||
                 btn.matches('.retarget-close');
-            if(!promo) continue;
+            if(!promo && !reminder) continue;
             if(layers.some(other=>other!==scope && scope.contains(other) && !other.contains(btn))) break;
             const corner=r.width<=76 && r.height<=76 && Math.abs(r.top-box.top)<85 &&
                 Math.min(Math.abs(box.right-r.right),Math.abs(r.left-box.left))<75;
             if(!corner && (icon || !btn.matches(controls))) continue;
-            const rank=(corner?8:0)+(names.length?4:0)+(marker?2:0)+(icon?1:0);
+            const rank=(reminder?16:0)+(corner?8:0)+(names.length?4:0)+(marker?2:0)+(icon?1:0);
             choices.set(btn,rank);
             break;
         }
@@ -185,10 +223,11 @@ if(stage==='dismiss'){
 if(stage==='signed-in') return authenticated && (!!root || wallet || storeButton.length>0);
 if(!authenticated) return {blocked:'a signed-in lobby could not be verified'};
 if(stage==='store'){
-    const targets=storeButton.filter(el=>reachable(el) && !storeButton.some(other=>other!==el && other.contains(el) && reachable(other)));
-    return !stores.length && targets.length===1 ? targets[0] : null;
+    if(stores.length || layers.some(notice)) return null;
+    const targets=storeButton.filter(el=>reachable(el) && !storeButton.some(parent=>parent!==el && parent.contains(el) && reachable(parent))).sort((a,b)=>storeScores.get(b)-storeScores.get(a));
+    return targets.length && (!targets[1] || storeScores.get(targets[0])>storeScores.get(targets[1])) ? targets[0] : null;
 }
-const social=/\b(?:facebook|google grab|social (?:connect|reward)|extra coins|connect (?:with|account)|purchase|checkout)\b/i;
+const social=/\b(?:facebook|google|social (?:connect|reward)|extra coins|connect (?:with|account)|purchase|checkout|buy now)\b/i;
 if(stage==='receipts'){
     return layers.filter(el=>{
         const t=text(el);
@@ -199,13 +238,15 @@ if(stage==='receipts'){
             all(el,controls).some(btn=>visible(btn) && labels(btn).some(l=>/^start playing$/i.test(l)))));
     }).map(text);
 }
-if(!root) return stage==='daily' ? {} : null;
-const knownCard='.daily-bonus-box-wrap,.daily-bonus,.daily-bonus-card,.daily-bonus-container,.free-reward-card,[data-testid="daily-bonus-card"],[data-sentry-component="DailyBonusCard"]';
+if(layers.some(notice)) return stage==='daily' ? {notice:true} : null;
+if(!root) return stage==='daily' ? {store:stores.length>0} : null;
+const knownCard='[data-testid="new-daily-bonus"],[data-sentry-component="DailyBonusBox"],.daily-bonus-box-wrap,.daily-bonus,.daily-bonus-card,.daily-bonus-container,.free-reward-card,[data-testid="daily-bonus-card"],[data-sentry-component="DailyBonusCard"]';
 const daily=/^(?:(?:progressive|serial) )?daily (?:login )?(?:bonus|rewards?)[!.]?$/i;
 const title=el=>visible(el) && !el.closest(controls+',a') && labels(el).some(t=>daily.test(t));
-const safe=el=>visible(el) && !social.test([text(el),el.className,el.getAttribute('aria-label'),
+const safe=el=>visible(el) && !noticeCopy(text(el)) && !danger.test(text(el)) && !social.test([text(el),el.className,el.getAttribute('aria-label'),
     ...all(el,'img[alt],img[src],use').map(a=>[a.getAttribute('alt'),a.getAttribute('src'),a.getAttribute('href')].join(' '))].join(' '));
-const collect=btn=>visible(btn) && !btn.closest('form,a') &&
+const collect=btn=>visible(btn) && !btn.closest('form,a,[role=link]') && !btn.form &&
+    !btn.hasAttribute('formaction') && !labels(btn).some(t=>/\b(?:buy|purchase|pay|connect|proceed|google|facebook|deposit|play)\b|[$€£]/i.test(t)) &&
     labels(btn).some(l=>/^(?:collect|claim)(?: (?:your )?(?:(?:progressive )?daily )?(?:bonus|reward))?(?: now)?$/i.test(l));
 const lock=/\b(?:(?:already|successfully) (?:claimed|collected)|(?:bonus|reward) (?:has been |is |was )?(?:claimed|collected)|come back tomorrow)\b/i;
 const timer=/(?:available (?:again )?in|next (?:daily )?(?:bonus|reward) in|next in|unlocks? in|come back in|ready in)\s*[:\-]?\s*((?:\d{1,2}:\d{2}:\d{2})|(?:\d{1,2}\s*(?:h(?:ours?)?|m(?:in(?:utes?)?)?|s(?:ec(?:onds?)?)?)\b\s*){1,3})/i;
@@ -214,7 +255,7 @@ const cards=new Set(all(root,knownCard).filter(el=>safe(el) && (all(el,'h1,h2,h3
 for(const heading of all(root,'h1,h2,h3,h4,[role=heading],span,div,[aria-label]').filter(title)){
     for(let el=heading.parentElement,d=0;el && el!==root && d<7;el=el.parentElement,d++){
         if(!safe(el) || text(el).length>650 || all(el,knownCard).filter(visible).length>1) break;
-        const owned=all(el,'button').filter(collect);
+        const owned=all(el,controls).filter(collect);
         if(owned.length===1 || lock.test(text(el)) || timer.test(text(el))){cards.add(el);break;}
         if(owned.length>1 || el.matches(knownCard+',article,[data-testid*="reward-card" i]')) break;
     }
@@ -223,14 +264,20 @@ for(const heading of all(root,'h1,h2,h3,h4,[role=heading],span,div,[aria-label]'
 // its bounded local wrapper supplies independent daily evidence via its class
 // or heading. Never choose an unscoped COLLECT or a social/purchase button.
 for(const button of all(root,'button.daily-bonus-collect-button').filter(collect)){
-    const card=button.closest(knownCard);
-    if(card && root.contains(card) && card!==root && safe(card)) cards.add(card);
+    for(let card=button.parentElement,d=0;card && card!==root && d<5;card=card.parentElement,d++){
+        if(!safe(card) || text(card).length>650 || all(card,controls).filter(collect).length!==1) break;
+        if(card.matches(knownCard) || /\bdaily (?:login )?(?:bonus|reward)\b/i.test(text(card))){
+            cards.add(card);
+            break;
+        }
+    }
 }
 const unique=[...cards].filter(el=>![...cards].some(other=>el!==other && el.contains(other)));
-if(unique.length!==1) return stage==='daily' ? {} : null;
+if(unique.length!==1) return stage==='daily' ? {store:true,cards:unique.length} : null;
 const card=unique[0];
-const btns=all(card,'button').filter(collect);
-const ready=btns.length===1 && enabled(btns[0]) && !card.closest('[aria-busy="true"]') ? btns[0] : null;
+const btns=all(card,controls).filter(collect);
+const value=timer.exec(text(card));
+const ready=!lock.test(text(card)) && !value && btns.length===1 && enabled(btns[0]) && !card.closest('[aria-busy="true"]') ? btns[0] : null;
 if(stage==='focus'){
     (ready||card).scrollIntoView({block:'center',inline:'nearest'});
     return true;
@@ -240,7 +287,6 @@ if(stage==='collect'){
     const r=ready.getBoundingClientRect();
     return ready.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)) ? ready : null;
 }
-const value=timer.exec(text(card));
-return {daily:true,enabled:!!ready,locked:!ready && (lock.test(text(card)) || !!value),
+return {store:true,daily:true,enabled:!!ready,locked:!ready && (lock.test(text(card)) || !!value),
     timer:!ready && value ? clean(value[1]) : null};
 """
