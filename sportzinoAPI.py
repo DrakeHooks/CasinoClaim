@@ -19,6 +19,7 @@ from seleniumbase import SB
 from balance_gatherer import balance_browser, capture_sportzino_header, checkpoint_wallet, emit_casino_event
 from sportzino_rewards import REWARDS_DOM
 from teach_capture import observe as observe_teach
+from teach_hooks import teach_run_id
 
 load_dotenv()
 
@@ -1526,7 +1527,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                 )
                 return
 
-            teach_run = uuid4().hex
+            teach_run = teach_run_id("sportzino", sb)
             # ── Step 2: normalize to lobby and open Coin Store ──
 
             current_url = _page_snapshot(sb)["url"]

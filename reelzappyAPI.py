@@ -3,7 +3,6 @@
 # Login flow from Drake Hooks' Reel Zappy API (Casino Claim 3, v1.0.1).
 import re
 from time import monotonic
-from uuid import uuid4
 
 import discord
 from seleniumbase import SB
@@ -18,6 +17,7 @@ from casino_credentials import read_login
 from reelzappy_dom import REELZAPPY_DOM
 from site_access import observe_site_access
 from teach_capture import observe as observe_teach
+from teach_hooks import teach_run_id
 
 
 HOSTS = {"reelzappy.com", "www.reelzappy.com"}
@@ -153,7 +153,7 @@ def _run(sb, username, password, evidence):
         return UNVERIFIED, f"Sign-in stopped: {issue}.", None
     evidence.checkpoint(sb)
     print("[Reel Zappy] Signed in.")
-    teach_run = uuid4().hex
+    teach_run = teach_run_id("reelzappy", sb)
     # Best effort: wallet or a vanished modal cannot become a claim.
     for _ in range(5):
         popup = _probe(sb, "dismiss")

@@ -14,10 +14,12 @@ REASONS = {
     "action_candidate": "The engine recognized a candidate. Check that it is the intended free reward or harmless close control.",
     "result_difference": "The trained engine and existing adapter reported different results.",
     "repair": "A proposed profile change passed replay. Review it before applying it to shadow recognition.",
+    "popup_candidate": "A uniquely closeable promotional popup was observed. Choose what Teach Mode should do next time.",
+    "popup_action": "A taught close could not be confirmed or the popup changed. Review it before permitting another attempt.",
     "no_capture": "The existing check did not reach an observable first-party reward page.",
 }
 PRIORITY = {"paid_or_play": 0, "protected": 1, "wrong_page": 2, "result_difference": 3, "repair": 4,
-            "ambiguous": 5, "action_candidate": 6, "untrained": 7, "no_capture": 8}
+            "popup_action": 2, "popup_candidate": 4, "ambiguous": 5, "action_candidate": 6, "untrained": 7, "no_capture": 8}
 MAX_REVIEW = 180
 _REWARD_CUE = re.compile(r"\b(?:daily|claim|collect|locked|next reward|receipt|bonus)\b", re.I)
 
@@ -50,7 +52,8 @@ def classify(observed, evaluation, legacy_outcome):
     return None
 
 
-def record_notice(data, site, kind, *, now, observation=None, suggestion=None, state=None):
+def record_notice(data, site, kind, *, now, observation=None, suggestion=None, state=None,
+                  popup=None, auto_clear=False):
     if kind not in REASONS:
         return
     observed = observation or {}
@@ -66,7 +69,7 @@ def record_notice(data, site, kind, *, now, observation=None, suggestion=None, s
     })[:8] if kind in {"ambiguous","untrained","wrong_page","result_difference"} else []
     # No browser IDs, raw page data, or amounts in a dedup key.
     signature = _fingerprint([site, kind, observed.get("url"), observed.get("review_code"),
-                              state, observed.get("legacy_outcome"), targets, layout,
+                              state, observed.get("legacy_outcome"), targets, layout, popup,
                               suggestion.get("id") if suggestion else None])
     queue = data.setdefault("review", {})
     if existing := queue.get(signature):
@@ -78,7 +81,8 @@ def record_notice(data, site, kind, *, now, observation=None, suggestion=None, s
         queue[signature] = {
             "id": uuid4().hex, "site": site, "kind": kind, "reason": REASONS[kind],
             "observation_id": observed.get("id"), "suggestion_id": suggestion.get("id") if suggestion else None,
-            "state": state, "count": 1, "acknowledged": False,
+            "state": state, "count": 1, "acknowledged": auto_clear,
+            **({"popup": popup} if popup else {}),
             "created_at": now, "last_seen": now,
         }
     if len(queue) > MAX_REVIEW:

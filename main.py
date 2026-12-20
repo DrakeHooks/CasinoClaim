@@ -162,7 +162,7 @@ def _casino_worker_busy() -> bool:
 # Debug helpers
 # ───────────────────────────────────────────────────────────
 from helperAPI import normalize_casino_key, run_with_periodic_screenshots
-from teach_hooks import shared_browser_boundary
+from teach_hooks import remember_legacy_outcome, shared_browser_boundary, shared_popup_checkpoint
 from balance_gatherer import (configure_balance_gatherer, manual_balance_site,
                               shared_balance_run, shared_wallet_navigation)
 
@@ -452,6 +452,8 @@ class MainLoopMessageProxy:
         return self
 
     async def send(self, *args, **kwargs):
+        if not isinstance(self._target, LocalReportChannel):
+            remember_legacy_outcome(args[0] if args else kwargs.get("content"))
         if self._main_loop.is_closed():
             return None
 
@@ -512,6 +514,7 @@ class MainLoopContextProxy:
         self.prefix = getattr(ctx, "prefix", None)
 
     async def send(self, *args, **kwargs):
+        remember_legacy_outcome(args[0] if args else kwargs.get("content"))
         if self._main_loop.is_closed():
             return None
 
@@ -522,6 +525,7 @@ class MainLoopContextProxy:
         return await asyncio.wrap_future(future)
 
     async def reply(self, *args, **kwargs):
+        remember_legacy_outcome(args[0] if args else kwargs.get("content"))
         if self._main_loop.is_closed():
             return None
 
@@ -1148,11 +1152,13 @@ def _monitor_chrome_commands(chrome_driver):
         target = params.get("url") if command == "get" and isinstance(params, dict) else None
         try:
             shared_browser_boundary(chrome_driver, command)
+            shared_popup_checkpoint(chrome_driver, command)
             if target is not None:
                 shared_wallet_navigation(chrome_driver, target)
             result = original_execute(command, params)
             if target is not None:
                 shared_wallet_navigation(chrome_driver, target, completed=True)
+                shared_popup_checkpoint(chrome_driver, command, completed=True)
             return result
         except (WebDriverException, OSError) as exc:
             if _is_chrome_lifecycle_error(exc):

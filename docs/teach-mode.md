@@ -1,6 +1,6 @@
 # Teach Mode
 
-Teach Mode compares a new, reusable reward recognizer with the existing adapters. It is **read-only** in this release. It cannot click, navigate, dismiss a popup, start a run, log in, change an account balance, or update any legacy integration. The current site adapter still owns every live decision. Use the bot only where the site permits it.
+Teach Mode compares a new, reusable reward recognizer with the existing adapters. Reward training is **read-only**. The only optional live Teach Mode action is an expressly approved Close on an exact match for a verified promotional overlay. Teach Mode cannot navigate, start a run, log in, press Spin or Collect, spend anything, or update an adapter. The existing site adapter still owns live claims. Use the bot only where the site permits it.
 
 ## Open the widget and collect examples
 
@@ -31,7 +31,7 @@ Save each label. If a control has no reliable name, is obscured, or has an uncer
 - Select **Run replay**. Review the expected and actual answer for each case. A saved expectation is your annotation, not proof that the site did something. Use **Refresh** to see new shadow comparisons.
 - When a label changes, save the new observed layout as a replay example first. Then label the changed element. On an established profile, Teach Mode only proposes the new exact label when it recognizes the expected element in that example and still passes the older cases, including a same-page negative. If a repair does not pass, the current profile stays unchanged.
 - Open **Review repairs**, inspect the proposal and test count, then **Approve shadow alias**. Approval updates the shadow profile only. **Roll back last repair** restores its prior rules. A completely different reward route needs **Review route reset** from the new capture rather than weakening an exact-page rule.
-- Click **Pause captures** to stop collecting. Training and replay of existing examples remain available.
+- Click **Pause captures** to stop collecting and pause taught popup closes. Training and replay of existing examples remain available.
 
 ## Reliability and rollout
 
@@ -52,3 +52,23 @@ The engine uses your labels on each trained route to identify its next safe cand
 **Dara wheels:** A wheel that costs money or coins is a paid action, not a claim. Spin/game controls remain manual even when the pictured spin is free. If the observer sees a paid wheel or play screen, it flags it without offering the Spin button as a label or a claim. If there is a separate free daily reward card, teach that exact card and button on its own safe capture. If the site changes what the same button does, leave that surface manual or untrained.
 
 Passive capture is bounded and best-effort, not a guarantee that each legacy UI will expose each intermediate modal. A legacy browser that is already hung can still stall its own run; only the shadow evaluation subprocess has a hard timeout. The testing release does not start new browsers, automate purchases, move the live claim path, or use flags as approval to click.
+
+
+## Turn a review flag into a popup decision
+
+In **Review**, a flag with a named **verified popup Close** shows the exact site, page, popup title, and close button the observer found. Choose one of these judgments:
+
+- **Close once on the next matching run** waits for a later normal run and consumes the instruction only after the original panel is confirmed gone.
+- **Always close exact match** allows one Close per normal run, only when that same panel and close button are identified again.
+- **Keep** says Teach Mode must not close that exact popup. **Leave for review** keeps it non-automatic and flags it again on a later matching run. **Acknowledge** is not a judgment or authorization.
+- **Popup decisions** shows active instructions and the result of the latest attempt. Revoke rules you no longer want. An in-flight close cannot be recalled; a stale or uncertain close is held for a fresh review rather than retried.
+
+For a priced **wheel advertisement**, approve its verified **Close** only. A Spin button, live game, actual checkout, permission/verification screen, or ambiguous overlay cannot be made actionable by judgment. If Teach Mode can't prove a safe Close, the flag remains informational. Close rules match the exact HTTPS page, panel name and close semantics and require fresh identity checks at dispatch. Captures must be enabled. No custom selectors, code, amounts, credentials or permission tokens are entered or shown in the dashboard.
+
+This applies when an eligible adapter presents the popup at a known checkpoint; short-lived, unnamed or unsupported overlays may not be captured. It does not rewrite old adapter actions. The popup dispatcher itself has no path to Spin or Collect, and reward-profile decisions still run in shadow mode.
+
+### Teach how the adapter finished
+
+Select an **Adapter finish** capture. This is the last observable page before wallet cleanup or the browser closes, so it can differ from what the adapter reported. Teach Mode records a recognized same-site final report separately when it can; it does not guess one from page copy. A conflicting or missing report stays unknown.
+
+In **Label elements**, mark the finish as **Claimed**, **Unavailable**, **Unverified**, **Blocked**, or **Wrong page**, and, if visible, pick the exact evidence element. The adapter's report, your finish annotation, and the current engine prediction are separate. To train recognition, label the card and its exact **Collect** or **Claim** button on a ready capture, and label the exact receipt or locked marker on the finish capture. Save verified positive and negative replay cases. The engine only promotes an improved shadow rule after replay and your approval. Marking a finish alone never creates a rule, confirms a real claim, or authorizes a click.

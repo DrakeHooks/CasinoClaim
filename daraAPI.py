@@ -153,10 +153,9 @@ async def _claim(driver):
     explicit_result = False
     last_timer = None
     for step in range(POLLS):
+        dedicated_driver_boundary("dara", driver)
         state = _observe(driver)
         stage = state.get("stage")
-        if stage in {"overlay", "ready", "protected"}:
-            dedicated_driver_boundary("dara", driver)
         if stage == "protected":
             return state.get("status", PROTECTED), None
         if stage in {"off-route", "login", "guest"}:

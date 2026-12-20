@@ -68,7 +68,7 @@ class _SiteMapping(Mapping):
 
 
 SITES = _SiteMapping()
-STAGES = frozenset(("popup", "before", "after", "locked", "unknown", "sample"))
+STAGES = frozenset(("popup", "before", "after", "locked", "unknown", "sample", "finish"))
 REVIEW_CODES = frozenset(("protected", "paid", "manual_play"))
 PROTECTED = re.compile(
     r"(?:^|/)(?:captcha|verification|verify|kyc|checkout|cashier|deposit|pay(?:ment)?|"

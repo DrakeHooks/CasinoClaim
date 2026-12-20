@@ -8,7 +8,6 @@ import re
 import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from uuid import uuid4
 
 import discord
 from dotenv import load_dotenv
@@ -16,6 +15,7 @@ from casino_credentials import read_login
 from seleniumbase import SB
 from balance_gatherer import balance_browser, checkpoint_wallet
 from teach_capture import observe as observe_teach
+from teach_hooks import teach_run_id
 
 load_dotenv()
 
@@ -1424,7 +1424,7 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
             print("[Zula] Post-login refresh complete (lobby expected).")
 
             # 3) Close 0/1/2 lobby popups — kept from your original flow
-            teach_run = uuid4().hex
+            teach_run = teach_run_id("zula", sb)
             observe_teach(sb, "zula", "popup", run=teach_run)
             _close_lobby_popups_flexible(sb)
 

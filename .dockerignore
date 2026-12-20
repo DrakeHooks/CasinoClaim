@@ -27,6 +27,9 @@
 !teach_capture.py
 !teach_hooks.py
 !teach_review.py
+!teach_popup.py
+!teach_popup_rules.py
+!teach_popup_runner.py
 !site_access.py
 !wallet_*.py
 

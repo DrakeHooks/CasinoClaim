@@ -14,6 +14,9 @@ from uuid import uuid4
 from claim_engine import KINDS, STATES, propose_alias, replay, validate_profile, validate_rule
 from claim_worker import AttemptLedger, run_evaluation
 from teach_capture import SITES, catalog_rows, safe_page
+from teach_popup_rules import (decide as decide_popup, finish as finish_popup,
+                               recover_interrupted, reserve as reserve_popup,
+                               revoke as revoke_popup, rules_list, summary as popup_summary)
 from teach_review import (ack_notice, classify, record_notice, resolve_covered_gap,
                           resolve_shadow_repair, snapshot_notices)
 
@@ -63,7 +66,7 @@ def store_for(state_path):
 
 def _blank():
     return {"version": 1, "capture_enabled": False, "profiles": {},
-            "observations": {}, "fixtures": {}, "suggestions": {}, "reports": {}, "history": {}, "review": {}}
+            "observations": {}, "fixtures": {}, "suggestions": {}, "reports": {}, "history": {}, "review": {}, "popup_rules": {}}
 
 
 def _load(path):
@@ -78,6 +81,8 @@ def _load(path):
             raw = f.read(MAX_STATE + 1)
         data = json.loads(raw) if len(raw) <= MAX_STATE else None
         baseline = _blank()
+        if isinstance(data, dict):
+            data.setdefault("popup_rules", {})
         migrate_review = isinstance(data, dict) and "review" not in data
         if migrate_review:
             data["review"] = {}
@@ -100,6 +105,7 @@ def _load(path):
                         snapshot.get("legacy_outcome"))
                     record_notice(data,site,kind,now=snapshot.get("observed_at",0),observation=snapshot,
                                   state=(snapshot.get("decision") or {}).get("state"))
+        recover_interrupted(data)
         return data, None
     except (ValueError, OSError, RecursionError, TypeError, KeyError, AttributeError):
         return _blank(), "Teach Mode data could not be read. Existing claims are unaffected."
@@ -121,6 +127,7 @@ class TeachStore:
         self._jobs = queue.Queue(maxsize=12)
         self._thread = None
         self._health = None
+        self._transient_popup_holds = set()
 
     @property
     def capture_enabled(self):
@@ -139,6 +146,7 @@ class TeachStore:
                 "sites": catalog_rows(),
                 "review": review,
                 "review_count": sum(not item["acknowledged"] for item in review),
+                "popup_decisions": rules_list(data),
                 "profiles": data["profiles"],
                 "observations": {site: [{k:v for k,v in capture.items() if k not in {"sample","previous","run"}} | {"has_previous":"previous" in capture}
                                         for capture in captures] for site,captures in data["observations"].items()},
@@ -172,6 +180,59 @@ class TeachStore:
         finally:
             self._lock.release()
 
+    def note_popup(self, site, sample, run):
+        try:
+            popup, _ = popup_summary(site, sample)
+            return self.enqueue(site, "popup_candidate", popup, run=run)
+        except ValueError:
+            return False
+
+    def note_popup_outcome(self, site, sample, result):
+        if result not in {"stale","unverified","not_sent"}:
+            return False
+        try:
+            popup, key = popup_summary(site, sample)
+            if result == "stale":
+                # No action was sent. Preserve the stop even if the async
+                # reporting queue is currently full.
+                self._transient_popup_holds.add((site,key))
+                self.record(site,"popup_action",popup,legacy_outcome=result)
+                return True
+            return self.enqueue(site, "popup_action", popup, legacy_outcome=result)
+        except (ValueError,OSError):
+            return False
+
+    def get_popup_rule(self, site, key):
+        # Reads from the atomic in-memory snapshot; never exposes the reservation token.
+        row = self._data.get("popup_rules", {}).get(site, {}).get(key)
+        if not self.capture_enabled or not row:
+            return None
+        if (site,key) in self._transient_popup_holds:
+            return {"id":row["id"],"decision":row["decision"],"status":"held"}
+        return {k:v for k,v in row.items() if k not in {"token","issued_at_ns","run"}}
+
+    def reserve_popup_action(self, site, key, decision_id, run):
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            if not self.capture_enabled or (site,key) in self._transient_popup_holds:
+                return None
+            data = copy.deepcopy(self._data)
+            token = reserve_popup(data, site, key, decision_id, run)
+            if token:
+                self._commit(data)
+            return token
+        finally:
+            self._lock.release()
+
+    def finish_popup_action(self, site, decision_id, token, result):
+        with self._lock:
+            data = copy.deepcopy(self._data)
+            done = finish_popup(data, site, decision_id, token, result)
+            if done:
+                self._commit(data)
+            return done
+
     def _consume(self):
         while True:
             item = self._jobs.get()
@@ -184,6 +245,27 @@ class TeachStore:
                 self._jobs.task_done()
 
     def record(self, site, stage, observed, legacy_outcome=None, run=None):
+        if stage in {"popup_candidate", "popup_action"}:
+            popup, key = popup_summary(site, observed)
+            with self._lock:
+                if not self.capture_enabled:
+                    return
+                data = copy.deepcopy(self._data)
+                rule = data["popup_rules"].get(site, {}).get(key)
+                if stage == "popup_candidate" and rule:
+                    if rule.get("run") == run or (rule["status"] == "active" and rule["decision"] != "review"):
+                        return
+                    if rule.get("last_flag_run") == run:
+                        return
+                    rule["last_flag_run"] = run
+                    for existing in data["review"].values():
+                        if existing["site"]==site and existing["kind"]==stage and existing.get("popup")==popup:
+                            existing["acknowledged"] = False
+                if stage == "popup_action" and legacy_outcome == "stale" and rule and rule["status"] == "active" and rule["decision"].startswith("close_"):
+                    rule.update(status="held",last_result="stale",updated_at=int(time.time()))
+                record_notice(data, site, stage, now=int(time.time()), popup=popup, state=legacy_outcome)
+                self._commit(data)
+            return
         if stage == "gap" and observed is None:
             with self._lock:
                 if self.capture_enabled and site in SITES and SITES[site][1]:
@@ -197,9 +279,17 @@ class TeachStore:
             if not self.capture_enabled or not safe_page(site, observed.get("url")):
                 return
             history = self._data["observations"].get(site, [])
-            prior = next((x for x in history if x.get("run") == run and run and x["stage"] == "before"), None)
+            same_run = [x for x in history if run and x.get("run")==run and not x.get("blocked")
+                        and x["url"]==observed["url"]]
+            prior = next((x for x in same_run if x["stage"]=="before"),None)
+            if prior is None and stage=="finish":
+                prior = next((x for x in same_run if x["stage"]=="sample" and x.get("elements")),None)
+            if stage=="finish" and legacy_outcome is None:
+                detail = next((x for x in history if run and x.get("run")==run and x["stage"] in {"after","locked","unknown"}
+                               and x.get("legacy_outcome") in {"claimed","unavailable","unverified"}),None)
+                legacy_outcome = detail["legacy_outcome"] if detail else None
             profile = copy.deepcopy(self._data["profiles"].get(site))
-        previous = prior["sample"] if prior and stage == "after" else None
+        previous = prior["sample"] if prior and stage in {"after","finish"} else None
         # Paid/manual and access observations are evidence of a stop, never a
         # teachable candidate. Do not send them to the candidate matcher.
         evaluation = ({"status":"blocked","decision":{"state":"blocked","reason":"No action permitted on this surface."}}
@@ -270,16 +360,48 @@ class TeachStore:
             sample = next((x for x in observations if x["id"] == obs_id), None)
             profile = data["profiles"].get(site)
             fixtures = data["fixtures"].setdefault(site, [])
-            if action in ("train_page", "label", "fixture", "preview"):
+            if action in ("train_page", "label", "fixture", "preview", "label_finish"):
                 if not sample or not safe_page(site, sample["url"]):
                     raise ValueError("Choose a recent observation from this site.")
-                if action not in {"fixture","preview"} and sample["blocked"]:
+                if action not in {"fixture","preview","label_finish"} and sample["blocked"]:
                     raise ValueError("Access or verification screens can only be negative replay cases.")
             if action == "ack_review":
                 if set(body) != {"action","site","review_id"} or not isinstance(body["review_id"],str):
                     raise ValueError("Choose a review flag.")
                 ack_notice(data,site,body["review_id"])
                 message = "Review acknowledged. This does not authorize or start any site action."
+            elif action == "judge_popup":
+                if set(body) != {"action","site","review_id","decision"}:
+                    raise ValueError("Choose a verified popup from Review.")
+                flag = next((r for r in data["review"].values() if r.get("id")==body["review_id"]
+                             and r.get("site")==site and r.get("kind")=="popup_candidate"), None)
+                if not flag or int(time.time()) - flag.get("last_seen",0)>7*86400:
+                    raise ValueError("Capture the popup again before saving a decision.")
+                rule = decide_popup(data,site,flag.get("popup"),body["decision"])
+                flag["acknowledged"] = rule["decision"] != "review"
+                message = ("Close rule saved for the next exact matching run."
+                           if rule["decision"] in {"close_once","close_always"} else
+                           "Decision saved. Teach Mode will not close this popup.")
+            elif action == "revoke_popup":
+                if set(body) != {"action","site","decision_id"} or not isinstance(body["decision_id"],str):
+                    raise ValueError("Choose a saved popup decision.")
+                revoke_popup(data,site,body["decision_id"])
+                message = "Popup decision revoked. No new Teach Mode close is authorized."
+            elif action == "label_finish":
+                state = body.get("state")
+                if (set(body) - {"action","site","observation_id","state","element_id"} or
+                        sample["stage"]!="finish" or not isinstance(state,str) or
+                        state not in {"claimed","unavailable","unverified","blocked","wrong_page"}):
+                    raise ValueError("Choose a finish state for an adapter finish capture.")
+                item_id = body.get("element_id")
+                owner = {"state":state}
+                if item_id is not None:
+                    element = next((v for v in sample["elements"] if v["id"]==item_id and not v.get("unsafe")),None)
+                    if element is None:
+                        raise ValueError("Choose evidence visible in this finish capture.")
+                    owner.update(element_id=element["id"],label=element["label"])
+                sample["owner_finish"] = owner
+                message = "Finish state labeled. This does not change the legacy result or authorize a claim."
             elif action == "train_page":
                 if profile and profile["url"] != sample["url"]:
                     raise ValueError("This profile already has a trained route. Its data must be reset before changing routes.")
@@ -411,6 +533,8 @@ class TeachStore:
             else:
                 raise ValueError("Choose a supported Teach Mode action.")
             self._commit(data)
+            if action == "judge_popup":
+                self._transient_popup_holds.discard((site,rule["key"]))
             return {"message":message, "state":self.snapshot()}
 
 

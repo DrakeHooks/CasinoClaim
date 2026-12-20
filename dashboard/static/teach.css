@@ -29,3 +29,10 @@
 .teach-widget .teach-review-list .teach-actions { margin-top: .55rem; }
 .teach-widget .teach-coverage-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .15rem .65rem; border-top: 1px solid var(--theme-line,#d9e2d7); padding: .35rem 0; }
 .teach-widget .teach-coverage-list li .teach-note { flex-basis: 100%; margin: 0; }
+.teach-widget .teach-popup-choice { margin-top: .7rem; padding-top: .55rem; border-top: 1px solid var(--theme-line,#d9e2d7); }
+.teach-widget .teach-popup-details { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: .2rem .6rem; margin: .35rem 0 .55rem; }
+.teach-widget .teach-popup-details dt { color: var(--muted); }
+.teach-widget .teach-popup-details dd { margin: 0; overflow-wrap: anywhere; }
+.teach-widget .teach-finish-results { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: .2rem .6rem; margin: .35rem 0 .55rem; }
+.teach-widget .teach-finish-results dt { color: var(--muted); }
+.teach-widget .teach-finish-results dd { margin: 0; overflow-wrap: anywhere; }

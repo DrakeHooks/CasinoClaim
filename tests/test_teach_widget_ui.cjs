@@ -18,7 +18,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     capture_enabled: false,
     sites:[{id:'reelzappy', label:'Reel Zappy', capture_mode:'passive'},
       {id:'testmanual', label:'Manual test site', capture_mode:'manual_only', note:'No automatic capture for this test.'}],
-    review:[], review_count:0,
+    review:[], review_count:0, popup_decisions:[],
     profiles:{}, observations: {reelzappy: []}, reports: {},
     suggestions: {reelzappy: []}, fixture_counts: {reelzappy: 0}, rollback_available: {},
   };
@@ -63,10 +63,32 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
           teach.review_count = teach.review.filter(item => !item.acknowledged).length;
           break;
         }
+        case 'judge_popup': {
+          const row = teach.review.find(row => row.site === payload.site && row.id === payload.review_id && row.popup);
+          if (!row) return json({error:'Missing verified popup'},400);
+          teach.popup_decisions.push({id:'saved-' + payload.review_id,site:payload.site,popup:row.popup,
+            decision:payload.decision,status:'active'});
+          row.acknowledged = payload.decision !== 'review';
+          teach.review_count = teach.review.filter(item => !item.acknowledged).length;
+          break;
+        }
+        case 'revoke_popup': {
+          const saved = teach.popup_decisions.find(row => row.site === payload.site && row.id === payload.decision_id);
+          if (!saved) return json({error:'Missing saved popup decision'},400);
+          saved.status = 'revoked';
+          break;
+        }
         case 'train_page': teach.profiles.reelzappy = {url, rules:{}}; break;
         case 'label':
           teach.profiles.reelzappy.rules[payload.role] = [{role:'button',label:'Collect',scope:'Daily Bonus'}];
           break;
+        case 'label_finish': {
+          const finished = teach.observations[payload.site].find(row => row.id === payload.observation_id && row.stage === 'finish');
+          if (!finished) return json({error:'No adapter finish capture'},400);
+          const element = finished.elements.find(row => row.id === payload.element_id);
+          finished.owner_finish = {state:payload.state,...(element ? {element_id:element.id,label:element.label} : {})};
+          break;
+        }
         case 'preview': teach.observations.reelzappy[0].preview = {state:'ready',claim_id:'collect'}; break;
         case 'fixture': teach.fixture_counts.reelzappy++; break;
         case 'replay':
@@ -204,6 +226,134 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await widget.getByRole('button',{name:'Show 13 of 13'}).click();
     assert.equal(await list.getByRole('listitem').count(),13);
     assert.deepEqual(writes.filter(row=>row.action==='ack_review'),[{action:'ack_review',site:'testmanual',review_id:'queue-manual'}]);
+
+    const wheelOffer = {url:'https://example.test/lobby?hidden=yes#fragment',title:'Get extra wheel spins',close_label:'Close',kind:'paid_wheel_offer'};
+    const promo = {url:'https://example.test/rewards',title:unsafeLabel,close_label:'No thanks',kind:'promo'};
+    teach.review = [
+      {id:'popup-once',site:'reelzappy',kind:'popup_candidate',reason:'Exact verified wheel upsell.',popup:wheelOffer},
+      {id:'popup-keep',site:'reelzappy',kind:'popup_candidate',reason:'Exact verified welcome offer.',popup:promo},
+      {id:'popup-review',site:'reelzappy',kind:'popup_candidate',reason:'Verified but not decided.',popup:wheelOffer},
+      {id:'popup-always',site:'reelzappy',kind:'popup_candidate',reason:'Recurring exact offer.',popup:{...promo,title:'Recurring promotion'}},
+      {id:'unsafe-popup',site:'reelzappy',kind:'protected',reason:'Protected verification screen.',popup:wheelOffer},
+      {id:'outcome-popup',site:'reelzappy',kind:'popup_action',reason:'Last closure uncertain.',popup:wheelOffer},
+      {id:'incomplete-popup',site:'reelzappy',kind:'popup_candidate',reason:'No verified close button.',popup:{...promo,close_label:''}},
+    ];
+    teach.review_count = teach.review.length;
+    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByText('7 need review').waitFor();
+    const withReason = value => list.getByRole('listitem').filter({hasText:value});
+    const paidFlag = withReason('Exact verified wheel upsell.');
+    assert.equal(await withReason('Protected verification screen.').getByRole('button',{name:'Choose popup action'}).count(),0);
+    assert.equal(await withReason('Last closure uncertain.').getByRole('button',{name:'Choose popup action'}).count(),0);
+    assert.equal(await withReason('No verified close button.').getByRole('button',{name:'Choose popup action'}).count(),0);
+    assert.match(await paidFlag.textContent(),/https:\/\/example.test\/lobby/);
+    assert.doesNotMatch(await paidFlag.textContent(),/hidden=yes|#fragment/);
+    await paidFlag.getByRole('button',{name:'Choose popup action'}).click();
+    await paidFlag.getByRole('button',{name:'Always close exact match'}).click();
+    assert.equal(writes.some(row=>row.action==='judge_popup'),false);
+    await paidFlag.getByRole('button',{name:'Back'}).click();
+    await paidFlag.getByRole('button',{name:'Close once',exact:true}).click();
+    assert.equal(writes.some(row=>row.action==='judge_popup'),false);
+    await paidFlag.getByRole('button',{name:'Confirm: Close once'}).click();
+    await paidFlag.waitFor({state:'hidden'});
+    assert.deepEqual(writes.at(-1),{action:'judge_popup',site:'reelzappy',review_id:'popup-once',decision:'close_once'});
+
+    const keepFlag = withReason('Exact verified welcome offer.');
+    await keepFlag.getByRole('button',{name:'Choose popup action'}).click();
+    assert.ok((await keepFlag.textContent()).includes(unsafeLabel));
+    assert.equal(injectionRequests,0);
+    await keepFlag.getByRole('button',{name:'Keep this popup'}).click();
+    await keepFlag.waitFor({state:'hidden'});
+    assert.deepEqual(writes.at(-1),{action:'judge_popup',site:'reelzappy',review_id:'popup-keep',decision:'keep'});
+
+    const reviewFlag = withReason('Verified but not decided.');
+    await reviewFlag.getByRole('button',{name:'Choose popup action'}).click();
+    await reviewFlag.getByRole('button',{name:'Leave for review'}).click();
+    await widget.getByText('Leave it in the Review queue.',{exact:false}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'judge_popup',site:'reelzappy',review_id:'popup-review',decision:'review'});
+    assert.equal(await reviewFlag.count(),1);
+
+    const recurringFlag = withReason('Recurring exact offer.');
+    await recurringFlag.getByRole('button',{name:'Choose popup action'}).click();
+    await recurringFlag.getByRole('button',{name:'Always close exact match'}).click();
+    assert.equal(writes.some(row=>row.review_id==='popup-always'),false);
+    await recurringFlag.getByRole('button',{name:'Confirm: Always close exact match'}).click();
+    await recurringFlag.waitFor({state:'hidden'});
+    assert.deepEqual(writes.at(-1),{action:'judge_popup',site:'reelzappy',review_id:'popup-always',decision:'close_always'});
+
+    await widget.getByRole('button',{name:'Popup decisions'}).click();
+    const decisions = widget.getByRole('list',{name:'Saved popup decisions'});
+    const once = decisions.getByRole('listitem').filter({hasText:'Close once'});
+    await once.getByText('Status: Active').waitFor();
+    await once.getByRole('button',{name:'Cancel decision'}).click();
+    assert.equal(writes.some(row=>row.action==='revoke_popup'),false);
+    await once.getByRole('button',{name:'Confirm cancellation'}).click();
+    await once.getByText('Status: Cancelled').waitFor();
+    assert.deepEqual(writes.at(-1),{action:'revoke_popup',site:'reelzappy',decision_id:'saved-popup-once'});
+    assert.equal(await once.getByRole('button',{name:'Cancel decision'}).count(),0);
+
+    teach.popup_decisions.push({id:'consumed-popup',site:'reelzappy',popup:wheelOffer,
+      decision:'close_once',status:'closed',last_result:'closed'});
+    teach.popup_decisions.push({id:'reserved-popup',site:'reelzappy',popup:{...promo,title:'Reserved promotion'},
+      decision:'close_once',status:'reserved'});
+    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    const reserved = decisions.getByRole('listitem').filter({hasText:'Reserved promotion'});
+    await reserved.getByText('Status: Matching run in progress').waitFor();
+    assert.equal(await reserved.getByRole('button',{name:'Cancel decision'}).count(),0);
+    await widget.getByLabel('Popup decision status',{exact:true}).selectOption('history');
+    await decisions.getByText('Status: Closed once').waitFor();
+    await decisions.getByText('Last result: Exact popup closed').waitFor();
+    assert.equal(await decisions.getByRole('button',{name:'Cancel decision'}).count(),0);
+    assert.equal(injectionRequests,0);
+
+    teach.observations.reelzappy.push({
+      ...observation,id:'finish-ready',stage:'finish',legacy_outcome:'unverified',decision:{state:'unavailable'},
+      elements:[...observation.elements,{id:'receipt',role:'status',label:'Reward claimed',scope:'Daily Bonus',visible:true,enabled:true}],
+    });
+    teach.observations.reelzappy.push({
+      ...observation,id:'finish-blocked',stage:'finish',blocked:true,review_code:'protected',
+      legacy_outcome:'unknown',decision:{state:'blocked'},elements:[],
+    });
+    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByRole('button',{name:'Label elements'}).click();
+    await widget.getByLabel('Capture',{exact:true}).selectOption('finish-ready');
+    await widget.getByText('Adapter finish',{exact:true}).waitFor();
+    const finish = widget.locator('.teach-finish-results');
+    assert.match(await finish.textContent(),/Adapter reportedUnverified/);
+    assert.match(await finish.textContent(),/Shadow engineUnavailable/);
+    assert.equal(await widget.getByRole('button',{name:'Save finish label'}).isEnabled(),false);
+    await widget.getByLabel('Observed finish',{exact:true}).selectOption('claimed');
+    await widget.getByLabel('Finish evidence (optional)',{exact:true}).selectOption('receipt');
+    await widget.getByRole('button',{name:'Save finish label'}).click();
+    await finish.getByText('Reward claimed',{exact:true}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'label_finish',site:'reelzappy',observation_id:'finish-ready',state:'claimed',element_id:'receipt'});
+    assert.match(await widget.locator('#teach-capture option:checked').textContent(),/Adapter finish.*Adapter: Unverified.*Your label: Claimed/);
+
+    await widget.getByRole('button',{name:'Test recognition'}).click();
+    await widget.getByText('Finish comparison',{exact:true}).waitFor();
+    assert.match(await finish.textContent(),/Adapter reportedUnverified/);
+    assert.match(await finish.textContent(),/Shadow engineUnavailable/);
+    assert.match(await finish.textContent(),/Your finish labelClaimed/);
+    await widget.getByRole('button',{name:'Label elements'}).click();
+    await widget.getByLabel('Capture',{exact:true}).selectOption('finish-blocked');
+    await widget.getByText('Access was blocked.',{exact:false}).waitFor();
+    assert.match(await finish.textContent(),/Adapter reportedNo recognized outcome/);
+    assert.equal(await widget.getByLabel('Finish evidence (optional)',{exact:true}).isEnabled(),false);
+    await widget.getByLabel('Observed finish',{exact:true}).selectOption('blocked');
+    await widget.getByRole('button',{name:'Save finish label'}).click();
+    await finish.getByText('Access blocked',{exact:true}).nth(1).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'label_finish',site:'reelzappy',observation_id:'finish-blocked',state:'blocked'});
+
+    teach.review.push({id:'finish-review',site:'reelzappy',kind:'result_difference',reason:'Finish comparison differs.',
+      observation_id:'finish-ready',state:'unavailable'});
+    teach.review_count = teach.review.filter(item => !item.acknowledged).length;
+    await widget.getByRole('button',{name:'Review queue'}).click();
+    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    const finishReview = withReason('Finish comparison differs.');
+    await finishReview.getByText('Adapter finish: Unverified',{exact:true}).waitFor();
+    await finishReview.getByText('Your finish label: Claimed',{exact:true}).waitFor();
+    await finishReview.getByRole('button',{name:'Open capture'}).click();
+    assert.equal(await widget.getByLabel('Capture',{exact:true}).inputValue(),'finish-ready');
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));

@@ -1394,7 +1394,7 @@ def _read_passive_wallet(driver, lobby, *, checkpoint=False, pause=time.sleep):
 
 def checkpoint_wallet(site, browser):
     """Remember only a same-run account marker; the claim owns the browser."""
-    teach_boundary(site, browser)
+    teach_boundary(site, browser, allow_popup_close=True)
     run = _wallet_run.get()
     lobby = _sources.get(site)
     if (run is None or not lobby or _sink is None or run.site != site or run.browser is not browser

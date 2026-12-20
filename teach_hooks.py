@@ -2,10 +2,11 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from time import monotonic
+from functools import lru_cache
+from time import monotonic, time_ns
 from uuid import uuid4
 
-from teach_capture import capture_enabled, note_gap, observe
+from teach_capture import _capture_store, capture_enabled, note_gap, observe
 
 
 @dataclass
@@ -18,6 +19,11 @@ class _Pass:
     seen: bool = False
     checkpoint_at: float = float("-inf")
     final: bool = False
+    popup_remaining: int = 6
+    popup_at: float = float("-inf")
+    popup_busy: bool = False
+    legacy_outcome: str | None = None
+    reports_conflict: bool = False
 
 
 _active = ContextVar("teach_browser_pass", default=None)
@@ -35,10 +41,11 @@ def passive_teach_run(site, browser, *, shared=False):
     if not enabled:
         yield
         return
-    active = _Pass(site, browser, uuid4().hex, shared)
+    active = _Pass(site, browser, f"{time_ns()}-{uuid4().hex}", shared)
     token = _active.set(active)
     try:
-        yield
+        with _dedicated_observation(active):
+            yield
     finally:
         try:
             if not active.final:
@@ -58,8 +65,8 @@ def seen_capture(site, browser):
         active.seen = True
 
 
-def teach_boundary(site, browser, *, final=False):
-    """Observe the existing UI without driving it. At most five probes per run."""
+def teach_boundary(site, browser, *, final=False, allow_popup_close=False, scan_promo=True):
+    """Sample one existing browser, optionally at a safe popup checkpoint."""
     active = _active.get()
     if active is None or active.site != site or active.browser is not browser:
         return False
@@ -74,7 +81,11 @@ def teach_boundary(site, browser, *, final=False):
         else:
             active.remaining -= 1
             active.checkpoint_at = now
-        seen = bool(observe(browser, site, "sample", run=active.id))
+        if scan_promo:
+            apply_popup_boundary(site, browser, allow_close=(allow_popup_close and not final))
+        stage = "finish" if final else "sample"
+        outcome = active.legacy_outcome if final and not active.reports_conflict else None
+        seen = bool(observe(browser, site, stage, legacy_outcome=outcome, run=active.id))
         active.seen |= seen
         return seen
     except Exception:
@@ -86,8 +97,8 @@ def shared_browser_boundary(driver, command):
     if command not in ("get", "clickElement"):
         return
     active = _active.get()
-    if active and active.shared and active.site not in _DETAILED:
-        teach_boundary(active.site, driver)
+    if active and active.shared and not active.popup_busy and active.site not in _DETAILED:
+        teach_boundary(active.site, driver, scan_promo=False)
 
 
 def dedicated_driver_boundary(site, driver):
@@ -95,6 +106,102 @@ def dedicated_driver_boundary(site, driver):
     active = _active.get()
     try:
         if active and not active.shared and active.site == site and getattr(active.browser, "driver", None) is driver:
-            teach_boundary(site, active.browser)
+            teach_boundary(site, active.browser, allow_popup_close=True)
+    except Exception:
+        pass
+
+
+def apply_popup_boundary(site, browser, *, allow_close=True):
+    """Use only a new live scan and a pre-existing exact owner decision."""
+    active = _active.get()
+    if active is None or active.site != site or active.browser is not browser or active.popup_busy:
+        return
+    try:
+        now = monotonic()
+        if active.popup_remaining <= 0 or now - active.popup_at < 1.5:
+            return
+        store = _capture_store(site)
+        if store is None:
+            return
+        active.popup_remaining -= 1
+        active.popup_at = now
+        active.popup_busy = True
+        from teach_popup_runner import inspect_popup
+        result = inspect_popup(browser, site, active.id, store, allow_close=allow_close)
+        if result and result != "none":
+            active.seen = True
+    except Exception:
+        # A Teach failure is not a retry or a different legacy action.
+        return
+    finally:
+        active.popup_busy = False
+
+
+def shared_popup_checkpoint(driver, command, *, completed=False):
+    active = _active.get()
+    if not active or not active.shared or active.browser is not driver:
+        return
+    if (completed and command == "get") or (not completed and command in ("findElement","findElements")):
+        apply_popup_boundary(active.site, driver)
+
+
+@contextmanager
+def _dedicated_observation(active):
+    # SeleniumBase may reconnect to a different WebDriver. In that case the
+    # explicit adapter checkpoints still work; never replace a new transport.
+    driver = original = wrapper = None
+    if not active.shared:
+        try:
+            driver = getattr(active.browser, "driver", None)
+            original = getattr(driver, "execute", None)
+            if callable(original):
+                def wrapped(command, params=None):
+                    if command in ("findElement","findElements"):
+                        apply_popup_boundary(active.site, active.browser)
+                    result = original(command, params)
+                    if command == "get":
+                        apply_popup_boundary(active.site, active.browser)
+                    return result
+                driver.execute = wrapped
+                wrapper = wrapped
+        except Exception:
+            wrapper = None
+    try:
+        yield
+    finally:
+        try:
+            if wrapper is not None and driver.execute is wrapper:
+                driver.execute = original
+        except Exception:
+            pass
+
+
+def teach_run_id(site, browser):
+    """Keep detailed adapter captures and the generic finish in the same run."""
+    active = _active.get()
+    if active and active.site == site and active.browser is browser:
+        return active.id
+    return uuid4().hex
+
+
+@lru_cache(maxsize=1)
+def _outcome_parser():
+    from dashboard.catalog import CATALOG
+    from dashboard.claim_outcomes import ClaimOutcomeParser, LEGACY_SITE_LABELS
+    return ClaimOutcomeParser({**LEGACY_SITE_LABELS,**{row["id"]:row["name"] for row in CATALOG}})
+
+
+def remember_legacy_outcome(content, channel_site=None):
+    """Keep only an exact same-site typed caption; never retain Discord text."""
+    active = _active.get()
+    if not active or active.reports_conflict or (channel_site is not None and channel_site != active.site):
+        return
+    try:
+        outcome = _outcome_parser().parse(content)
+        if outcome and outcome[0]==active.site:
+            if active.legacy_outcome is None:
+                active.legacy_outcome = outcome[1]
+            elif active.legacy_outcome != outcome[1]:
+                active.reports_conflict = True
     except Exception:
         pass

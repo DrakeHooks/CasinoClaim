@@ -72,6 +72,15 @@ class LocalReportChannel:
     async def send(self, content=None, *, file=None, files=None, **kwargs):
         try:
             if isinstance(content, str):
+                # Take the read-only Teach sample before entering persistence.
+                # The scheduler or run_coroutine_threadsafe proxy carries the
+                # current adapter context here; bot event callbacks do not.
+                try:
+                    from teach_hooks import remember_legacy_outcome
+                    remember_legacy_outcome(content)
+                except Exception:
+                    # Optional Teach metadata must not change transport behavior.
+                    pass
                 # Reserve a separate numeric range above Discord's unsigned-64-bit IDs.
                 self._last_message_id = max(20 * 10**18 + time.time_ns(),
                                             self._last_message_id + 1)
