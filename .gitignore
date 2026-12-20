@@ -50,6 +50,7 @@ config/*
 # Private dashboard state, standalone auth state, and updater IPC.
 dashboard-secrets/
 dashboard-state.json
+teach-mode.json
 modo_auth_state.json
 .casinoclaim-update-request.json
 .casinoclaim-update-status.json

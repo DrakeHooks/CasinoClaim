@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/rain-glass.css">
   <script defer src="/rain-glass.js"></script>
   <link rel="stylesheet" href="/performance-widgets.css">
+  <link rel="stylesheet" href="/teach.css">
   <link rel="stylesheet" href="/cupertino.css">
   <script defer src="/live-view.js"></script>
   <script defer src="/performance-widgets.js"></script>
@@ -18,6 +19,7 @@
   <script defer src="/visuals.js"></script>
   <script defer src="/app.js"></script>
   <script defer src="/live-logs.js"></script>
+  <script defer src="/teach.js"></script>
 </head>
 <body class="workspace-page">
   <a class="skip" href="#main">Skip to dashboard</a>
@@ -171,6 +173,27 @@
           <div class="live-view-stage"><canvas id="live-view-canvas" role="img" aria-label="Latest read-only frame from the bot’s browser" hidden></canvas><span id="live-view-placeholder">No preview</span></div>
           <div class="live-view-tools"><span id="live-view-status" role="status" aria-live="polite">Checking availability…</span><div class="live-view-actions"><button id="live-view-toggle" type="button" class="layout-button" aria-describedby="live-view-privacy" disabled>Start preview</button><a id="live-view-open" href="/live-view" target="_blank" rel="noopener noreferrer" aria-describedby="live-view-new-tab" hidden>Open full view <span aria-hidden="true">↗</span></a><span id="live-view-new-tab" class="visually-hidden">Opens in a new tab</span></div></div>
           <p class="optional-note" id="live-view-privacy">Read-only. Private account details may be visible.</p>
+        </div>
+      </section>
+      <section class="widget widget-optional teach-widget" data-widget="teach-mode" data-label="Teach Mode" data-description="Label captured reward pages, test recognition and review suggested repairs without live clicks." data-rank="10.6" data-width="7" data-height="6" data-mobile-height="7" data-optional aria-labelledby="teach-title" hidden>
+        <div class="widget-heading">
+          <h2 id="teach-title">Teach Mode</h2>
+          <button id="teach-refresh" type="button" class="layout-button" aria-label="Refresh Teach Mode captures">Refresh</button>
+        </div>
+        <div class="widget-scroll teach-body">
+          <p class="teach-intro"><span class="teach-badge">SHADOW ONLY</span> Train on captured elements. The new engine does not click or replace existing integrations.</p>
+          <p id="teach-status" class="teach-status" role="status" aria-live="polite">Open this widget to load training.</p>
+          <div class="teach-selects">
+            <label for="teach-site">Site<select id="teach-site" aria-label="Site" disabled></select></label>
+            <label for="teach-capture">Capture<select id="teach-capture" aria-label="Capture" disabled></select></label>
+          </div>
+          <div id="teach-page" class="teach-page"></div>
+          <div class="teach-views" role="group" aria-label="Teach Mode view">
+            <button type="button" class="layout-button" data-teach-view="label" aria-pressed="true" aria-controls="teach-contents">Label elements</button>
+            <button type="button" class="layout-button" data-teach-view="replay" aria-pressed="false" aria-controls="teach-contents">Test recognition</button>
+            <button type="button" class="layout-button" data-teach-view="repair" aria-pressed="false" aria-controls="teach-contents">Review repairs</button>
+          </div>
+          <div id="teach-contents"></div>
         </div>
       </section>
       <section class="widget widget-optional" data-widget="next-claims" data-label="Next recorded unlocks" data-description="A short queue from your recorded countdowns." data-rank="11" data-width="4" data-height="3" data-optional aria-labelledby="next-claims-title" hidden>

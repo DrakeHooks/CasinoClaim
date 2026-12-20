@@ -18,6 +18,7 @@ from casino_credentials import read_login
 from seleniumbase import SB
 from balance_gatherer import balance_browser, capture_sportzino_header, checkpoint_wallet, emit_casino_event
 from sportzino_rewards import REWARDS_DOM
+from teach_capture import observe as observe_teach
 
 load_dotenv()
 
@@ -1525,6 +1526,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                 )
                 return
 
+            teach_run = uuid4().hex
             # ── Step 2: normalize to lobby and open Coin Store ──
 
             current_url = _page_snapshot(sb)["url"]
@@ -1549,6 +1551,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
             sb.wait(4)
             _handle_cookie_consent(sb)
+            observe_teach(sb, "sportzino", "popup", run=teach_run)
             _close_popups_before_rewards(sb)
 
             if _is_login_page(sb):
@@ -1623,6 +1626,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                 return
 
             if pre_state["status"] in {"inbox", "promo", "overlay"}:
+                observe_teach(sb, "sportzino", "popup", "unverified", teach_run)
                 await evidence.send(f'[Sportzino] A popup ({pre_state["status"]}) blocked the Daily Bonus. No claim attempted.',
                     'sportzino_rewards_popup', discord_message='Sportzino Daily Bonus Unverified.')
                 return
@@ -1631,6 +1635,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             if _rewards_dialog_open(sb):
                 evidence.checkpoint()
             if pre_state["status"] == "unavailable" and _daily_unavailable(before):
+                observe_teach(sb, "sportzino", "locked", "unavailable", teach_run)
                 await evidence.send(
                                         "Sportzino Daily Bonus Unavailable.",
                     "sportzino_already_claimed",
@@ -1641,6 +1646,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
             # ── Step 4: scoped daily card and guarded click ──
 
+            observe_teach(sb, "sportzino", "before", run=teach_run)
             if not _click_daily_collect(sb):
                 after_scan = _daily_claim_observation(sb)
 
@@ -1654,11 +1660,13 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
                 status = _current_state(sb)
                 if status["status"] == "unavailable" and _daily_unavailable(after_scan):
+                    observe_teach(sb, "sportzino", "locked", "unavailable", teach_run)
                     await evidence.send('Sportzino Daily Bonus Unavailable.',
                         'sportzino_no_safe_claim',
                         discord_message='Sportzino Daily Bonus Unavailable.',
                         capture_current=_rewards_dialog_open(sb))
                 else:
+                    observe_teach(sb, "sportzino", "unknown", "unverified", teach_run)
                     await evidence.send('[Sportzino] No verified daily bonus button found; check screenshot.',
                         'sportzino_no_verified_claim')
                 return
@@ -1675,6 +1683,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             print(f"[Sportzino] Final claim result: {result}")
 
             if result["status"] in ("success", "claimed"):
+                observe_teach(sb, "sportzino", "after", "claimed", teach_run)
                 await evidence.send(
                                         "Sportzino Daily Bonus Claimed!",
                     "sportzino_claimed",
@@ -1684,6 +1693,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                 return
 
             if result["status"] in ('inbox', 'unavailable'):
+                observe_teach(sb, "sportzino", "after", "unverified", teach_run)
                 await evidence.send('[Sportzino] Claim result not confirmed; state: ' + result['status'],
                     'sportzino_post_claim_uncertain')
                 return

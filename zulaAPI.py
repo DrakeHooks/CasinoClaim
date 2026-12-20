@@ -8,12 +8,14 @@ import re
 import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from uuid import uuid4
 
 import discord
 from dotenv import load_dotenv
 from casino_credentials import read_login
 from seleniumbase import SB
 from balance_gatherer import balance_browser, checkpoint_wallet
+from teach_capture import observe as observe_teach
 
 load_dotenv()
 
@@ -1422,6 +1424,8 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
             print("[Zula] Post-login refresh complete (lobby expected).")
 
             # 3) Close 0/1/2 lobby popups — kept from your original flow
+            teach_run = uuid4().hex
+            observe_teach(sb, "zula", "popup", run=teach_run)
             _close_lobby_popups_flexible(sb)
 
             # 4) Extra safety cleanup — kept from your original flow
@@ -1472,9 +1476,11 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
                 return
 
             if await _send_daily_countdown(sb, channel, attempts=6 if pre_state["status"] == "daily_claimed" else 1):
+                observe_teach(sb, "zula", "locked", "unavailable", teach_run)
                 return
 
             if pre_state["status"] == "daily_claimed":
+                observe_teach(sb, "zula", "locked", "unavailable", teach_run)
                 print(f"[Zula] Already claimed before click: {pre_state}")
                 await _send_status_shot(
                     sb,
@@ -1510,6 +1516,7 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
                     )
                     return
 
+                observe_teach(sb, "zula", "unknown", "unverified", teach_run)
                 print("[Zula] No safe daily bonus claim candidate found.")
                 await _send_status_shot(
                     sb,
@@ -1535,6 +1542,7 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
             )
 
             # 8) Click only the selected daily reward candidate
+            observe_teach(sb, "zula", "before", "ready", teach_run)
             clicked = _click_candidate(sb, candidate.get("candidateId", ""))
 
             if not clicked:
@@ -1577,6 +1585,7 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
                 return
 
             if final_state["status"] in ("claim_success", "daily_claimed"):
+                observe_teach(sb, "zula", "after", "claimed", teach_run)
                 print(f"[Zula] Claimed successfully and verified: {final_state}")
                 await _send_post_claim(
                     sb,
@@ -1597,6 +1606,7 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
             )
 
             if final_success:
+                observe_teach(sb, "zula", "after", "claimed", teach_run)
                 print(f"[Zula] Claimed successfully via final success check: {final_success}")
                 await _send_post_claim(
                     sb,
@@ -1614,6 +1624,7 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
             )
 
             if transition:
+                observe_teach(sb, "zula", "after", "claimed", teach_run)
                 print(f"[Zula] Claimed successfully via daily-card transition: {transition}")
                 await _send_post_claim(
                     sb,
@@ -1624,6 +1635,7 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
                 await _send_daily_countdown(sb, channel)
                 return
 
+            observe_teach(sb, "zula", "after", "unverified", teach_run)
             print(
                 "[Zula] Claim click was not verified. "
                 f"Final state={final_state}; "

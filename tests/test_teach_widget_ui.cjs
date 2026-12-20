@@ -1,0 +1,199 @@
+// Optional real Chromium smoke test; uses a fake local dashboard API only.
+// CHROMIUM=/usr/bin/chromium node --test tests/test_teach_widget_ui.cjs
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const {createServer} = require('node:http');
+const {test} = require('node:test');
+
+const chromiumExecutable = process.env.CHROMIUM || '/usr/bin/chromium';
+let chromium;
+try { ({chromium} = require('playwright')); } catch (_) { /* optional browser test */ }
+
+test('Teach Mode uses saved captures to train, replay, and approve shadow rules only', {skip: !chromium}, async t => {
+  try { await fs.access(chromiumExecutable); } catch (_) { return t.skip('Chromium is not available'); }
+  const root = path.resolve(__dirname, '../dashboard/static');
+  const teach = {
+    capture_enabled: false,
+    sites:[{id:'reelzappy', label:'Reel Zappy'}],
+    profiles:{}, observations: {reelzappy: []}, reports: {},
+    suggestions: {reelzappy: []}, fixture_counts: {reelzappy: 0}, rollback_available: {},
+  };
+  const unsafeLabel = '<img src=/executed onerror=alert(1)>';
+  const url = 'https://example.test/rewards?private=yes#secret';
+  const observation = {
+    id:'sample-1', url, stage:'before', observed_at:1776000000, blocked:false,
+    elements:[
+      {id:'reward', role:'group', label:'Daily Bonus', visible:true, enabled:true},
+      {id:'collect', role:'button', label:'Collect', scope:'Daily Bonus', visible:true, enabled:true},
+      {id:'other', role:'button', label:unsafeLabel, visible:true, enabled:true},
+      {id:'wallet', role:'status', label:'Sweeps wallet', visible:true, enabled:true},
+    ],
+    decision:{state:'ready'}, legacy_outcome:'ready',
+  };
+  const state = {
+    bot:{state:'running'}, discord:{connected:false}, sites:[], history:[], layout:[],
+    workspace:{home:[{id:'summary',width:4,height:3}]},
+  };
+  const writes = [];
+  let injectionRequests = 0;
+  const server = createServer(async (req,res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const json = (value, status = 200) => {
+      res.writeHead(status, {'content-type':'application/json'});
+      res.end(JSON.stringify(value));
+    };
+    if (pathname === '/api/teach') {
+      if (req.headers['x-dashboard-request'] !== '1') return json({error:'Missing request guard'},403);
+      if (req.method === 'GET') return json(teach);
+      let buffer = '';
+      for await (const chunk of req) buffer += chunk;
+      const payload = JSON.parse(buffer);
+      writes.push(payload);
+      switch (payload.action) {
+        case 'capture': teach.capture_enabled = payload.enabled; break;
+        case 'train_page': teach.profiles.reelzappy = {url, rules:{}}; break;
+        case 'label':
+          teach.profiles.reelzappy.rules[payload.role] = [{role:'button',label:'Collect',scope:'Daily Bonus'}];
+          break;
+        case 'preview': teach.observations.reelzappy[0].preview = {state:'ready',claim_id:'collect'}; break;
+        case 'fixture': teach.fixture_counts.reelzappy++; break;
+        case 'replay':
+          teach.reports.reelzappy = {passed:true,cases:[{passed:true,expected:{state:'ready'},actual:{state:'ready'}}]};
+          teach.suggestions.reelzappy = [{id:'repair-1',kind:'claim',label:'Collect Daily',cases_passed:1}];
+          break;
+        case 'approve': teach.suggestions.reelzappy = []; teach.rollback_available.reelzappy = true; break;
+        case 'rollback': teach.rollback_available.reelzappy = false; break;
+        case 'reset_profile': delete teach.profiles.reelzappy; break;
+        default: return json({error:'Unexpected mutation'},400);
+      }
+      return json({state:teach});
+    }
+    if (pathname === '/api/state') return json(state);
+    if (pathname === '/api/workspace') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const {page,widgets} = JSON.parse(body);
+      state.workspace[page] = widgets;
+      return json(state);
+    }
+    if (pathname.startsWith('/api/')) return json({});
+    if (pathname === '/executed') { injectionRequests++; return json({},404); }
+    const file = pathname === '/' ? 'index.html' : pathname.slice(1);
+    if (!/^[\w.-]+(?:\/[\w.-]+)?$/.test(file) || file.split('/').includes('..')) return json({},404);
+    try {
+      const kind = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html';
+      res.writeHead(200, {'content-type':kind});
+      res.end(await fs.readFile(path.join(root,file)));
+    } catch (_) { res.end(); }
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({executablePath:chromiumExecutable, headless:true,args:['--no-sandbox']});
+    const page = await browser.newPage({viewport:{width:1440,height:1100}});
+    page.setDefaultTimeout(9000);
+    await page.goto('http://127.0.0.1:' + server.address().port);
+    const widget = page.locator('[data-widget=teach-mode]');
+    await widget.waitFor({state:'hidden'});
+    await page.getByRole('button',{name:'Edit layout'}).click();
+    await page.getByRole('button',{name:'Widgets'}).click();
+    await page.locator('dialog input[value="teach-mode"]').check();
+    await page.getByRole('button',{name:'Apply selection'}).click();
+    await page.getByRole('button',{name:'Save layout'}).click();
+    await page.getByRole('button',{name:'Edit layout'}).waitFor();
+    assert.ok(state.workspace.home.some(item => item.id === 'teach-mode'));
+    await widget.getByText('No captures yet.', {exact:false}).waitFor();
+    await widget.getByRole('button',{name:'Enable captures'}).click();
+    await widget.getByRole('button',{name:'Pause captures'}).waitFor();
+
+    teach.observations.reelzappy = [observation];
+    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByRole('button',{name:'Train this page'}).click();
+    await widget.getByRole('button',{name:'Page trained'}).waitFor();
+    assert.equal(await widget.locator('#teach-page').textContent(), 'https://example.test/rewards');
+    assert.ok((await widget.locator('#teach-element').textContent()).includes(unsafeLabel));
+    assert.equal(injectionRequests,0);
+    await widget.getByLabel('Captured element').selectOption('collect');
+    await widget.getByLabel('Teach as').selectOption('claim');
+    await widget.getByRole('button',{name:'Save label'}).click();
+    await widget.getByText('Saved shadow rules (1)').waitFor();
+    await widget.getByRole('button',{name:'Test recognition'}).click();
+    await widget.getByRole('button',{name:'Check this capture now'}).click();
+    await widget.getByText('Most recent preview').waitFor();
+    await widget.getByText('Save a verified replay example').click();
+    await widget.getByLabel('Expected state').selectOption('ready');
+    await widget.getByLabel('Expected Collect button').selectOption('collect');
+    await widget.getByLabel('Expected SC wallet (optional)').selectOption('wallet');
+    await widget.getByRole('button',{name:'Save replay example'}).click();
+    await widget.getByText('1 saved replay example.').waitFor();
+    await widget.getByRole('button',{name:'Run replay'}).click();
+    await widget.getByText('1 of 1 examples passed').waitFor();
+    await widget.getByRole('button',{name:'Review repairs'}).click();
+    await widget.getByRole('button',{name:'Review approval'}).click();
+    assert.equal(writes.some(r=>r.action==='approve'), false);
+    await widget.getByRole('button',{name:'Approve shadow alias'}).click();
+    await widget.getByRole('button',{name:'Roll back last repair'}).click();
+    await widget.getByRole('button',{name:'Restore previous profile'}).click();
+    await widget.getByText('Previous shadow profile restored.').waitFor();
+    assert.deepEqual(writes.map(row=>row.action), ['capture','train_page','label','preview','fixture','replay','approve','rollback']);
+    assert.deepEqual(writes.find(row=>row.action==='fixture').expected,{state:'ready',claim_id:'collect',wallet_ids:['wallet']});
+
+    teach.observations.reelzappy.push({...observation,id:'blocked-2',blocked:true});
+    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByLabel('Capture', {exact:true}).selectOption('blocked-2');
+    await widget.getByRole('button',{name:'Label elements'}).click();
+    await widget.getByText('Access was blocked.', {exact:false}).waitFor();
+    assert.equal(await widget.getByRole('button',{name:'Train this page'}).count(),0);
+    assert.equal(injectionRequests,0);
+
+    teach.observations.reelzappy.push({...observation,id:'moved',url:'https://example.test/new-rewards'});
+    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByLabel('Capture', {exact:true}).selectOption('moved');
+    await widget.getByRole('button',{name:'Review route reset'}).click();
+    assert.equal(writes.some(r=>r.action==='reset_profile'),false);
+    await widget.getByRole('button',{name:'Reset shadow profile'}).click();
+    await widget.getByRole('button',{name:'Train this page'}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'reset_profile',site:'reelzappy',confirm:true});
+  } finally {
+    await browser?.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('Read-only observer extracts scoped controls from rendered DOM and stops at payment or access screens', {skip: !chromium}, async t => {
+  try { await fs.access(chromiumExecutable); } catch (_) { return t.skip('Chromium is not available'); }
+  const {execFileSync} = require('node:child_process');
+  const injected = execFileSync('python3', ['-c','from teach_capture import READ_VISIBLE; print(READ_VISIBLE)'], {
+    cwd:path.resolve(__dirname,'..'), encoding:'utf8',
+  });
+  const browser = await chromium.launch({executablePath:chromiumExecutable, headless:true,args:['--no-sandbox']});
+  try {
+    const page = await browser.newPage({viewport:{width:1200,height:950}});
+    let fixture = `<!doctype html><style>article,dialog{padding:1rem}dialog{position:relative;margin:1rem}</style>
+      <article><h2>Progressive Daily Bonus</h2><button>Collect</button></article>
+      <article><h2>Weekly Reward</h2><button>Collect</button></article>
+      <dialog open><h2>Spring Promotion</h2><button aria-label="Close">×</button></dialog>
+      <article hidden><h2>Daily Bonus</h2><button>Collect</button></article>`;
+    const route = 'https://reelzappy.com/lobby';
+    await page.route('**/*',r => r.request().url() === route
+      ? r.fulfill({contentType:'text/html',body:fixture})
+      : r.abort());
+    await page.goto(route);
+    const capture = async () => page.evaluate(([script,url]) => new Function(script)(url), [injected,route]);
+    let out = await capture();
+    assert.equal(out.blocked,false);
+    const buttons = out.elements.filter(e=>e.role==='button' && e.label==='Collect');
+    assert.deepEqual(buttons.map(e=>e.scope), ['Progressive Daily Bonus','Weekly Reward']);
+    assert.ok(buttons.every(e=>e.enabled));
+    assert.ok(out.elements.find(e=>e.label==='Close' && e.scope==='Spring Promotion'));
+    fixture += '<dialog open><h2>Checkout</h2><p>Payment details</p></dialog>';
+    await page.reload();
+    out = await capture();
+    assert.deepEqual(out,{blocked:true,elements:[]});
+    fixture = '<h1>Verify your account</h1><input type="password" value="ignore-me">';
+    await page.reload();
+    assert.deepEqual(await capture(),{blocked:true,elements:[]});
+  } finally { await browser.close(); }
+});

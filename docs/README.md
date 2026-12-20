@@ -5,6 +5,7 @@
 - [Quick start](../README.md#installation): install and open the private dashboard.
 - [Discord setup](setup/discord.md): optional commands and notifications.
 - [Dashboard deployment](../dashboard/DEPLOY.md): existing installs, remote access, and deployment options.
+- [Teach Mode](teach-mode.md): train reward pages, replay examples, and review shadow repairs.
 - [Host updater](dashboard-updater.md): optional Alpine updater setup.
 - [Security](../SECURITY.md): credentials, release trust, and reporting.
 

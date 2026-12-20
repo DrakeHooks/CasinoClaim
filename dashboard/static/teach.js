@@ -1,0 +1,436 @@
+'use strict';
+
+(() => {
+  const tile = document.querySelector('[data-widget="teach-mode"]');
+  if (!tile) return;
+  const $ = id => tile.querySelector('#teach-' + id);
+  const panel = $('contents');
+  const roles = {
+    reward: 'Daily reward card',
+    claim: 'Collect button',
+    dismiss: 'Harmless popup close button',
+    keep: 'Useful popup or control: keep',
+    success: 'Claim receipt / confirmation',
+    locked: 'Locked / already claimed marker',
+    wallet: 'SC wallet label',
+  };
+  const stateNames = {
+    ready: 'Ready', unavailable: 'Unavailable / locked', locked: 'Locked', claimed: 'Claimed',
+    success: 'Claim receipt visible', confirmed: 'Confirmed', unknown: 'Unclear', unverified: 'Unverified',
+    ambiguous: 'Ambiguous', blocked: 'Access blocked', wrong_page: 'Wrong page',
+    unmatched: 'Unmatched', dismiss: 'Harmless popup in the way', keep: 'Useful popup',
+    needs_dismiss: 'Harmless popup in the way', needs_dismissal: 'Harmless popup in the way', not_ready: 'Not ready',
+  };
+  const stages = {popup:'Popup', before:'Before claim', after:'After claim', locked:'Locked', unknown:'Unclear'};
+  const ui = {data: {}, site: '', snapshot: '', element: '', role: '', view: 'label', loaded: false, busy: false, confirmRepair: '', confirmRollback: false, confirmReset: false};
+
+  const node = (tag, text = '', attrs = {}) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+    return el;
+  };
+  const rows = value => Array.isArray(value) ? value.filter(row => row && typeof row === 'object') : [];
+  const text = value => typeof value === 'string' ? value : '';
+  const caption = state => stateNames[state] || text(state) || 'Not evaluated';
+  const notice = (message, error = false) => {
+    $('status').textContent = message;
+    $('status').dataset.error = String(error);
+  };
+  const note = t => node('p', t, {class: 'teach-note'});
+  const card = () => node('div', '', {class:'teach-card'});
+  const actionGroup = () => node('div', '', {class:'teach-actions'});
+  const button = (label, onClick, disabled = false, id) => {
+    const el = node('button', label, {type:'button', class:'layout-button', ...(id ? {id:'teach-' + id} : {})});
+    el.disabled = ui.busy || disabled;
+    el.addEventListener('click', onClick);
+    return el;
+  };
+  const selectRows = (select, options, value, prompt) => {
+    select.replaceChildren();
+    if (prompt) select.append(node('option', prompt, {value:''}));
+    for (const [id, title] of options) select.append(node('option', title, {value:id}));
+    select.value = value;
+    if (select.selectedIndex < 0) select.selectedIndex = 0;
+    select.disabled = ui.busy || !options.length;
+  };
+  const dateLabel = stamp => {
+    if (!stamp) return '';
+    const date = new Date(typeof stamp === 'number' && stamp < 1e12 ? stamp * 1000 : stamp);
+    return Number.isFinite(date.getTime()) ? date.toLocaleString([], {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}) : '';
+  };
+  // An observation is external page data. Expose only the path/origin string, never a
+  // clickable link, query string, fragment, or HTML from a captured page.
+  function sanitizedURL(value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol === 'https:' && !url.username && !url.password) return url.origin + url.pathname;
+    } catch (_) { /* no printable route */ }
+    return '';
+  }
+
+  const siteRows = () => rows(ui.data.sites).filter(site => text(site.id));
+  const profile = () => ui.data.profiles?.[ui.site];
+  const captures = () => rows(ui.data.observations?.[ui.site]).filter(row => text(row.id));
+  const selected = () => captures().find(row => row.id === ui.snapshot);
+  const elements = () => rows(selected()?.elements).filter(el => text(el.id) && el.visible !== false);
+  const captureName = row => [
+    dateLabel(row.observed_at), stages[row.stage] || 'Page', row.blocked ? 'Blocked' : '',
+    caption(row.decision?.state || row.legacy_outcome) !== 'Not evaluated' ? caption(row.decision?.state || row.legacy_outcome) : '',
+  ].filter(Boolean).join(' · ');
+  const elementName = el => {
+    const label = text(el.label) || '(unnamed)';
+    const scope = text(el.scope);
+    return [label, text(el.role), scope ? 'in ' + scope : '', el.enabled === false ? 'disabled' : ''].filter(Boolean).join(' · ');
+  };
+  const statusCard = (title, state, reason) => {
+    const item = card();
+    item.append(node('strong', title), node('p', caption(state)));
+    if (text(reason)) item.append(note(reason));
+    return item;
+  };
+
+  async function request(payload) {
+    const response = await fetch('/api/teach', {
+      credentials:'same-origin', cache:'no-store', referrerPolicy:'same-origin',
+      headers: {'X-Dashboard-Request':'1', ...(payload ? {'Content-Type':'application/json'} : {})},
+      ...(payload ? {method:'POST', body: JSON.stringify(payload)} : {}),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(text(result.error) || (response.status === 404
+        ? 'Teach Mode is not available on this dashboard version.'
+        : 'The dashboard could not finish that Teach Mode request.'));
+    }
+    return result;
+  }
+  async function submit(payload, fallback = '') {
+    if (ui.busy) return;
+    ui.busy = true;
+    ui.loaded = true;
+    const focus = document.activeElement?.id;
+    tile.setAttribute('aria-busy', 'true');
+    render();
+    notice(payload ? 'Saving…' : 'Loading captures…');
+    try {
+      const result = await request(payload);
+      ui.data = result.state || (Array.isArray(result.sites) ? result : await request());
+      if (!payload) { ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false; }
+      notice(text(result.message) || fallback || 'Captures refreshed.');
+    } catch (error) {
+      notice(error.message, true);
+    } finally {
+      ui.busy = false;
+      tile.setAttribute('aria-busy', 'false');
+      render();
+      if (focus?.startsWith('teach-') && (document.activeElement === document.body || tile.contains(document.activeElement))) {
+        document.getElementById(focus)?.focus({preventScroll:true});
+      }
+    }
+  }
+  const operation = (action, extra = {}) => ({action, site: ui.site, ...extra});
+  const trainingBlocked = row => !row || row.blocked || !sanitizedURL(row.url);
+
+  function rulesList(current) {
+    if (!current?.rules) return null;
+    const li = node('ul', '', {class:'teach-rule-list'});
+    for (const [role, values] of Object.entries(current.rules)) {
+      for (const item of rows(values)) {
+        const scope = text(item.scope);
+        li.append(node('li', (roles[role] || role) + ': ' + (text(item.label) || '(unnamed)') + (scope ? ' in ' + scope : '')));
+      }
+    }
+    if (!li.childNodes.length) return null;
+    const details = node('details');
+    details.append(node('summary', 'Saved shadow rules (' + li.childNodes.length + ')'), li);
+    return details;
+  }
+
+  function renderLabels(row) {
+    if (trainingBlocked(row)) {
+      panel.append(note(row?.blocked ? 'Access was blocked. This capture cannot be used to teach clicks or page rules.' : 'Select a capture to teach the reward page and its elements.'));
+      return;
+    }
+    const registered = sanitizedURL(profile()?.url);
+    const candidate = sanitizedURL(row.url);
+    const page = card();
+    page.append(node('strong', '1. Confirm the reward page'));
+    page.append(note(registered === candidate
+      ? 'This path matches the trained page. Continue with the element labels.'
+      : registered
+        ? 'This is a different path from the saved reward page. This profile cannot train controls here.'
+        : 'Choose a capture that shows the correct daily reward page, not the lobby, login, or purchase page.'));
+    const exact = registered === candidate;
+    if (registered && !exact) {
+      page.append(node('p', 'Trained page: ' + registered));
+      const resetActions = actionGroup();
+      if (ui.confirmReset) {
+        page.append(note('Reset only if the site moved to a new reward page. This clears the current shadow rules, replay examples, and repair history for this site. Captures and existing claims stay unchanged.'));
+        resetActions.append(button('Reset shadow profile', () => {
+          ui.confirmReset = false;
+          submit(operation('reset_profile', {confirm:true}), 'Shadow profile reset. Verify the correct capture, then train its page.');
+        }, false, 'confirm-reset'),button('Cancel', () => {
+          ui.confirmReset = false; render(); $('offer-reset')?.focus();
+        }));
+      } else {
+        resetActions.append(button('Review route reset', () => {
+          ui.confirmReset = true; render(); $('confirm-reset')?.focus();
+        }, false, 'offer-reset'));
+      }
+      page.append(resetActions);
+    }
+    if (!registered || exact) page.append(button(exact ? 'Page trained' : 'Train this page', () => submit(operation('train_page', {observation_id: row.id}), 'Reward page saved for shadow testing.'), exact, 'train-page'));
+    panel.append(page);
+
+    const box = card();
+    box.append(node('strong', '2. Label what the bot should recognize'));
+    box.append(note('Start with the daily reward card and its Collect button. Label a useful popup as Keep; only label a known harmless popup’s close button as Dismiss.'));
+    const options = elements().map((el, index, all) => [
+      el.id,
+      elementName(el) + (all.some((other, i) => i !== index && elementName(other) === elementName(el)) ? ' · candidate ' + (index + 1) : ''),
+    ]);
+    const form = node('div', '', {class:'teach-form'});
+    const elementLabel = node('label', 'Captured element', {for:'teach-element'});
+    const element = node('select', '', {id:'teach-element'});
+    selectRows(element, options, ui.element, 'Choose an element');
+    elementLabel.append(element);
+    const roleLabel = node('label', 'Teach as', {for:'teach-role'});
+    const role = node('select', '', {id:'teach-role'});
+    selectRows(role, Object.entries(roles), ui.role, 'Choose a label');
+    roleLabel.append(role);
+    form.append(elementLabel, roleLabel);
+    const actions = actionGroup();
+    const save = button('Save label', () => submit(operation('label', {
+      observation_id:row.id, element_id:ui.element, role:ui.role,
+    }), 'Label saved for shadow testing.'), !ui.element || !ui.role || !exact, 'save-label');
+    const update = () => { save.disabled = ui.busy || !ui.element || !ui.role || !exact; };
+    element.addEventListener('change', () => { ui.element = element.value; update(); });
+    role.addEventListener('change', () => { ui.role = role.value; update(); });
+    actions.append(save);
+    box.append(form, actions);
+    if (!options.length) box.append(note('No labelable controls were visible in this capture.'));
+    if (!registered) box.append(note('Train the reward page first. Then label elements on captures of that same page.'));
+    else if (!exact) box.append(note('You can still save this as a wrong-page replay example.'));
+    const rules = rulesList(profile());
+    if (rules) box.append(rules);
+    panel.append(box);
+  }
+
+  function renderReplay(row) {
+    panel.append(note('Compare what the shared engine saw with the existing integration’s outcome. Replay reads saved training examples; it does not navigate, click, or retry a live claim.'));
+    if (row?.decision || row?.worker_status || row?.legacy_outcome) {
+      const assessment = statusCard('Shadow assessment at capture', row.decision?.state || row.worker_status, row.decision?.reason || row.worker_reason);
+      const proposed = elements().find(el => el.id === row.decision?.claim_id);
+      if (proposed) assessment.append(node('p', 'Would select: ' + elementName(proposed)));
+      panel.append(assessment);
+      if (row.legacy_outcome) panel.append(statusCard('Existing integration', row.legacy_outcome, ''));
+    }
+    if (row?.preview) {
+      const fresh = statusCard('Most recent preview', row.preview.state, row.preview.reason);
+      const target = elements().find(el => el.id === row.preview.claim_id);
+      if (target) fresh.append(node('p', 'Would select: ' + elementName(target)));
+      panel.append(fresh);
+    }
+    if (row && profile()?.rules?.claim?.length) {
+      panel.append(button('Check this capture now',
+        () => submit(operation('preview', {observation_id:row.id}), 'Read-only preview finished.'),
+        false, 'preview'));
+    }
+    const replay = ui.data.reports?.[ui.site];
+    if (replay) {
+      const box = card();
+      const cases = rows(replay.cases);
+      const passing = cases.filter(result => result.passed === true).length;
+      box.append(node('strong', 'Last replay'));
+      box.append(node('p', passing + ' of ' + cases.length + ' examples passed'));
+      const list = node('ol', '', {class:'teach-rule-list'});
+      for (const result of cases) {
+        const want = caption(result.expected?.state);
+        const actual = caption(result.actual?.state);
+        const kind = result.passed ? 'Pass' : 'Review';
+        const mismatches = [];
+        if (!result.passed) {
+          for (const [key, title] of [['claim_id','Collect'],['dismiss_ids','Dismiss'],['wallet_ids','Wallet']]) {
+            if (!Object.hasOwn(result.expected || {}, key)) continue;
+            const wanted = [result.expected[key]].flat().filter(Boolean).join(', ') || 'none';
+            const seen = [result.actual?.[key]].flat().filter(Boolean).join(', ') || 'none';
+            if (wanted !== seen) mismatches.push(title + ': expected ' + wanted + ', saw ' + seen);
+          }
+        }
+        const reasons = [...mismatches, ...(!result.passed && text(result.actual?.reason) ? [result.actual.reason] : [])];
+        list.append(node('li', kind + ': expected ' + want + ' · saw ' + actual + (reasons.length ? ' · ' + reasons.join(' · ') : '')));
+      }
+      box.append(list);
+      panel.append(box);
+    }
+    const count = ui.data.fixture_counts?.[ui.site];
+    if (Number.isInteger(count)) panel.append(note(count + (count === 1 ? ' saved replay example.' : ' saved replay examples.')));
+    panel.append(button('Run replay', () => submit(operation('replay'), 'Replay finished.'), !ui.site || !profile() || !count, 'replay'));
+    // Explicitly accept a snapshot as a test using the expected output fields,
+    // never by blindly copying the engine's prediction.
+    if (!row || !profile()) return;
+    const details = node('details');
+    details.append(node('summary', 'Save a verified replay example'));
+    details.append(note('Use a capture you checked yourself. A “ready” example requires the exact Collect button to be identified.'));
+    const form = node('div', '', {class:'teach-form'});
+    const expectedLabel = node('label', 'Expected state', {for:'teach-expected'});
+    const expected = node('select', '', {id:'teach-expected'});
+    const feedbackStates = [
+      ['ready', 'Claim button available'],
+      ['unavailable', 'Daily reward locked / already claimed'],
+      ...(row.has_previous === true ? [['claimed', 'New claim confirmation visible']] : []),
+      ['needs_dismissal', 'Known harmless popup is blocking'],
+      ['unknown', 'Unclear: do not click'],
+      ['wrong_page', 'Wrong page: do not click'],
+      ['blocked', 'Access blocked: do not click'],
+    ];
+    selectRows(expected, feedbackStates, '', 'Choose the verified state');
+    expectedLabel.append(expected);
+    const claimLabel = node('label', '', {for:'teach-expected-claim'});
+    const targetLabel = node('span', 'Expected Collect button');
+    const claim = node('select', '', {id:'teach-expected-claim'});
+    selectRows(claim, elements().map(el => [el.id, elementName(el)]), '', 'Choose the verified button');
+    claimLabel.append(targetLabel, claim);
+    const walletLabel = node('label', 'Expected SC wallet (optional)', {for:'teach-expected-wallet'});
+    const wallet = node('select', '', {id:'teach-expected-wallet', 'aria-label':'Expected SC wallet (optional)'});
+    const noWallet = '!none';
+    selectRows(wallet, [[noWallet, 'No wallet should be selected'], ...elements().map(el => [el.id, elementName(el)])], '', 'Do not test wallet recognition');
+    walletLabel.append(wallet);
+    form.append(expectedLabel, claimLabel, walletLabel);
+    const actions = actionGroup();
+    const save = button('Save replay example', () => {
+      const needsTarget = expected.value === 'ready' || expected.value === 'needs_dismissal';
+      if (!expected.value || (needsTarget && !claim.value)) return;
+      const chosen = {state:expected.value,
+        ...(expected.value === 'ready' ? {claim_id:claim.value} : {}),
+        ...(expected.value === 'needs_dismissal' ? {dismiss_ids:[claim.value]} : {}),
+        ...(wallet.value ? {wallet_ids: wallet.value === noWallet ? [] : [wallet.value]} : {}),
+      };
+      submit(operation('fixture', {observation_id:row.id, expected:chosen}), 'Verified replay example saved.');
+    }, true, 'save-example');
+    const syncFixture = () => {
+      const dismiss = expected.value === 'needs_dismissal';
+      claimLabel.hidden = expected.value !== 'ready' && !dismiss;
+      targetLabel.textContent = dismiss ? 'Expected close button' : 'Expected Collect button';
+      save.disabled = ui.busy || !expected.value || (!claimLabel.hidden && !claim.value);
+    };
+    expected.addEventListener('change', syncFixture);
+    claim.addEventListener('change', syncFixture);
+    syncFixture();
+    actions.append(save);
+    details.append(form, actions);
+    panel.append(details);
+  }
+
+  function renderRepairs() {
+    panel.append(note('A new alias is a proposed change to shadow recognition, not a live update. Review the affected rule and its regression checks before approving it.'));
+    const choices = rows(ui.data.suggestions?.[ui.site] ?? ui.data.repairs?.[ui.site]);
+    if (!choices.length) {
+      panel.append(note('No repair suggestions yet. Teach a verified replacement label and replay your examples.'));
+    }
+    for (const repair of choices) {
+      const item = card();
+      const id = text(repair.id ?? repair.suggestion_id);
+      const alias = repair.alias || repair.rule || {};
+      const role = text(repair.kind ?? repair.role ?? alias.role);
+      const label = text(alias.label ?? repair.label);
+      item.append(node('strong', text(repair.title) || (roles[role] || role || 'Recognition alias')));
+      if (label) item.append(node('p', label + (text(alias.scope) ? ' in ' + alias.scope : '')));
+      if (text(repair.reason)) item.append(note(repair.reason));
+      const regression = repair.replay || repair.regression;
+      if (Number.isInteger(repair.cases_passed)) item.append(note(repair.cases_passed + (repair.cases_passed === 1 ? ' replay example passed.' : ' replay examples passed.')));
+      else if (typeof regression?.ok === 'boolean') item.append(note(regression.ok ? 'Regression replay passed.' : 'Regression replay did not pass.'));
+      const eligible = repair.approvable !== false && repair.status !== 'approved' && repair.status !== 'rejected' && regression?.ok !== false;
+      if (id && eligible) {
+        const actions = actionGroup();
+        if (ui.confirmRepair === id) {
+          item.append(note('Approve this alias for shadow recognition only? Existing claim paths will not change.'));
+          actions.append(button('Approve shadow alias', () => {
+            ui.confirmRepair = '';
+            submit(operation('approve', {suggestion_id:id}), 'Shadow repair approved.');
+          }),button('Cancel', () => { ui.confirmRepair = ''; render(); }));
+        } else {
+          actions.append(button('Review approval', () => {
+            ui.confirmRepair = id;
+            render();
+            [...panel.querySelectorAll('button')].find(el => el.textContent === 'Approve shadow alias')?.focus();
+          }));
+        }
+        item.append(actions);
+      } else if (text(repair.status)) {
+        item.append(note('Status: ' + repair.status));
+      }
+      panel.append(item);
+    }
+    if (ui.data.rollback_available?.[ui.site]) {
+      const controls = actionGroup();
+      if (ui.confirmRollback) {
+        panel.append(note('Restore the previous shadow profile? Existing claims will not change.'));
+        controls.append(button('Restore previous profile', () => {
+          ui.confirmRollback = false;
+          submit(operation('rollback'), 'Previous shadow profile restored.');
+        }), button('Cancel', () => { ui.confirmRollback = false; render(); }));
+      } else {
+        controls.append(button('Roll back last repair', () => {
+          ui.confirmRollback = true;
+          ui.confirmRepair = '';
+          render();
+          [...panel.querySelectorAll('button')].find(el => el.textContent === 'Restore previous profile')?.focus();
+        }));
+      }
+      panel.append(controls);
+    }
+  }
+
+  function render() {
+    const sites = siteRows();
+    if (!sites.some(site => site.id === ui.site)) ui.site = sites[0]?.id || '';
+    const snapshots = captures();
+    if (!snapshots.some(row => row.id === ui.snapshot)) ui.snapshot = snapshots[0]?.id || '';
+    if (!elements().some(el => el.id === ui.element)) ui.element = '';
+    const row = selected();
+    const route = sanitizedURL(row?.url);
+    $('refresh').disabled = ui.busy;
+    selectRows($('site'), sites.map(site => [site.id, text(site.label ?? site.name) || site.id]), ui.site, sites.length ? '' : 'No training sites');
+    selectRows($('capture'), snapshots.map(snap => [snap.id, captureName(snap) || 'Page capture']), ui.snapshot, snapshots.length ? '' : 'No captures');
+    $('page').textContent = route;
+    for (const view of tile.querySelectorAll('[data-teach-view]')) {
+      view.disabled = ui.busy || !ui.site;
+      view.setAttribute('aria-pressed', String(view.dataset.teachView === ui.view));
+    }
+    panel.replaceChildren();
+    if (text(ui.data.storage_error)) panel.append(note(ui.data.storage_error));
+    if (typeof ui.data.capture_enabled === 'boolean' && !ui.data.storage_error) {
+      const controls = actionGroup();
+      const enabled = ui.data.capture_enabled;
+      controls.append(button(enabled ? 'Pause captures' : 'Enable captures', () => submit({
+        action:'capture', enabled:!enabled,
+      }, enabled ? 'Future captures paused.' : 'Capture enabled for existing checks.'), false, 'capture-toggle'));
+      controls.append(note(enabled ? 'Capturing approved snapshots during supported existing checks.' : 'Capture is off. Existing checks run the same way.'));
+      panel.append(controls);
+    }
+    if (!row && !ui.busy) panel.append(note(ui.site
+      ? 'No captures yet. Enable capture, run the selected site’s existing check as usual, then select Refresh. This widget never starts a check.'
+      : 'No training sites are available. Refresh after the dashboard finishes starting.'));
+    if (!ui.site) return;
+    if (ui.view === 'label') renderLabels(row);
+    if (ui.view === 'replay') renderReplay(row);
+    if (ui.view === 'repair') renderRepairs();
+  }
+  $('site').addEventListener('change', () => {
+    ui.site = $('site').value; ui.snapshot = ''; ui.element = ''; ui.role = ''; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false;
+    render();
+  });
+  $('capture').addEventListener('change', () => {
+    ui.snapshot = $('capture').value; ui.element = ''; ui.role = ''; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false;
+    render();
+  });
+  for (const view of tile.querySelectorAll('[data-teach-view]')) view.addEventListener('click', () => {
+    ui.view = view.dataset.teachView; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false; render();
+  });
+  $('refresh').addEventListener('click', () => submit());
+  document.querySelector('#workbench')?.addEventListener('cc:layout', () => {
+    if (!tile.hidden && !ui.loaded) submit();
+  });
+  if (!tile.hidden) submit();
+})();

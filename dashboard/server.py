@@ -34,6 +34,7 @@ from .live_log import LiveLog
 from .live_view import LiveView
 from .performance import PerformanceMonitor
 from .public_feeds import public_feed_state
+from .teach import store_for as teach_store_for
 from .update_api import UpdateRequestError, queue_update, update_status
 
 
@@ -49,6 +50,8 @@ STATIC = {
     "/rain-glass.css": ("rain-glass.css", "text/css; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/teach.js": ("teach.js", "text/javascript; charset=utf-8"),
+    "/teach.css": ("teach.css", "text/css; charset=utf-8"),
     "/updater.js": ("updater.js", "text/javascript; charset=utf-8"),
     "/settings": ("settings.html", "text/html; charset=utf-8"),
     "/settings.html": ("settings.html", "text/html; charset=utf-8"),
@@ -74,7 +77,7 @@ STATIC = {
     "/fonts/jetbrains-mono-latin-wght-normal.woff2": ("fonts/jetbrains-mono-latin-wght-normal.woff2", "font/woff2"),
     "/fonts/ibm-plex-mono-latin.woff2": ("fonts/ibm-plex-mono-latin.woff2", "font/woff2"),
 }
-MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions", "/api/workspace", "/api/update", "/api/font-library"))
+MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions", "/api/workspace", "/api/update", "/api/font-library", "/api/teach"))
 SITE_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 CHART_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
 ENV_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
@@ -88,7 +91,7 @@ MAX_WORKSPACE_WIDGETS = 40
 WORKSPACE_WIDGETS = {
     "home": frozenset((
         "summary", "scheduler", "sites", "balances", "config", "projection", "logs", "balance-movement",
-        "redemptions-summary", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies", "recent-claims", "live-view",
+        "redemptions-summary", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies", "recent-claims", "live-view", "teach-mode",
     )),
     "redemptions": frozenset(("metrics", "trend", "entries", "filters")),
 }
@@ -1173,6 +1176,11 @@ class Dashboard:
         return self.redemption_snapshot()
 
     def _dispatch(self, path, body, after_reply=None):
+        if path == "/api/teach":
+            try:
+                return teach_store_for(self._state_path).apply(body)
+            except ValueError as error:
+                raise RequestError(str(error)) from None
         if path == "/api/font-library":
             if set(body) != {"id"}:
                 raise RequestError("Choose one font from the library.")
@@ -1318,6 +1326,11 @@ class Dashboard:
                         return
                     if self.path == "/api/state":
                         self._json(200, dashboard.snapshot())
+                    elif self.path == "/api/teach":
+                        if not _live_view_from_dashboard(self.headers, dashboard._origin):
+                            self._json(403, {"error": "Request did not originate from this dashboard."})
+                        else:
+                            self._json(200, teach_store_for(dashboard._state_path).snapshot())
                     elif self.path == "/api/font-library":
                         self._json(200, catalog_payload())
                     elif font_slug := parse_font_path(self.path):

@@ -3,6 +3,7 @@
 # Login flow from Drake Hooks' Reel Zappy API (Casino Claim 3, v1.0.1).
 import re
 from time import monotonic
+from uuid import uuid4
 
 import discord
 from seleniumbase import SB
@@ -16,6 +17,7 @@ from balance_gatherer import balance_browser, capture_reelzappy_header, record_c
 from casino_credentials import read_login
 from reelzappy_dom import REELZAPPY_DOM
 from site_access import observe_site_access
+from teach_capture import observe as observe_teach
 
 
 HOSTS = {"reelzappy.com", "www.reelzappy.com"}
@@ -151,9 +153,13 @@ def _run(sb, username, password, evidence):
         return UNVERIFIED, f"Sign-in stopped: {issue}.", None
     evidence.checkpoint(sb)
     print("[Reel Zappy] Signed in.")
+    teach_run = uuid4().hex
     # Best effort: wallet or a vanished modal cannot become a claim.
     for _ in range(5):
-        if not _click(_probe(sb, "dismiss")):
+        popup = _probe(sb, "dismiss")
+        if popup is not None and not isinstance(popup, (bool, dict, list)):
+            observe_teach(sb, "reelzappy", "popup", run=teach_run)
+        if not _click(popup):
             break
         sb.wait(0.35)
     try:
@@ -174,6 +180,8 @@ def _run(sb, username, password, evidence):
         popup = _probe(sb, "dismiss")
         if _blocked(popup):
             return UNVERIFIED, f"Daily Bonus stopped: {_blocked(popup)}.", None
+        if popup is not None and not isinstance(popup, (bool, dict, list)):
+            observe_teach(sb, "reelzappy", "popup", run=teach_run)
         if _click(popup):
             reason = "A popup was still covering the lobby or store."
             quiet = 0
@@ -183,6 +191,7 @@ def _run(sb, username, password, evidence):
         if _blocked(state):
             return UNVERIFIED, f"Daily Bonus stopped: {_blocked(state)}.", None
         if isinstance(state, dict) and state.get("locked"):
+            observe_teach(sb, "reelzappy", "locked", "unavailable", teach_run)
             return UNAVAILABLE, "The Daily Bonus card is explicitly locked.", _timer(state.get("timer"))
         if isinstance(state, dict) and state.get("daily"):
             reason = "The Daily Bonus card appeared, but Collect was not uniquely reachable."
@@ -202,6 +211,7 @@ def _run(sb, username, password, evidence):
             if not isinstance(before, list) or before:
                 return UNVERIFIED, "Could not establish a clear Daily Bonus state before Collect.", None
             previous = set(before)
+            observe_teach(sb, "reelzappy", "before", "ready", teach_run)
             target = _probe(sb, "collect")
             if target is not None and not isinstance(target, (bool, dict, list)):
                 try:
@@ -231,6 +241,7 @@ def _run(sb, username, password, evidence):
                     quiet = 0
         sb.wait(0.4)
     else:
+        observe_teach(sb, "reelzappy", "unknown", "unverified", teach_run)
         return UNVERIFIED, reason, None
 
     deadline = monotonic() + 15
@@ -241,6 +252,7 @@ def _run(sb, username, password, evidence):
         if blocked:
             return UNVERIFIED, f"After Collect: {blocked}.", None
         if confirmed:
+            observe_teach(sb, "reelzappy", "after", "claimed", teach_run)
             return CLAIMED, "A new daily reward receipt confirmed the claim.", observed_timer
         now = _probe(sb, "daily")
         if _blocked(now):
@@ -249,10 +261,12 @@ def _run(sb, username, password, evidence):
             observed_timer = _timer(now.get("timer")) or observed_timer
             locked += 1
             if locked >= 3:
+                observe_teach(sb, "reelzappy", "after", "claimed", teach_run)
                 return CLAIMED, "The available Daily Bonus changed to a stable locked state.", observed_timer
         else:
             locked = 0
         sb.wait(0.4)
+    observe_teach(sb, "reelzappy", "after", "unverified", teach_run)
     return UNVERIFIED, "Collect was clicked once; the site did not confirm the claim.", None
 
 
