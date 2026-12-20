@@ -2,11 +2,11 @@
 
 A self-hosted Discord bot and private web dashboard for checking and collecting supported social casino bonuses.
 
-[Quick start](#installation) · [Supported casinos](#supported-casinos) · [Discord setup](discordBot.md) · [Deployment guide](dashboard/DEPLOY.md)
+[Quick start](#installation) · [Supported casinos](#supported-casinos) · [Discord setup](docs/setup/discord.md) · [Deployment guide](dashboard/DEPLOY.md) · [Repository layout](docs/README.md)
 
 ## Private web dashboard
 
-![CasinoClaim dashboard showing account and redeemable balances, scheduler controls, and upcoming unlocks](docs/dashboard-preview.webp)
+![CasinoClaim dashboard showing account and redeemable balances, scheduler controls, and upcoming unlocks](docs/images/dashboard-preview.webp)
 
 *CasinoClaim running with sample data in the Ocean theme.*
 
@@ -73,7 +73,7 @@ DASHBOARD_ORIGIN=http://127.0.0.1:8787
 
 **Reel Zappy:** Save your email and password in the Reel Zappy row in the dashboard, or set `REELZAPPY=email:password` in the active `.env`. The 24-hour scheduler and `!reelzappy` use the same integration. The SC wallet is read from the signed-in lobby; a countdown is recorded only when labeled on the daily bonus card. If the site asks for human verification, the run stops without claiming.
 
-**Discord is optional.** Leave both Discord fields unset for a dashboard-only install. For Discord commands and notifications, [create a Discord bot](discordBot.md) and add both `DISCORD_TOKEN` and `DISCORD_CHANNEL` to the same file. An existing install with both values keeps using Discord unless you explicitly opt out. To disable Discord without deleting its settings, set `CASINOCLAIM_DASHBOARD_ONLY=1` and recreate the bot with the same Compose files.
+**Discord is optional.** Leave both Discord fields unset for a dashboard-only install. For Discord commands and notifications, [create a Discord bot](docs/setup/discord.md) and add both `DISCORD_TOKEN` and `DISCORD_CHANNEL` to the same file. An existing install with both values keeps using Discord unless you explicitly opt out. To disable Discord without deleting its settings, set `CASINOCLAIM_DASHBOARD_ONLY=1` and recreate the bot with the same Compose files.
 
 You can add supported casino credentials from the dashboard after signing in. Do not send the password, Discord token, or environment file in chat or commit them to Git.
 
