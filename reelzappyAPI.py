@@ -1,7 +1,6 @@
 # CasinoClaim / Reel Zappy
 # Original adapter contributed by WaterTrooper.
 # Login flow from Drake Hooks' Reel Zappy API (Casino Claim 3, v1.0.1).
-import io
 import re
 from time import monotonic
 
@@ -12,7 +11,7 @@ from selenium.common.exceptions import (
     StaleElementReferenceException,
 )
 
-from americanluck_evidence import capture, first_party
+from americanluck_evidence import Evidence, first_party
 from balance_gatherer import balance_browser, capture_reelzappy_header, record_claim_countdown
 from casino_credentials import read_login
 from reelzappy_dom import REELZAPPY_DOM
@@ -56,7 +55,7 @@ def _click(target):
     return True
 
 
-def _login(sb, username, password):
+def _login(sb, username, password, evidence):
     """Drake Hooks login flow: open the site in UC mode, click Log In, fill the form,
     click the captcha, submit. Steps fail soft and are only logged; _wait_signed_in()
     decides whether sign-in worked. Returns an issue string, or None to carry on."""
@@ -65,6 +64,7 @@ def _login(sb, username, password):
         sb.maximize()
         sb.uc_open_with_reconnect(SITE_URL, 4)
         sb.wait_for_ready_state_complete()
+        evidence.checkpoint(sb)
         print("[Reel Zappy] Site loaded.")
     except Exception as e:
         print(f"[Reel Zappy] Site navigation error: {e}")
@@ -142,10 +142,11 @@ def _result_snapshot(sb, previous):
     return bool(isinstance(receipts, list) and set(receipts) - previous), None
 
 
-def _run(sb, username, password):
-    issue = _login(sb, username, password) or _wait_signed_in(sb)
+def _run(sb, username, password, evidence):
+    issue = _login(sb, username, password, evidence) or _wait_signed_in(sb)
     if issue:
         return UNVERIFIED, f"Sign-in stopped: {issue}.", None
+    evidence.checkpoint(sb)
     print("[Reel Zappy] Signed in.")
     # Best effort: wallet or a vanished modal cannot become a claim.
     for _ in range(3):
@@ -170,6 +171,7 @@ def _run(sb, username, password):
             return UNAVAILABLE, "The Daily Bonus card is explicitly locked.", _timer(state.get("timer"))
         if isinstance(state, dict) and state.get("daily"):
             _probe(sb, "focus")
+            evidence.checkpoint(sb)
             before = _probe(sb, "receipts")
             if _blocked(before):
                 return UNVERIFIED, f"Daily Bonus stopped: {_blocked(before)}.", None
@@ -223,34 +225,26 @@ async def reelzappy_uc(ctx, channel: discord.abc.Messageable):
     """Stable adapter entry point registered by the original PR."""
     del ctx
     await channel.send("Launching **Reel Zappy**…")
+    evidence = Evidence("Reel Zappy", HOSTS)
     status, reason, timer, image = UNVERIFIED, "The Chrome worker did not start.", None, None
     try:
-        username, sep, password = read_login("REELZAPPY").partition(":")
+        username, sep, password = (read_login("REELZAPPY") or "").partition(":")
         if not (sep and username.strip() and password):
             reason = "Save Reel Zappy email and password in Dashboard → Credentials or set REELZAPPY."
         else:
             with balance_browser(SB(browser="chrome", uc=True, headed=True, page_load_strategy="eager"), "reelzappy") as sb:
                 try:
-                    status, reason, timer = _run(sb, username, password)
+                    status, reason, timer = _run(sb, username, password, evidence)
                 except Exception as error:
                     reason = f"The browser run stopped ({type(error).__name__})."
                 finally:
-                    image = capture(sb, hosts=HOSTS, site_label="Reel Zappy")
+                    image = evidence.final_frame(sb)
     except Exception as error:
         print(f"[Reel Zappy] Could not finish the browser run ({type(error).__name__}).")
     if timer:
-        record_claim_countdown("reelzappy", timer)
-        await channel.send(f"Next Reel Zappy Bonus Available in: {timer}")
-    caption = f"{status}\n{reason}"
-    if image:
-        with io.BytesIO(image) as payload:
-            photo = discord.File(payload, filename="reelzappy_status.png")
-            try:
-                await channel.send(caption, file=photo)
-                return
-            except discord.HTTPException as error:
-                if error.status not in {400, 403, 413}:
-                    raise
-            finally:
-                photo.close()
-    await channel.send(caption)
+        try:
+            record_claim_countdown("reelzappy", timer)
+            await channel.send(f"Next Reel Zappy Bonus Available in: {timer}")
+        except Exception as error:
+            print(f"[Reel Zappy] Countdown unavailable ({type(error).__name__}).")
+    await evidence.send(channel, status, reason, current=image)

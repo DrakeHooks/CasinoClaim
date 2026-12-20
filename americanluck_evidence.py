@@ -1,4 +1,4 @@
-"""Private, credential-masked reporting for a single American Luck run."""
+"""Private, credential-masked reporting for a single browser run."""
 import io
 import re
 import tempfile
@@ -139,32 +139,63 @@ def diagnostic_image(status, reason):
         return stream.getvalue()
 
 
+def _smaller_png(image):
+    with Image.open(io.BytesIO(image)) as frame, io.BytesIO() as output:
+        frame.thumbnail((1280, 800))
+        frame.convert("RGB").quantize(256).save(output, "PNG", optimize=True)
+        return output.getvalue()
+
+
 class Evidence:
-    def __init__(self):
+    """Keep only this run's most recent masked frame in memory."""
+
+    def __init__(self, site_label="American Luck", hosts=FIRST_PARTY):
+        self.site_label = site_label
+        self.hosts = hosts
+        self.prefix = site_label.lower().replace(" ", "")
         self.latest = None
 
     def checkpoint(self, browser):
-        self.latest = capture(browser) or self.latest
+        try:
+            frame = capture(browser, hosts=self.hosts, site_label=self.site_label)
+            if frame:
+                with Image.open(io.BytesIO(frame)) as png:
+                    png.verify()
+                self.latest = frame
+                return frame
+        except Exception as error:
+            print(f"[{self.site_label}] Screenshot unavailable ({type(error).__name__}).")
+        return None
+
+    def final_frame(self, browser):
+        # One more attempt if a route transition invalidated the mask.
+        return self.checkpoint(browser) or self.checkpoint(browser)
 
     async def send(self, channel, status, reason, *, current=None):
-        print(f"[American Luck] {reason}")
         image = current or self.latest
-        if current:
-            suffix, filename = f"\n{reason}", "americanluck_status.png"
-        elif image:
-            suffix, filename = f"\n{reason} Screenshot: earlier in this run.", "americanluck_earlier.png"
-        else:
-            suffix, filename = f"\n{reason} No safe browser screenshot was available.", "americanluck_diagnostic.png"
+        kind = "status"
+        caption = f"{status}\n{reason}"
+        if not image:
+            kind = "diagnostic"
             image = diagnostic_image(status, reason)
-        with io.BytesIO(image) as payload:
-            attachment = discord.File(payload, filename=filename)
-            try:
-                await channel.send(status + suffix, file=attachment)
-                return
-            except discord.HTTPException as error:
-                if error.status not in {400, 403, 413}:
-                    raise
-                print(f"[American Luck] Discord rejected the attachment: HTTP {error.status}")
-            finally:
-                attachment.close()
+            caption += " No safe screenshot was available."
+        elif not current:
+            kind = "earlier"
+            caption += " Screenshot from earlier in this run."
+
+        for attempt in range(2):
+            with io.BytesIO(image) as payload:
+                attachment = discord.File(payload, filename=f"{self.prefix}_{kind}.png")
+                try:
+                    await channel.send(caption, file=attachment)
+                    return
+                except discord.HTTPException as error:
+                    if error.status == 403:
+                        break
+                    if error.status not in {400, 413}:
+                        raise
+                finally:
+                    attachment.close()
+            if not attempt:
+                image = _smaller_png(image)
         await channel.send(f"{status}\n{reason} Discord rejected the image attachment.")
