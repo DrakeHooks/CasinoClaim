@@ -146,6 +146,7 @@ def _run(sb, username, password):
     issue = _login(sb, username, password) or _wait_signed_in(sb)
     if issue:
         return UNVERIFIED, f"Sign-in stopped: {issue}.", None
+    print("[Reel Zappy] Signed in.")
     # Best effort: wallet or a vanished modal cannot become a claim.
     for _ in range(3):
         if not _click(_probe(sb, "dismiss")):
@@ -156,8 +157,10 @@ def _run(sb, username, password):
     except Exception as error:
         print(f"[Reel Zappy] Wallet precheck skipped ({type(error).__name__}).")
 
-    _click(_probe(sb, "store"))
+    opened = _click(_probe(sb, "store"))
     reopened = False
+    interrupted = False
+    quiet = 0
     deadline = monotonic() + 14
     while monotonic() < deadline:
         state = _probe(sb, "daily")
@@ -178,9 +181,17 @@ def _run(sb, username, password):
                 except (StaleElementReferenceException, ElementClickInterceptedException, ElementNotInteractableException):
                     return UNVERIFIED, "The verified Daily Bonus click was interrupted.", None
                 break
-        elif _click(_probe(sb, "dismiss")) and not reopened:
-            sb.wait(0.35)
-            reopened = _click(_probe(sb, "store"))
+        elif _click(_probe(sb, "dismiss")):
+            interrupted = opened
+            quiet = 0
+        else:
+            # A late promo may intercept or cancel the initial store click.
+            quiet += 1
+            if quiet >= 2 and (not opened or (interrupted and not reopened)):
+                if _click(_probe(sb, "store")):
+                    reopened = opened
+                    opened = True
+                    interrupted = False
         sb.wait(0.4)
     else:
         return UNVERIFIED, "No unique, reachable Daily Bonus Collect was found.", None

@@ -12,7 +12,7 @@ const enabled=el=>visible(el) && !el.closest(':disabled,[disabled],[aria-disable
     getComputedStyle(el).pointerEvents!=='none';
 const provider=/\b(?:google|facebook|apple|oauth|sso|passkey|magic link|send (?:me )?(?:a |an )?(?:log[ -]?in|sign[ -]?in)? ?link|connect account)\b/i;
 const danger=/\b(?:payment details|order summary|verify your (?:age|location|identity|account)|verification code|responsible (?:gaming|play)|self.exclusion|confirm (?:purchase|age)|terms (?:have changed|of use have changed))\b/i;
-const dialogs='dialog[open],[role="dialog"],[aria-modal="true"],[role="alertdialog"],.app-dialog,.coin-store-dialog,.coin-store-modal';
+const dialogs='dialog[open],[role="dialog"],[aria-modal="true"],[role="alertdialog"],.app-dialog,.modal,.popup,.promo-modal,.challenge-modal,[class$="-dialog"],.coin-store-dialog,.coin-store-modal';
 const sensitive='iframe[title*="captcha" i],iframe[src*="challenges.cloudflare.com" i],iframe[title*="security challenge" i],#challenge-form,input[autocomplete="one-time-code"],input[autocomplete^="cc-"]';
 if (!['https://reelzappy.com','https://www.reelzappy.com'].includes(location.origin) ||
     /\/(?:captcha|verification|verify|kyc|checkout|cashier|deposit|payment|redeem|play|game)(?:\/|$)/i.test(location.pathname))
@@ -57,30 +57,51 @@ const stores=layers.concat(all(document,'.coin-store,[data-testid="coin-store"],
     .filter((el,i,items)=>items.indexOf(el)===i && visible(el) &&
        (named(el) || el.matches('.coin-store-dialog,.coin-store-modal,[data-testid="coin-store"],[data-sentry-component="CoinStoreDialog"]')));
 const root=stores.find(el=>stores.every(other=>el.contains(other)));
-const storeButton=all(document,'button.coin-store-button,header button,nav button').filter(btn=>visible(btn) &&
-    !btn.closest(dialogs+',form,a') && (btn.matches('button.coin-store-button') ||
+// A modal can make the underlying member header inert or aria-hidden.
+// Read its rendered evidence separately from click eligibility.
+const rendered=el=>el.getClientRects().length>0 && getComputedStyle(el).visibility==='visible' &&
+    (!el.checkVisibility || el.checkVisibility({opacityProperty:true,visibilityProperty:true}));
+const headers='header,nav,.header,[role=banner],.app-header,.rz-header,[class*="header-auth" i],[data-sentry-component="HeaderAuth"]';
+const headerControls=all(document,'button,[role=button],a').filter(el=>
+    (el.matches('button.coin-store-button') || el.closest(headers)) && !el.closest(dialogs+',form') && rendered(el));
+const storeButton=headerControls.filter(btn=>!btn.closest('a') && (btn.matches('button.coin-store-button') ||
     labels(btn).some(t=>/^(?:coin store|get coins)$/i.test(t))));
-const authenticated=/^\/lobby(?:\/|$)/i.test(location.pathname) ||
-    all(document,'header button,nav button,header a').some(el=>visible(el) && labels(el).some(l=>/^(?:my account|log out|sign out)$/i.test(l)));
+const guest=headerControls.some(el=>labels(el).some(l=>/^(?:log[ -]?in|sign[ -]?in|register|sign[ -]?up)$/i.test(l)));
+const wallet=storeButton.some(btn=>{
+    const bar=btn.closest(headers) || btn.parentElement;
+    if(bar===document.body || bar.querySelector(dialogs)) return false;
+    const copy=text(bar);
+    return copy.length<500 && /\b(?:GC|SC)\s*[\d,.]+\b|\b[\d,.]+\s*(?:GC|SC)\b/i.test(copy);
+});
+const authenticated=!guest && (wallet || /^\/lobby(?:\/|$)/i.test(location.pathname) ||
+    headerControls.some(el=>labels(el).some(l=>/^(?:my account|log out|sign out)$/i.test(l))));
 if(stage==='signed-in') return authenticated && (!!root || storeButton.length===1);
 if(!authenticated) return {blocked:'a signed-in lobby could not be verified'};
-const optional=/\b(?:special offer|limited.time offer|welcome back offer|sale ends|not now|no thanks|extra coins|connect (?:with|your) (?:google|facebook)|promotion ends)\b/i;
+const reachable=btn=>{
+    if(!enabled(btn)) return false;
+    const r=btn.getBoundingClientRect();
+    return btn.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+};
 if(stage==='dismiss'){
-    const choices=[];
+    const optional=/\b(?:special offer|limited.time offer|welcome back offer|sale ends|not now|no thanks|extra coins|connect (?:with|your) (?:google|facebook)|promotion ends|spin\s*storm challenge)\b/i;
+    const choices=new Set();
     for(const layer of layers){
-        if (stores.some(store=>layer.contains(store) || store.contains(layer)) || danger.test(text(layer)) ||
-            /\b(?:daily (?:bonus|reward)|congratulations|successfully claimed)\b/i.test(text(layer))) continue;
-        if(!optional.test(text(layer)) && !layer.querySelector('button.retarget-close')) continue;
-        for(const btn of all(layer,'button.app-dialog__close-button,button.retarget-close,button[aria-label]')){
-            if(enabled(btn) && !btn.closest('form,a') && (btn.matches('button.app-dialog__close-button,button.retarget-close') ||
-               labels(btn).some(t=>/^(?:close|dismiss|no thanks|not now)(?: (?:offer|dialog|popup))?$/i.test(t))) &&
-               !labels(btn).some(t=>/\b(?:buy|play|collect|claim|continue|verify|connect)\b/i.test(t))) choices.push(btn);
+        const copy=text(layer);
+        if(stores.some(store=>layer.contains(store) || store.contains(layer)) || danger.test(copy) ||
+            /\b(?:daily (?:login )?(?:bonus|rewards?)|congratulations|successfully claimed|verification|checkout|cookies?|privacy|security check)\b/i.test(copy)) continue;
+        if(!optional.test(copy) && !layer.querySelector('button.retarget-close') &&
+            !(/prize pool breakdown/i.test(copy) && /how to participate/i.test(copy))) continue;
+        for(const btn of all(layer,controls)){
+            if(btn.closest('form,a') || !reachable(btn)) continue;
+            const names=labels(btn);
+            const known=btn.matches('.app-dialog__close-button,.retarget-close,.modal-close,.close-button,[class*="__close-button"],[data-testid="close"]');
+            if((known || names.length) && names.every(t=>/^(?:[×✕✖x]|close|dismiss|no thanks|not now)(?: (?:offer|dialog|popup|modal|challenge))?$/i.test(t)))
+                choices.add(btn);
         }
     }
-    const unique=[...new Set(choices)];
-    return unique.length===1 ? unique[0] : null;
+    return choices.size===1 ? [...choices][0] : null;
 }
-if(stage==='store') return !stores.length && storeButton.length===1 && enabled(storeButton[0]) ? storeButton[0] : null;
+if(stage==='store') return !stores.length && storeButton.length===1 && reachable(storeButton[0]) ? storeButton[0] : null;
 const social=/\b(?:facebook|google grab|social (?:connect|reward)|extra coins|connect (?:with|account)|purchase|checkout)\b/i;
 if(stage==='receipts'){
     return layers.filter(el=>{
