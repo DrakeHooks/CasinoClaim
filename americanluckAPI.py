@@ -290,17 +290,30 @@ def _appears_already_claimed(sb: SB) -> bool:
     )) and _collect_button_inside_card(sb, card) is None
 
 
+def _retry_login_cookie(sb, attempt):
+    # The consent panel can reappear after hydration or intercept submit.
+    # Only retry the existing consent handler on the first-party login page.
+    if attempt not in (2, 7, 14):
+        return False
+    url = sb.get_current_url()
+    if first_party(url) and url.split("?", 1)[0].split("#", 1)[0].rstrip("/").endswith("/login"):
+        return accept_cookie_banner(sb, passes=1)
+    return False
+
+
 def _sign_in(sb, username, password, evidence):
     sb.uc_open_with_reconnect(LOGIN_URL, 8)
     sb.wait_for_ready_state_complete()
     evidence.checkpoint(sb)
-    accept_cookie_banner(sb)
-    for _ in range(20):
+    if accept_cookie_banner(sb):
+        accept_cookie_banner(sb, passes=1)
+    for attempt in range(20):
         if _probe(sb, "signed-in"):
             return True
         form = _probe(sb, "form")
         if form:
             break
+        _retry_login_cookie(sb, attempt)
         sb.wait(0.5)
     else:
         return False
@@ -320,11 +333,12 @@ def _sign_in(sb, username, password, evidence):
     sb.wait(1.5)
     accept_cookie_banner(sb, passes=2)
 
-    for _ in range(20):
+    for attempt in range(20):
         if _probe(sb, "signed-in"):
             return True
         if _click(_probe(sb, "submit")):
             break
+        _retry_login_cookie(sb, attempt)
         sb.wait(0.5)
     else:
         return False
