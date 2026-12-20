@@ -162,6 +162,7 @@ def _casino_worker_busy() -> bool:
 # Debug helpers
 # ───────────────────────────────────────────────────────────
 from helperAPI import normalize_casino_key, run_with_periodic_screenshots
+from teach_hooks import shared_browser_boundary
 from balance_gatherer import (configure_balance_gatherer, manual_balance_site,
                               shared_balance_run, shared_wallet_navigation)
 
@@ -1146,6 +1147,7 @@ def _monitor_chrome_commands(chrome_driver):
         # passive same-site snapshot. This never issues a navigation or click.
         target = params.get("url") if command == "get" and isinstance(params, dict) else None
         try:
+            shared_browser_boundary(chrome_driver, command)
             if target is not None:
                 shared_wallet_navigation(chrome_driver, target)
             result = original_execute(command, params)

@@ -5,7 +5,7 @@ Teach Mode compares a new, reusable reward recognizer with the existing adapters
 ## Open the widget and collect examples
 
 1. Open the private dashboard. On **Home**, choose **Edit Layout → Widgets**, add **Teach Mode**, and save the layout. An existing layout is unchanged until you add the widget.
-2. Open the widget and select **Enable captures**. Capture is off by default. The first supported sites are **Reel Zappy, Sportzino, and Zula**.
+2. Open the widget and select **Enable captures**. Capture is off by default. Eligible existing site adapters can provide read-only captures. See **Site coverage** for the current details.
 3. Let the site's usual scheduled check run or use its existing manual command. Teach Mode does not start checks or add retries. Select the site, click **Refresh**, and pick a capture. Check the timestamp and route. Depending on what the adapter saw, captures show the lobby/popup, the card before a claim, the result afterward, a locked reward, or an unverified surface. The widget shows the legacy outcome when available.
 4. Start with a capture showing the actual **daily reward**, not the lobby or a purchase page. Select **Train this page**. The engine learns the exact HTTPS host and page path, not a whole domain. Query strings and fragments are not stored. Training another route requires a confirmed reset, which clears the old rules and replay cases but keeps recent captures.
 
@@ -42,3 +42,13 @@ The separate attempt ledger and live coordinator are infrastructure for a future
 For future adapters, the reusable pieces are the typed observation format in [`teach_capture.py`](../teach_capture.py), the profile evaluator and replay gate in [`claim_engine.py`](../claim_engine.py), the bounded subprocess/attempt ledger in [`claim_worker.py`](../claim_worker.py), and the dormant [single-attempt coordinator](../claim_attempt.py). A typical site should only need a permission-checked observation hook and a taught profile, not a copy of the existing popup and claim-candidate logic.
 
 When backing up the private mounted config directory, include `teach-mode.json` and `teach-worker.sqlite3` with the bot stopped or using a consistent filesystem snapshot. Do not commit or share them. Existing dashboard and credential backups are otherwise unchanged.
+
+## Review first, across the catalog
+
+The default widget tab is **Review**. Once you enable capture, CasinoClaim's existing shared-browser and dedicated-browser adapters feed the same recognizer. No new site script is needed just to teach an eligible first-party reward surface. Use the **Site coverage** menu to see which entries are passive, manual only, or unavailable. A site with no eligible browser capture appears as a review flag rather than as a successful integration. Automatic observation remains unavailable for Stake.us (automation prohibited), tracker-only Gleaming, and legacy entries without a verified current lobby.
+
+The engine uses your labels on each trained route to identify its next safe candidate, a useful popup to keep, a harmless close button, a locked reward, a receipt, or an unknown page. **Review flags are on by default when capture is enabled.** A new candidate, untrained/changed page, ambiguous state, difference from the old adapter, or finished repair can be flagged. Repeated identical findings update one row rather than creating a new one every run. Use **Open capture** to look at the evidence or **Open shadow repair** to inspect a tested alias. **Acknowledge** clears the flag; it never approves a site action.
+
+**Dara wheels:** A wheel that costs money or coins is a paid action, not a claim. Spin/game controls remain manual even when the pictured spin is free. If the observer sees a paid wheel or play screen, it flags it without offering the Spin button as a label or a claim. If there is a separate free daily reward card, teach that exact card and button on its own safe capture. If the site changes what the same button does, leave that surface manual or untrained.
+
+Passive capture is bounded and best-effort, not a guarantee that each legacy UI will expose each intermediate modal. A legacy browser that is already hung can still stall its own run; only the shadow evaluation subprocess has a hard timeout. The testing release does not start new browsers, automate purchases, move the live claim path, or use flags as approval to click.

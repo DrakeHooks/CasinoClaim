@@ -1,18 +1,85 @@
 """Read-only, bounded Teach Mode observations. Never use these IDs to click."""
 import re
+from collections.abc import Mapping
+from functools import lru_cache
 from urllib.parse import urlsplit, urlunsplit
 
 
-SITES = {
-    "reelzappy": ("Reel Zappy", frozenset(("reelzappy.com", "www.reelzappy.com"))),
-    "sportzino": ("Sportzino", frozenset(("sportzino.com", "www.sportzino.com"))),
-    "zula": ("Zula", frozenset(("zulacasino.com", "www.zulacasino.com"))),
+# These aliases are explicit, first-party lobby hosts already used by the
+# checked-in integrations. Never infer aliases from a suffix (including www).
+_VERIFIED_ALIASES = {
+    "reelzappy": ("www.reelzappy.com",),
+    "sportzino": ("www.sportzino.com",),
+    "zula": ("zulacasino.com",),
+    "jumbo": ("www.jumbo88.com",),
 }
-STAGES = frozenset(("popup", "before", "after", "locked", "unknown"))
+# A game-named route can be a catalogued lobby. Only its exact path is
+# accepted, not game detail/launch URLs under it.
+_GAME_LOBBIES = {("jumbo", "/games"), ("spree", "/slots")}
+# Anonymous, known navigation surfaces. Unknown alphanumeric paths can still
+# be private slugs, so never send them to the dashboard as observed routes.
+_COMMON_ROUTES = frozenset((
+    "/", "/app", "/app/lobby", "/casino", "/casino/home", "/casino/lobby", "/home",
+    "/lobby", "/main", "/public-lobby/lobby", "/promotion", "/promotions",
+    "/promotions/promo", "/promotions/promo/daily-bonus", "/promotions/promo/daily-login-bonus",
+    "/promotions/promo/login-bonus", "/promotions/daily-bonus", "/promotions/daily-login-bonus",
+    "/bonus", "/bonuses", "/daily-bonus", "/login-bonus", "/reward", "/rewards",
+    "/rewards/active", "/rewards/daily", "/rewards/daily-bonus", "/challenges",
+    "/get-coins", "/coin-store", "/store", "/store/features", "/daily-reward",
+))
+_SITE_ROUTES = {"spinpals": frozenset(("/user/store",))}
+
+
+
+def _catalog_entry(entry):
+    note = entry.get("note", "")
+    if entry["id"] == "stake" or re.search(r"prohibits? automated", note, re.I):
+        return frozenset(), "manual_only", note or "This site prohibits automated claims."
+    origin = urlsplit(entry.get("url") or "")
+    if entry.get("mode") == "legacy" or not origin.hostname or origin.scheme != "https":
+        return frozenset(), "unavailable", note or "No verified HTTPS lobby is available."
+    if entry.get("mode") == "tracker":
+        return frozenset(), "unavailable", note or "No running adapter can provide a sample."
+    return (frozenset((origin.hostname, *_VERIFIED_ALIASES.get(entry["id"], ()))), "passive",
+            note or "Samples only from an existing supported adapter run.")
+
+
+@lru_cache(maxsize=1)
+def _catalog():
+    # dashboard imports Teach Mode during initialization. Resolve the checked-in
+    # catalog only when called at runtime, never as teach_capture imports.
+    from dashboard.catalog import CATALOG
+    return {
+        entry["id"]: (_catalog_entry(entry), entry["name"], urlsplit(entry.get("url") or "").path or "/")
+        for entry in CATALOG
+    }
+
+
+class _SiteMapping(Mapping):
+    def __getitem__(self, key):
+        spec, label, _ = _catalog()[key]
+        return label, spec[0]
+
+    def __iter__(self):
+        return iter(_catalog())
+
+    def __len__(self):
+        return len(_catalog())
+
+
+SITES = _SiteMapping()
+STAGES = frozenset(("popup", "before", "after", "locked", "unknown", "sample"))
+REVIEW_CODES = frozenset(("protected", "paid", "manual_play"))
 PROTECTED = re.compile(
     r"(?:^|/)(?:captcha|verification|verify|kyc|checkout|cashier|deposit|pay(?:ment)?|"
-    r"redeem|play|games?|account|profile|settings|log-?in|sign-?(?:in|up))(?:/|$)", re.I,
+    r"redeem|withdraw(?:al)?|wallet|account|profile|settings|security|two-factor|"
+    r"log-?in|sign-?(?:in|up)|register|oauth|callback|api|graphql)(?:/|$)", re.I,
 )
+ROUTINE_AUTH = re.compile(r"(?:^|/)(?:log-?in|sign-?in|oauth|callback)(?:/|$)", re.I)
+PAID_PATH = re.compile(
+    r"(?:^|/)(?:checkout|cashier|deposit|pay(?:ment)?|redeem|withdraw(?:al)?|bet|wager)(?:/|$)", re.I,
+)
+GAME_PATH = re.compile(r"(?:^|/)(?:play|games?|slots?|launch|table|sportsbook)(?:/|$)", re.I)
 PRIVATE = re.compile(r"[@:/\\]|\d|[^\x20-\x7e]")
 ROLE = frozenset(("button", "heading", "dialog", "status", "region", "text"))
 SAFE_COPY = re.compile(
@@ -20,10 +87,25 @@ SAFE_COPY = re.compile(
     r"congratulations|claimed|received|locked|available|promotion|offer|store|"
     r"balance|wallet|coins?|sweeps|next|remove|cancel|event|sale|pack|no thanks|not now|maybe later)\b", re.I,
 )
+PAID_CONTROL = re.compile(
+    r"\b(?:buy|pay|purchase|deposit|wager|bet|checkout|redeem|cash out|withdraw)\b", re.I,
+)
+PLAY_CONTROL = re.compile(r"\b(?:spin|play|deal|stake)(?: now| again)?\b", re.I)
+SECRET_COPY = re.compile(
+    r"\b(?:password|passcode|sign.in|log.in|secret|account id|confirm identity|"
+    r"verification|captcha|credit card|security check|payment details|checkout)\b", re.I,
+)
 
 
-def safe_page(site, value):
+def catalog_rows():
+    return [{"id": key, "label": label, "capture_mode": spec[1], "note": spec[2]}
+            for key, (spec, label, _) in _catalog().items()]
+
+
+def _route(site, value):
     if site not in SITES or not isinstance(value, str) or len(value) > 2048:
+        return None
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in value) or "\\" in value:
         return None
     try:
         url = urlsplit(value)
@@ -31,15 +113,48 @@ def safe_page(site, value):
         if (url.scheme != "https" or host not in SITES[site][1] or url.username is not None
                 or url.password is not None or url.port not in (443, None)):
             return None
-        # A route is not an account identifier or an arbitrary link. Reject any
-        # encoded/unusual or personal paths; never keep query strings/fragments.
-        path = url.path or "/"
-        if (len(path) > 100 or not re.fullmatch(r"/[a-zA-Z/_-]*", path) or "//" in path
-                or PROTECTED.search(path)):
-            return None
-        return urlunsplit(("https", host, path, "", ""))
+        return host, url.path or "/"
     except ValueError:
         return None
+
+
+def safe_page(site, value):
+    first_party = _route(site, value)
+    if not first_party:
+        return None
+    host, path = first_party
+    route = path.rstrip("/").lower() or "/"
+    catalog_path = _catalog()[site][2].rstrip("/").lower() or "/"
+    # Keep only simple anonymous lobby/rewards paths, never query or fragment.
+    if (len(path) > 100 or not re.fullmatch(r"/[a-zA-Z/_-]*", path) or "//" in path
+            or PROTECTED.search(path) or PAID_PATH.search(path)
+            or (GAME_PATH.search(path) and (site, route) not in _GAME_LOBBIES)
+            or (route != catalog_path and route not in _COMMON_ROUTES
+                and route not in _SITE_ROUTES.get(site, ()))):
+        return None
+    return urlunsplit(("https", host, path, "", ""))
+
+
+def _route_stop(site, value):
+    # Record only a static catalog lobby and a fixed stop code. Never serialize
+    # the actual payment, account, game, or authentication path (or query).
+    first_party = _route(site, value)
+    if not first_party:
+        return None
+    host, path = first_party
+    if PAID_PATH.search(path):
+        reason = "paid"
+    elif PROTECTED.search(path):
+        if ROUTINE_AUTH.search(path) and not re.search(r"(?:captcha|verification|verify|kyc|security|two-factor)(?:/|$)",path,re.I):
+            return None
+        reason = "protected"
+    elif GAME_PATH.search(path) and (site, path.rstrip("/").lower()) not in _GAME_LOBBIES:
+        reason = "manual_play"
+    else:
+        return None
+    lobby = safe_page(site, urlunsplit(("https", host, _catalog()[site][2], "", "")))
+    return ({"url": lobby, "blocked": True, "elements": [], "review_code": reason}
+            if lobby else None)
 
 
 def _label(value):
@@ -48,6 +163,16 @@ def _label(value):
     value = " ".join(value.split())
     if value in {"×", "✕", "✖", "X", "x"}:
         return "Close"
+    if SECRET_COPY.search(value) or PAID_CONTROL.search(value):
+        return ""
+    if re.search(r"\balready (?:claimed|collected)\b", value, re.I):
+        return "Already claimed"
+    if re.search(r"\bnext (?:daily )?(?:reward|bonus)(?: in)?\b", value, re.I):
+        return "Next reward"
+    if re.search(r"\b(?:congratulations|reward received|bonus received|successfully claimed)\b", value, re.I):
+        return "Reward received"
+    if re.search(r"\b(?:hello|welcome back|dear|good morning|good afternoon)\b", value, re.I):
+        return ""
     return value if not PRIVATE.search(value) and SAFE_COPY.search(value) else ""
 
 
@@ -56,8 +181,11 @@ def sanitize(site, page, raw):
     page = safe_page(site, page)
     if not page or not isinstance(raw, dict):
         return None
-    if raw.get("blocked") is True:
-        return {"url": page, "blocked": True, "elements": []}
+    review_code = raw.get("review_code")
+    if raw.get("blocked") is True or (isinstance(review_code, str) and review_code in REVIEW_CODES):
+        if not isinstance(review_code, str) or review_code not in REVIEW_CODES:
+            review_code = "protected"
+        return {"url": page, "blocked": True, "elements": [], "review_code": review_code}
     if not isinstance(raw.get("elements"), list):
         return None
     result = []
@@ -67,35 +195,77 @@ def sanitize(site, page, raw):
         role = item.get("role")
         if not isinstance(role, str) or role not in ROLE:
             continue
-        label = _label(item.get("label"))
+        text = item.get("label")
+        if not isinstance(text, str):
+            continue
+        # Financial/play controls are represented by fixed labels and are
+        # never candidates. A separately recognized wallet has no amount.
+        unsafe = item.get("unsafe") is True
+        if role == "button" and (text == "Paid action" or PAID_CONTROL.search(text[:140])):
+            label, unsafe = "Paid action", True
+        elif role == "button" and (text == "Manual play action" or PLAY_CONTROL.search(text[:140])):
+            label, unsafe = "Manual play action", True
+        else:
+            label = _label(text)
         scope = _label(item.get("scope"))
         if not label:
             continue
-        result.append({
-            "id": f"e{len(result)+1}", "role": role, "label": label, "scope": scope,
-            "visible": True, "enabled": item.get("enabled") is True,
-        })
+        row = {
+            "id": f"e{len(result)+1}", "role": role, "label": label,
+            "scope": scope if not unsafe else "", "visible": True,
+            "enabled": item.get("enabled") is True and not unsafe,
+        }
+        if unsafe:
+            row["unsafe"] = True
+        result.append(row)
     return {"url": page, "blocked": False, "elements": result}
 
 
 READ_VISIBLE = r"""
 const expected = arguments[0];
-if (location.origin + location.pathname !== expected) return null;
+const onExpectedPage = () => location.origin + location.pathname === expected;
+if (!onExpectedPage()) return null;
+const first = (root, selector, limit) => Array.prototype.slice.call(root.querySelectorAll(selector),0,limit);
 const visible = e => !!e && !!e.getClientRects().length &&
     !e.closest('[hidden],[inert],[aria-hidden=true]') &&
     getComputedStyle(e).visibility === 'visible' &&
     (!e.checkVisibility || e.checkVisibility({opacityProperty:true,visibilityProperty:true}));
 const limited = (s,n=116) => String(s||'').replace(/\s+/g,' ').trim().slice(0,n+1);
-const fields = 'input[type=password], input[autocomplete=one-time-code], input[autocomplete^=cc-], iframe[title*=captcha i], #challenge-form';
+const protectedFields = 'input[autocomplete=one-time-code], iframe[title*=captcha i], #challenge-form';
+const paymentFields = 'input[autocomplete^=cc-], iframe[title*=payment i]';
 const dialogs = 'dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true],.modal,.popup,.rag-popup,.promo-modal,.app-dialog,[class$="-dialog"]';
 const headings = 'h1,h2,h3,h4,h5,h6,[role=heading]';
 const headingsOrTitle = headings + ', [class*="title" i]';
 const controls = 'button,[role=button]';
 const cleanLabel = e => limited(e.getAttribute('aria-label') || e.getAttribute('title') || e.innerText);
-const danger = /\b(checkout|order summary|payment details|confirm purchase|payment method|verification code|human verification|verify (?:your )?(?:identity|age|location|account)|responsible (?:gaming|play)|self.exclusion|security check|terms (?:have changed|of use have changed))\b/i;
-const layers = [...document.querySelectorAll(dialogs)].filter(visible);
-if ([...document.querySelectorAll(fields)].some(visible) || layers.some(e=>danger.test(limited(e.innerText,800))))
-    return {blocked:true,elements:[]};
+const stop = code => onExpectedPage() ? {blocked:true,review_code:code,elements:[]} : null;
+const protectedCue = /\b(?:access denied|captcha|checking your browser|unusual traffic|human verification|verify (?:that )?you are human|verification code|identity verification|age verification|location verification|verify (?:your )?(?:identity|age|location|account)|responsible (?:gaming|play)|self.exclusion|security (?:challenge|check)|terms (?:have changed|of use have changed))\b/i;
+const paidCue = /\b(?:checkout|order summary|payment details|confirm purchase|payment method|place (?:a )?bet|bet amount|spin cost|paid spin|buy (?:more |extra )?spins?)\b/i;
+const wagerCue = /(?:\b(?:wager|bet|price|cost)\b|[$€£]\s*\d|\d[\d., ]*\s+(?:SC|GC|coins?)\s*(?:per|to play))/i;
+const playCue = /\b(?:wheel|spin(?:ner)?|scratch card|slots?|table game|manual play|game in progress)\b/i;
+const paidControl = /\b(?:buy|pay|purchase|deposit|wager|bet|checkout|redeem|cash out|withdraw)\b/i;
+const playControl = /\b(?:spin|play|deal|stake)(?: now| again)?\b/i;
+const layers = first(document,dialogs,80).filter(visible);
+const prominent = first(document,headings,40).filter(visible).map(cleanLabel);
+const layerCopy = layers.slice(0,12).map(e => limited(e.innerText,600));
+if (first(document,protectedFields,80).some(visible) ||
+    prominent.some(t=>protectedCue.test(t)) || layerCopy.some(t=>protectedCue.test(t)))
+    return stop('protected');
+if (first(document,paymentFields,80).some(visible) || prominent.some(t=>paidCue.test(t)) || layerCopy.some(t=>paidCue.test(t)))
+    return stop('paid');
+if (first(document,'input[type=password]',20).some(visible)) return null;
+const manualLayer = layers.slice(0,12).some((panel,i) => {
+    const t = layerCopy[i];
+    if (!playCue.test(t)) return false;
+    return first(panel,controls,45).some(c=>visible(c) && playControl.test(cleanLabel(c)));
+});
+const manualSurface = prominent.some(t=>playCue.test(t)) &&
+    first(document,controls,100).some(c=>visible(c) && /^\s*(?:spin|deal)(?: now| again)?\s*$/i.test(cleanLabel(c)));
+if (manualLayer || manualSurface) {
+    if (layerCopy.some(t=>playCue.test(t) && wagerCue.test(t)) ||
+        prominent.some(t=>playCue.test(t) && wagerCue.test(t))) return stop('paid');
+    return stop('manual_play');
+}
 const scopeFor = (e, include) => {
     for (let a = include ? e : e.parentElement, i=0; a && i<7 && a!==document.body; a=a.parentElement,i++) {
         if (!a.matches(dialogs+',article,section,[role=region],[class*="bonus-card" i],[class*="reward-card" i]')) continue;
@@ -108,28 +278,33 @@ const scopeFor = (e, include) => {
     return '';
 };
 const result = [];
-const add = (role,label,scope,e) => {
+const add = (role,label,scope,e,unsafe=false) => {
     if (result.length>=80 || !label || label.length>116 || !visible(e)) return;
     let enabled = true;
-    if (role==='button') {
+    if (role==='button' && !unsafe) {
         const r=e.getBoundingClientRect();
         const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
         enabled = !!hit && e.contains(hit) && getComputedStyle(e).pointerEvents!=='none' &&
             !e.closest(':disabled,[disabled],[aria-disabled=true],.is-disabled');
     }
-    result.push({role,label,scope,visible:true,enabled});
+    result.push({role,label,scope,visible:true,enabled:enabled && !unsafe,unsafe});
 };
 for (const panel of layers.slice(0,12)) {
     const name=scopeFor(panel,true);
     add('dialog',name,'',panel);
 }
-for (const el of [...document.querySelectorAll(headingsOrTitle)].slice(0,240)) {
-    if (!el.closest(controls)) add('heading',cleanLabel(el),scopeFor(el,false),el);
+for (const el of first(document,headingsOrTitle,240)) {
+    if (!el.closest(controls + ',form')) add('heading',cleanLabel(el),scopeFor(el,false),el);
 }
-for (const el of [...document.querySelectorAll(controls)].slice(0,200)) {
-    if (!el.closest('form')) add('button',cleanLabel(el),scopeFor(el,false),el);
+for (const el of first(document,controls,200)) {
+    if (el.closest('form')) continue;
+    const label=cleanLabel(el), scope=scopeFor(el,false);
+    if (paidControl.test(label)) add('button','Paid action','',el,true);
+    else if (playControl.test(label)) add('button','Manual play action','',el,true);
+    else add('button',label,scope,el);
 }
-for (const el of [...document.querySelectorAll('[role=status],[role=alert], [class*="countdown" i], [class*="wallet" i],[class*="currency-switch" i]')].slice(0,70)) {
+for (const el of first(document,'[role=status],[role=alert], [class*="countdown" i], [class*="wallet" i],[class*="currency-switch" i]',70)) {
+    if (el.closest('form')) continue;
     const label=cleanLabel(el);
     // No wallet amounts or timer values get stored; only a semantic marker.
     if (/\b(next (?:reward|bonus)(?: in)?|already (?:claimed|collected))\b/i.test(label))
@@ -138,26 +313,62 @@ for (const el of [...document.querySelectorAll('[role=status],[role=alert], [cla
         add('status','Sweeps wallet',scopeFor(el,false),el);
     else if (/\b(congratulations|received|claimed)\b/i.test(label)) add('status',label,scopeFor(el,false),el);
 }
-return {blocked:false,elements:result};
+return onExpectedPage() ? {blocked:false,elements:result} : null;
 """
 
 
-def observe(browser, site, stage, legacy_outcome=None, run=None):
-    """Best effort. Call only from sites already running an authorized adapter."""
+def _capture_store(site):
+    import os
+    if not SITES.get(site, (None, ()))[1] or not os.getenv("DASHBOARD_PASSWORD"):
+        return None
+    from dashboard.teach import store_for
+    store = store_for(os.getenv("DASHBOARD_STATE_PATH", "dashboard-state.json"))
+    return store if store.capture_enabled else None
+
+
+def capture_enabled(site):
+    """Fast gate for passive hooks; does not touch a browser or make I/O requests."""
     try:
-        import os
-        from dashboard.teach import store_for
-        if not os.getenv("DASHBOARD_PASSWORD") or stage not in STAGES:
-            return
-        store = store_for(os.getenv("DASHBOARD_STATE_PATH", "dashboard-state.json"))
-        if not store.capture_enabled:
-            return
-        current = safe_page(site, browser.get_current_url())
-        if not current:
-            return
-        observation = sanitize(site, current, browser.execute_script(READ_VISIBLE, current))
-        if observation:
-            store.enqueue(site, stage, observation, legacy_outcome, run)
+        return _capture_store(site) is not None
+    except Exception:
+        return False
+
+
+def _browser_url(browser):
+    # SeleniumBase uses get_current_url(); ordinary webdriver exposes a
+    # current_url property instead. Neither fallback opens a page.
+    getter = getattr(browser, "get_current_url", None)
+    return getter() if callable(getter) else getattr(browser, "current_url", None)
+
+
+def observe(browser, site, stage, legacy_outcome=None, run=None):
+    """Return whether a bounded observation from an existing run was enqueued."""
+    try:
+        if stage not in STAGES or browser is None:
+            return False
+        store = _capture_store(site)
+        if store is None:
+            return False
+        location = _browser_url(browser)
+        current = safe_page(site, location)
+        if current:
+            observation = sanitize(site, current, browser.execute_script(READ_VISIBLE, current))
+        else:
+            observation = _route_stop(site, location)
+        accepted = bool(observation and store.enqueue(site, stage, observation, legacy_outcome, run))
+        if accepted:
+            from teach_hooks import seen_capture
+            seen_capture(site, browser)
+        return accepted
     except Exception:
         # Instrumentation must never change a live adapter's result or retries.
-        return
+        return False
+
+
+def note_gap(site, run):
+    """Record a bounded missing observation without contacting or opening a site."""
+    try:
+        store = _capture_store(site)
+        return bool(store and store.enqueue(site, "gap", None, run=run))
+    except Exception:
+        return False

@@ -16,7 +16,9 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
   const root = path.resolve(__dirname, '../dashboard/static');
   const teach = {
     capture_enabled: false,
-    sites:[{id:'reelzappy', label:'Reel Zappy'}],
+    sites:[{id:'reelzappy', label:'Reel Zappy', capture_mode:'passive'},
+      {id:'testmanual', label:'Manual test site', capture_mode:'manual_only', note:'No automatic capture for this test.'}],
+    review:[], review_count:0,
     profiles:{}, observations: {reelzappy: []}, reports: {},
     suggestions: {reelzappy: []}, fixture_counts: {reelzappy: 0}, rollback_available: {},
   };
@@ -29,6 +31,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
       {id:'collect', role:'button', label:'Collect', scope:'Daily Bonus', visible:true, enabled:true},
       {id:'other', role:'button', label:unsafeLabel, visible:true, enabled:true},
       {id:'wallet', role:'status', label:'Sweeps wallet', visible:true, enabled:true},
+      {id:'paid', role:'button', label:'Paid action', visible:true, enabled:false, unsafe:true},
     ],
     decision:{state:'ready'}, legacy_outcome:'ready',
   };
@@ -53,6 +56,13 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
       writes.push(payload);
       switch (payload.action) {
         case 'capture': teach.capture_enabled = payload.enabled; break;
+        case 'ack_review': {
+          const row = teach.review.find(row => row.site === payload.site && row.id === payload.review_id);
+          if (!row) return json({error:'Missing review flag'},400);
+          row.acknowledged = true;
+          teach.review_count = teach.review.filter(item => !item.acknowledged).length;
+          break;
+        }
         case 'train_page': teach.profiles.reelzappy = {url, rules:{}}; break;
         case 'label':
           teach.profiles.reelzappy.rules[payload.role] = [{role:'button',label:'Collect',scope:'Daily Bonus'}];
@@ -104,16 +114,41 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await page.getByRole('button',{name:'Save layout'}).click();
     await page.getByRole('button',{name:'Edit layout'}).waitFor();
     assert.ok(state.workspace.home.some(item => item.id === 'teach-mode'));
-    await widget.getByText('No captures yet.', {exact:false}).waitFor();
+    await widget.getByText('No flags need review yet.').waitFor();
+    assert.equal(await widget.getByRole('button',{name:'Review queue'}).getAttribute('aria-pressed'),'true');
+    await widget.getByText('Site coverage (1 of 2 with passive observation)').click();
+    await widget.getByText('Manual review only').waitFor();
     await widget.getByRole('button',{name:'Enable captures'}).click();
     await widget.getByRole('button',{name:'Pause captures'}).waitFor();
 
     teach.observations.reelzappy = [observation];
+    teach.review = [
+      {id:'queue-dom',site:'reelzappy',observation_id:observation.id,reason:'The engine found two matching controls.',kind:'ambiguous',state:'unknown',created_at:1776000000,count:2},
+      {id:'queue-manual',site:'testmanual',reason:unsafeLabel,kind:'no_capture',created_at:1776000000},
+    ];
+    teach.review_count = 2;
     await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByText('2 need review').waitFor();
+    await widget.getByLabel('Review site',{exact:true}).selectOption('testmanual');
+    await widget.getByText(unsafeLabel,{exact:true}).waitFor();
+    assert.equal(injectionRequests,0);
+    assert.equal(await widget.getByRole('button',{name:'Open capture'}).count(),0);
+    await widget.getByRole('button',{name:'Acknowledge'}).click();
+    await widget.getByText('1 need review').waitFor();
+    await widget.getByLabel('Review status',{exact:true}).selectOption('acknowledged');
+    await widget.getByRole('list',{name:'Review flags'}).getByText('Acknowledged',{exact:true}).waitFor();
+    await widget.getByLabel('Review site',{exact:true}).selectOption('reelzappy');
+    await widget.getByLabel('Review status',{exact:true}).selectOption('open');
+    await widget.getByText('The engine found two matching controls.').waitFor();
+    await widget.getByText('Decision: Unclear').waitFor();
+    await widget.getByText('Seen 2 times.').waitFor();
+    await widget.getByRole('button',{name:'Open capture'}).click();
+    assert.equal(await widget.getByLabel('Capture',{exact:true}).inputValue(),'sample-1');
     await widget.getByRole('button',{name:'Train this page'}).click();
     await widget.getByRole('button',{name:'Page trained'}).waitFor();
     assert.equal(await widget.locator('#teach-page').textContent(), 'https://example.test/rewards');
     assert.ok((await widget.locator('#teach-element').textContent()).includes(unsafeLabel));
+    assert.equal(await widget.locator('#teach-element option[value=paid]').count(),0);
     assert.equal(injectionRequests,0);
     await widget.getByLabel('Captured element').selectOption('collect');
     await widget.getByLabel('Teach as').selectOption('claim');
@@ -137,7 +172,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await widget.getByRole('button',{name:'Roll back last repair'}).click();
     await widget.getByRole('button',{name:'Restore previous profile'}).click();
     await widget.getByText('Previous shadow profile restored.').waitFor();
-    assert.deepEqual(writes.map(row=>row.action), ['capture','train_page','label','preview','fixture','replay','approve','rollback']);
+    assert.deepEqual(writes.map(row=>row.action), ['capture','ack_review','train_page','label','preview','fixture','replay','approve','rollback']);
     assert.deepEqual(writes.find(row=>row.action==='fixture').expected,{state:'ready',claim_id:'collect',wallet_ids:['wallet']});
 
     teach.observations.reelzappy.push({...observation,id:'blocked-2',blocked:true});
@@ -156,6 +191,19 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await widget.getByRole('button',{name:'Reset shadow profile'}).click();
     await widget.getByRole('button',{name:'Train this page'}).waitFor();
     assert.deepEqual(writes.at(-1),{action:'reset_profile',site:'reelzappy',confirm:true});
+
+    teach.review = Array.from({length:13},(_,i)=>({
+      id:'review-' + i, site:'reelzappy', kind:'untrained', reason:'Flag ' + i, created_at:1776000000,
+    }));
+    teach.review_count = 13;
+    await widget.getByRole('button',{name:'Review queue'}).click();
+    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByText('13 need review').waitFor();
+    const list = widget.getByRole('list',{name:'Review flags'});
+    assert.equal(await list.getByRole('listitem').count(),10);
+    await widget.getByRole('button',{name:'Show 13 of 13'}).click();
+    assert.equal(await list.getByRole('listitem').count(),13);
+    assert.deepEqual(writes.filter(row=>row.action==='ack_review'),[{action:'ack_review',site:'testmanual',review_id:'queue-manual'}]);
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));
@@ -175,7 +223,8 @@ test('Read-only observer extracts scoped controls from rendered DOM and stops at
       <article><h2>Progressive Daily Bonus</h2><button>Collect</button></article>
       <article><h2>Weekly Reward</h2><button>Collect</button></article>
       <dialog open><h2>Spring Promotion</h2><button aria-label="Close">×</button></dialog>
-      <article hidden><h2>Daily Bonus</h2><button>Collect</button></article>`;
+      <article hidden><h2>Daily Bonus</h2><button>Collect</button></article>
+      <footer><button>Buy coins</button><span class="sc-wallet">50 SC</span></footer>`;
     const route = 'https://reelzappy.com/lobby';
     await page.route('**/*',r => r.request().url() === route
       ? r.fulfill({contentType:'text/html',body:fixture})
@@ -188,12 +237,17 @@ test('Read-only observer extracts scoped controls from rendered DOM and stops at
     assert.deepEqual(buttons.map(e=>e.scope), ['Progressive Daily Bonus','Weekly Reward']);
     assert.ok(buttons.every(e=>e.enabled));
     assert.ok(out.elements.find(e=>e.label==='Close' && e.scope==='Spring Promotion'));
+    assert.ok(out.elements.find(e=>e.label==='Paid action' && e.unsafe && !e.enabled));
+    assert.ok(out.elements.find(e=>e.label==='Sweeps wallet' && !e.unsafe));
     fixture += '<dialog open><h2>Checkout</h2><p>Payment details</p></dialog>';
     await page.reload();
     out = await capture();
-    assert.deepEqual(out,{blocked:true,elements:[]});
+    assert.deepEqual(out,{blocked:true,review_code:'paid',elements:[]});
     fixture = '<h1>Verify your account</h1><input type="password" value="ignore-me">';
     await page.reload();
-    assert.deepEqual(await capture(),{blocked:true,elements:[]});
+    assert.deepEqual(await capture(),{blocked:true,review_code:'protected',elements:[]});
+    fixture = '<dialog open><h2>Free Daily Wheel</h2><button>Spin</button></dialog>';
+    await page.reload();
+    assert.deepEqual(await capture(),{blocked:true,review_code:'manual_play',elements:[]});
   } finally { await browser.close(); }
 });

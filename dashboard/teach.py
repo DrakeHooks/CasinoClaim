@@ -13,11 +13,13 @@ from uuid import uuid4
 
 from claim_engine import KINDS, STATES, propose_alias, replay, validate_profile, validate_rule
 from claim_worker import AttemptLedger, run_evaluation
-from teach_capture import SITES, safe_page
+from teach_capture import SITES, catalog_rows, safe_page
+from teach_review import (ack_notice, classify, record_notice, resolve_covered_gap,
+                          resolve_shadow_repair, snapshot_notices)
 
 
-MAX_STATE = 1024 * 1024
-MAX_SNAPSHOTS = 18
+MAX_STATE = 8 * 1024 * 1024
+MAX_SNAPSHOTS = 10
 MAX_FIXTURES = 15
 MAX_SUGGESTIONS = 8
 _STORE_LOCK = threading.Lock()
@@ -50,6 +52,9 @@ def _private_write(path, data):
 
 def store_for(state_path):
     path = Path(state_path).absolute().with_name("teach-mode.json")
+    cached = _STORES.get(path)
+    if cached is not None:
+        return cached
     with _STORE_LOCK:
         if path not in _STORES:
             _STORES[path] = TeachStore(path)
@@ -58,7 +63,7 @@ def store_for(state_path):
 
 def _blank():
     return {"version": 1, "capture_enabled": False, "profiles": {},
-            "observations": {}, "fixtures": {}, "suggestions": {}, "reports": {}, "history": {}}
+            "observations": {}, "fixtures": {}, "suggestions": {}, "reports": {}, "history": {}, "review": {}}
 
 
 def _load(path):
@@ -73,12 +78,30 @@ def _load(path):
             raw = f.read(MAX_STATE + 1)
         data = json.loads(raw) if len(raw) <= MAX_STATE else None
         baseline = _blank()
+        migrate_review = isinstance(data, dict) and "review" not in data
+        if migrate_review:
+            data["review"] = {}
         if (not isinstance(data, dict) or data.get("version") != 1 or
                 type(data.get("capture_enabled")) is not bool or
                 any(not isinstance(data.get(k), dict) for k,v in baseline.items() if isinstance(v,dict))):
             raise ValueError
+        if migrate_review:
+            for site, history in data["observations"].items():
+                if site not in SITES or not isinstance(history, list):
+                    continue
+                for snapshot in reversed(history[:MAX_SNAPSHOTS]):
+                    if not isinstance(snapshot, dict) or not snapshot.get("id"):
+                        continue
+                    evidence = snapshot.get("sample", snapshot)
+                    if not isinstance(evidence, dict):
+                        continue
+                    kind = classify(evidence,
+                        {"status":snapshot.get("worker_status"),"decision":snapshot.get("decision")},
+                        snapshot.get("legacy_outcome"))
+                    record_notice(data,site,kind,now=snapshot.get("observed_at",0),observation=snapshot,
+                                  state=(snapshot.get("decision") or {}).get("state"))
         return data, None
-    except (ValueError, OSError, RecursionError):
+    except (ValueError, OSError, RecursionError, TypeError, KeyError, AttributeError):
         return _blank(), "Teach Mode data could not be read. Existing claims are unaffected."
 
 
@@ -101,17 +124,21 @@ class TeachStore:
 
     @property
     def capture_enabled(self):
-        with self._lock:
-            return not self._error and self._data["capture_enabled"]
+        # Commits replace the entire immutable state reference; the browser
+        # can read the toggle without waiting for an unrelated fsync.
+        return not self._error and self._data["capture_enabled"]
 
     def snapshot(self):
         with self._lock:
             data = self._data
+            review = snapshot_notices(data)
             return copy.deepcopy({
                 "mode": "shadow",
                 "capture_enabled": self.capture_enabled,
                 "storage_error": self._error,
-                "sites": [{"id": key, "label": label} for key, (label, _) in SITES.items()],
+                "sites": catalog_rows(),
+                "review": review,
+                "review_count": sum(not item["acknowledged"] for item in review),
                 "profiles": data["profiles"],
                 "observations": {site: [{k:v for k,v in capture.items() if k not in {"sample","previous","run"}} | {"has_previous":"previous" in capture}
                                         for capture in captures] for site,captures in data["observations"].items()},
@@ -127,17 +154,23 @@ class TeachStore:
         self._data = data
 
     def enqueue(self, site, stage, observed, legacy_outcome=None, run=None):
-        with self._lock:
+        # Browser hooks must not block behind a disk write or manual replay.
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
             if not self.capture_enabled:
-                return
+                return False
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._consume, name="teach-shadow", daemon=True)
                 self._thread.start()
             try:
                 self._jobs.put_nowait((site, stage, observed, legacy_outcome, run))
+                return True
             except queue.Full:
                 # Observation is optional. Never queue up legacy browser work.
-                return
+                return False
+        finally:
+            self._lock.release()
 
     def _consume(self):
         while True:
@@ -151,6 +184,15 @@ class TeachStore:
                 self._jobs.task_done()
 
     def record(self, site, stage, observed, legacy_outcome=None, run=None):
+        if stage == "gap" and observed is None:
+            with self._lock:
+                if self.capture_enabled and site in SITES and SITES[site][1]:
+                    data = copy.deepcopy(self._data)
+                    record_notice(data, site, "no_capture", now=int(time.time()))
+                    self._commit(data)
+            return
+        if not isinstance(observed, dict):
+            return
         with self._lock:
             if not self.capture_enabled or not safe_page(site, observed.get("url")):
                 return
@@ -158,7 +200,10 @@ class TeachStore:
             prior = next((x for x in history if x.get("run") == run and run and x["stage"] == "before"), None)
             profile = copy.deepcopy(self._data["profiles"].get(site))
         previous = prior["sample"] if prior and stage == "after" else None
-        evaluation = self._evaluate(site, profile, observed, previous)
+        # Paid/manual and access observations are evidence of a stop, never a
+        # teachable candidate. Do not send them to the candidate matcher.
+        evaluation = ({"status":"blocked","decision":{"state":"blocked","reason":"No action permitted on this surface."}}
+                      if observed.get("blocked") else self._evaluate(site, profile, observed, previous))
         with self._lock:
             if not self.capture_enabled:
                 return
@@ -179,6 +224,10 @@ class TeachStore:
                 return
             trail.insert(0, result)
             del trail[MAX_SNAPSHOTS:]
+            resolve_covered_gap(data, site)
+            kind = classify(observed, evaluation, legacy_outcome)
+            record_notice(data, site, kind, now=result["observed_at"], observation=result,
+                          state=(evaluation.get("decision") or {}).get("state"))
             self._commit(data)
 
     def _evaluate(self, site, profile, observed, previous):
@@ -226,7 +275,12 @@ class TeachStore:
                     raise ValueError("Choose a recent observation from this site.")
                 if action not in {"fixture","preview"} and sample["blocked"]:
                     raise ValueError("Access or verification screens can only be negative replay cases.")
-            if action == "train_page":
+            if action == "ack_review":
+                if set(body) != {"action","site","review_id"} or not isinstance(body["review_id"],str):
+                    raise ValueError("Choose a review flag.")
+                ack_notice(data,site,body["review_id"])
+                message = "Review acknowledged. This does not authorize or start any site action."
+            elif action == "train_page":
                 if profile and profile["url"] != sample["url"]:
                     raise ValueError("This profile already has a trained route. Its data must be reset before changing routes.")
                 data["profiles"].setdefault(site, {"url": sample["url"], "rules": {}})
@@ -239,8 +293,8 @@ class TeachStore:
                     raise ValueError("Choose an available training label.")
                 eid = body.get("element_id")
                 e = next((element for element in sample["elements"] if element["id"] == eid), None)
-                if not e:
-                    raise ValueError("Choose an element from this observation.")
+                if not e or e.get("unsafe") is True:
+                    raise ValueError("Choose a safe element from this observation.")
                 rule = validate_rule(kind, _fingerprint(e))
                 if kind in {"claim","dismiss"} and (e["role"] != "button" or not e.get("scope") or not e["enabled"]):
                     raise ValueError("Choose a uniquely reachable button inside a named panel.")
@@ -268,6 +322,7 @@ class TeachStore:
                                        "profile":proposal["profile"],
                                        "cases_passed":len(proposal["replay"]["cases"])})
                     del pending[MAX_SUGGESTIONS:]
+                    record_notice(data, site, "repair", now=int(time.time()), observation=sample, suggestion=pending[0])
                     message = "A repair passed replay. Review it before applying it to the shadow profile."
                 else:
                     records = profile["rules"].setdefault(kind, [])
@@ -335,12 +390,14 @@ class TeachStore:
                 data["profiles"][site] = suggestion["profile"]
                 data["reports"][site] = report
                 pending.remove(suggestion)
+                resolve_shadow_repair(data, site, suggestion["id"])
                 message = "Approved for the shadow profile. Live claims are unchanged."
             elif action == "reset_profile":
                 if set(body) != {"action","site","confirm"} or body.get("confirm") is not True:
                     raise ValueError("Confirm before resetting this shadow profile.")
                 for key in ("profiles","fixtures","suggestions","reports","history"):
                     data[key].pop(site,None)
+                resolve_shadow_repair(data, site)
                 message = "Shadow profile reset. Recent observations and live claims are unchanged."
             elif action == "rollback":
                 versions = data["history"].get(site, [])
@@ -349,6 +406,7 @@ class TeachStore:
                 data["profiles"][site] = versions.pop(0)
                 data["reports"].pop(site,None)
                 data["suggestions"].pop(site,None)
+                resolve_shadow_repair(data, site)
                 message = "Previous shadow profile restored."
             else:
                 raise ValueError("Choose a supported Teach Mode action.")

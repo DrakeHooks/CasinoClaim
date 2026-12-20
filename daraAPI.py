@@ -13,6 +13,7 @@ from seleniumbase import SB
 from selenium.common.exceptions import WebDriverException
 
 from balance_gatherer import balance_browser, checkpoint_wallet
+from teach_hooks import dedicated_driver_boundary
 from dara_surfaces import DARA_DOM, pick_dara_countdown
 from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
 
@@ -154,6 +155,8 @@ async def _claim(driver):
     for step in range(POLLS):
         state = _observe(driver)
         stage = state.get("stage")
+        if stage in {"overlay", "ready", "protected"}:
+            dedicated_driver_boundary("dara", driver)
         if stage == "protected":
             return state.get("status", PROTECTED), None
         if stage in {"off-route", "login", "guest"}:

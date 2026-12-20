@@ -22,7 +22,7 @@
     needs_dismiss: 'Harmless popup in the way', needs_dismissal: 'Harmless popup in the way', not_ready: 'Not ready',
   };
   const stages = {popup:'Popup', before:'Before claim', after:'After claim', locked:'Locked', unknown:'Unclear'};
-  const ui = {data: {}, site: '', snapshot: '', element: '', role: '', view: 'label', loaded: false, busy: false, confirmRepair: '', confirmRollback: false, confirmReset: false};
+  const ui = {data: {}, site: '', snapshot: '', element: '', role: '', view: 'review', reviewSite: '', reviewFilter: 'open', reviewLimit: 10, loaded: false, busy: false, confirmRepair: '', confirmRollback: false, confirmReset: false};
 
   const node = (tag, text = '', attrs = {}) => {
     const el = document.createElement(tag);
@@ -71,9 +71,11 @@
 
   const siteRows = () => rows(ui.data.sites).filter(site => text(site.id));
   const profile = () => ui.data.profiles?.[ui.site];
-  const captures = () => rows(ui.data.observations?.[ui.site]).filter(row => text(row.id));
+  const capturesFor = site => rows(ui.data.observations?.[site]).filter(row => text(row.id));
+  const captures = () => capturesFor(ui.site);
+  const siteName = site => text(site?.label ?? site?.name) || text(site?.id);
   const selected = () => captures().find(row => row.id === ui.snapshot);
-  const elements = () => rows(selected()?.elements).filter(el => text(el.id) && el.visible !== false);
+  const elements = () => rows(selected()?.elements).filter(el => text(el.id) && el.visible !== false && el.unsafe !== true);
   const captureName = row => [
     dateLabel(row.observed_at), stages[row.stage] || 'Page', row.blocked ? 'Blocked' : '',
     caption(row.decision?.state || row.legacy_outcome) !== 'Not evaluated' ? caption(row.decision?.state || row.legacy_outcome) : '',
@@ -148,7 +150,11 @@
 
   function renderLabels(row) {
     if (trainingBlocked(row)) {
-      panel.append(note(row?.blocked ? 'Access was blocked. This capture cannot be used to teach clicks or page rules.' : 'Select a capture to teach the reward page and its elements.'));
+      const paidOrPlay = ['paid','manual_play','paid_or_play'].includes(row?.review_code);
+      panel.append(note(paidOrPlay
+        ? 'Purchase or play surface detected. This capture cannot teach any controls or authorize a site action.'
+        : row?.blocked ? 'Access was blocked. This capture cannot be used to teach clicks or page rules.'
+        : 'Select a capture to teach the reward page and its elements.'));
       return;
     }
     const registered = sanitizedURL(profile()?.url);
@@ -322,6 +328,128 @@
     panel.append(details);
   }
 
+  const captureModes = {
+    full: 'Page captures + outcome reviews', dom: 'Page captures + outcome reviews',
+    enhanced: 'Page captures + outcome reviews', 'dom+outcome':'Page captures + outcome reviews',
+    outcome: 'Outcome review only', 'outcome-only':'Outcome review only',
+    'outcome_only':'Outcome review only', passive:'Passive observation available', manual: 'Manual review only', manual_only: 'Manual review only',
+    unavailable:'No verified capture source', unsupported: 'Not connected',
+  };
+  const reviewKinds = {
+    'unknown': 'Unclear result', 'ambiguous': 'Ambiguous controls',
+    'wrong_page': 'Unexpected page', 'blocked': 'Access blocked', 'unverified': 'Claim unverified',
+    'mismatch': 'Shadow and existing results differ', 'result_difference': 'Shadow and existing results differ', 'worker': 'Shadow worker issue',
+    'untrained': 'Training needed', 'outcome': 'Existing integration result',
+    'needs_dismissal': 'Popup needs review', 'drift': 'Layout changed',
+    'new_popup': 'Popup needs review', 'preview': 'Check this capture',
+    'paid_or_play':'Purchase or play detected', 'protected':'Protected page — no action',
+    'action_candidate':'Action candidate needs review', 'repair':'Shadow repair suggestion',
+    'no_capture':'No page capture available',
+  };
+  const displayKey = value => text(value).replace(/[_-]+/g,' ').replace(/^./, c => c.toUpperCase());
+  const reviewKind = kind => reviewKinds[kind] || displayKey(kind) || 'Needs review';
+
+  function renderCoverage(sites) {
+    if (!sites.length) return;
+    const covered = sites.filter(site => !!text(site.capture_mode) && !['manual','manual_only','unavailable','unsupported'].includes(site.capture_mode)).length;
+    const details = node('details','',{class:'teach-coverage'});
+    details.append(node('summary', 'Site coverage (' + covered + ' of ' + sites.length + ' with passive observation)'));
+    details.append(note('Page captures support element labels. If a site has only an outcome or is manual-only, the queue can still list its review flags without page controls.'));
+    const list = node('ul', '', {class:'teach-coverage-list'});
+    for (const site of sites) {
+      const item = node('li');
+      const mode = captureModes[site.capture_mode] || displayKey(site.capture_mode) || 'Coverage not reported';
+      item.append(node('strong',siteName(site)),node('span',mode));
+      if (text(site.note)) item.append(note(site.note));
+      list.append(item);
+    }
+    details.append(list);
+    panel.append(details);
+  }
+
+  function renderReviews(sites) {
+    panel.append(note('Unclear or unexpected results are flagged here. Acknowledging a flag marks it reviewed; it does not approve a rule, retry a claim, or authorize a click.'));
+    const records = rows(ui.data.review).filter(row => text(row.id) && text(row.site) && sites.some(site => site.id === row.site));
+    const openCount = records.filter(row => !row.acknowledged).length;
+    const count = Number.isSafeInteger(ui.data.review_count) && ui.data.review_count >= 0
+      ? ui.data.review_count : openCount;
+    panel.append(node('p', count + ' need review', {class:'teach-review-count'}));
+
+    if (!sites.some(site => site.id === ui.reviewSite)) ui.reviewSite = '';
+    const filter = node('div','',{class:'teach-selects teach-review-filters'});
+    const siteLabel = node('label','Review site',{for:'teach-review-site'});
+    const site = node('select','',{id:'teach-review-site','aria-label':'Review site'});
+    selectRows(site, [['','All sites'], ...sites.map(item => [item.id,siteName(item)])], ui.reviewSite);
+    site.addEventListener('change', () => {
+      ui.reviewSite = site.value; ui.reviewLimit = 10; render(); $('review-site')?.focus({preventScroll:true});
+    });
+    siteLabel.append(site);
+    const stateLabel = node('label','Review status',{for:'teach-review-status'});
+    const state = node('select','',{id:'teach-review-status','aria-label':'Review status'});
+    selectRows(state, [['open','Needs review'],['acknowledged','Acknowledged'],['all','All flags']],ui.reviewFilter);
+    state.addEventListener('change', () => {
+      ui.reviewFilter = state.value; ui.reviewLimit = 10; render(); $('review-status')?.focus({preventScroll:true});
+    });
+    stateLabel.append(state);
+    filter.append(siteLabel,stateLabel);
+    panel.append(filter);
+
+    const visible = records.filter(row => (!ui.reviewSite || ui.reviewSite === row.site)
+      && (ui.reviewFilter === 'all' || (ui.reviewFilter === 'open') === !row.acknowledged));
+    if (!visible.length) {
+      if (!ui.busy) panel.append(note(ui.reviewFilter === 'acknowledged'
+        ? 'No acknowledged flags for this selection.'
+        : ui.reviewSite ? 'No flags match this site and status.' : 'No flags need review yet.'));
+    } else {
+      const list = node('ul','',{class:'teach-review-list','aria-label':'Review flags'});
+      for (const review of visible.slice(0, ui.reviewLimit)) {
+        const site = sites.find(item => item.id === review.site);
+        const capture = capturesFor(review.site).find(item => item.id === review.observation_id);
+        const item = node('li','',{class:'teach-card'});
+        const stamp = dateLabel(review.last_seen || review.created_at);
+        const title = node('div','',{class:'teach-review-heading'});
+        title.append(node('strong', reviewKind(review.kind)),node('span', siteName(site) + (stamp ? ' · ' + stamp : '')));
+        item.append(title, node('p',text(review.reason) || 'The existing run did not provide a review detail.'));
+        const decision = text(review.state) || text(capture?.decision?.state);
+        if (decision) item.append(note('Decision: ' + caption(decision)));
+        if (Number.isSafeInteger(review.count) && review.count > 1) item.append(note('Seen ' + review.count + ' times.'));
+        if (review.acknowledged) item.append(note('Acknowledged'));
+        const actions = actionGroup();
+        if (capture) {
+          actions.append(button('Open capture', () => {
+            ui.site = review.site; ui.snapshot = capture.id; ui.element = ''; ui.role = '';
+            ui.view = 'label'; ui.confirmReset = false; render(); $('capture')?.focus({preventScroll:true});
+          }));
+        } else {
+          item.append(note(review.observation_id ? 'Capture is no longer stored.' : 'This flag has an outcome but no page capture.'));
+        }
+        if (review.suggestion_id && rows(ui.data.suggestions?.[review.site]).some(repair => repair.id === review.suggestion_id)) {
+          actions.append(button('Open shadow repair', () => {
+            ui.site = review.site; ui.snapshot = capture?.id || ''; ui.element = ''; ui.role = '';
+            ui.view = 'repair'; ui.confirmRepair = ''; render();
+            tile.querySelector('[data-teach-view="repair"]')?.focus({preventScroll:true});
+          }));
+        }
+        if (!review.acknowledged) {
+          actions.append(button('Acknowledge', async () => {
+            await submit({action:'ack_review',site:review.site,review_id:review.id}, 'Flag acknowledged. No click was authorized.');
+            if (document.activeElement === document.body) $('review-status')?.focus({preventScroll:true});
+          }));
+        }
+        if (actions.childNodes.length) item.append(actions);
+        list.append(item);
+      }
+      panel.append(list);
+      if (visible.length > ui.reviewLimit) {
+        const limit = Math.min(visible.length,ui.reviewLimit + 10);
+        panel.append(button('Show ' + limit + ' of ' + visible.length, () => {
+          ui.reviewLimit = limit; render(); $('review-more')?.focus({preventScroll:true});
+        }, false, 'review-more'));
+      }
+    }
+    renderCoverage(sites);
+  }
+
   function renderRepairs() {
     panel.append(note('A new alias is a proposed change to shadow recognition, not a live update. Review the affected rule and its regression checks before approving it.'));
     const choices = rows(ui.data.suggestions?.[ui.site] ?? ui.data.repairs?.[ui.site]);
@@ -393,9 +521,10 @@
     $('refresh').disabled = ui.busy;
     selectRows($('site'), sites.map(site => [site.id, text(site.label ?? site.name) || site.id]), ui.site, sites.length ? '' : 'No training sites');
     selectRows($('capture'), snapshots.map(snap => [snap.id, captureName(snap) || 'Page capture']), ui.snapshot, snapshots.length ? '' : 'No captures');
-    $('page').textContent = route;
+    $('training-selects').hidden = ui.view === 'review';
+    $('page').textContent = ui.view === 'review' ? '' : route;
     for (const view of tile.querySelectorAll('[data-teach-view]')) {
-      view.disabled = ui.busy || !ui.site;
+      view.disabled = ui.busy || (view.dataset.teachView !== 'review' && !ui.site);
       view.setAttribute('aria-pressed', String(view.dataset.teachView === ui.view));
     }
     panel.replaceChildren();
@@ -409,7 +538,14 @@
       controls.append(note(enabled ? 'Capturing approved snapshots during supported existing checks.' : 'Capture is off. Existing checks run the same way.'));
       panel.append(controls);
     }
-    if (!row && !ui.busy) panel.append(note(ui.site
+    if (ui.view === 'review') { renderReviews(sites); return; }
+    const currentSite = sites.find(site => site.id === ui.site);
+    if (currentSite?.note) panel.append(note(currentSite.note));
+    if (!row && !ui.busy && currentSite?.capture_mode && !['passive','full','dom','enhanced','dom+outcome'].includes(currentSite.capture_mode)) {
+      panel.append(note(currentSite.capture_mode === 'unavailable'
+        ? 'There is no verified page capture source for this site. You can still check its Review queue.'
+        : 'This site has no automatic page capture. Check its Review queue for flagged results.'));
+    } else if (!row && !ui.busy) panel.append(note(ui.site
       ? 'No captures yet. Enable capture, run the selected site’s existing check as usual, then select Refresh. This widget never starts a check.'
       : 'No training sites are available. Refresh after the dashboard finishes starting.'));
     if (!ui.site) return;

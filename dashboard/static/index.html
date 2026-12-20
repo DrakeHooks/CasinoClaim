@@ -175,7 +175,7 @@
           <p class="optional-note" id="live-view-privacy">Read-only. Private account details may be visible.</p>
         </div>
       </section>
-      <section class="widget widget-optional teach-widget" data-widget="teach-mode" data-label="Teach Mode" data-description="Label captured reward pages, test recognition and review suggested repairs without live clicks." data-rank="10.6" data-width="7" data-height="6" data-mobile-height="7" data-optional aria-labelledby="teach-title" hidden>
+      <section class="widget widget-optional teach-widget" data-widget="teach-mode" data-label="Teach Mode" data-description="Review unusual results across sites, train on captures and test repairs without live clicks." data-rank="10.6" data-width="7" data-height="6" data-mobile-height="7" data-optional aria-labelledby="teach-title" hidden>
         <div class="widget-heading">
           <h2 id="teach-title">Teach Mode</h2>
           <button id="teach-refresh" type="button" class="layout-button" aria-label="Refresh Teach Mode captures">Refresh</button>
@@ -183,13 +183,14 @@
         <div class="widget-scroll teach-body">
           <p class="teach-intro"><span class="teach-badge">SHADOW ONLY</span> Train on captured elements. The new engine does not click or replace existing integrations.</p>
           <p id="teach-status" class="teach-status" role="status" aria-live="polite">Open this widget to load training.</p>
-          <div class="teach-selects">
+          <div class="teach-selects" id="teach-training-selects" hidden>
             <label for="teach-site">Site<select id="teach-site" aria-label="Site" disabled></select></label>
             <label for="teach-capture">Capture<select id="teach-capture" aria-label="Capture" disabled></select></label>
           </div>
           <div id="teach-page" class="teach-page"></div>
           <div class="teach-views" role="group" aria-label="Teach Mode view">
-            <button type="button" class="layout-button" data-teach-view="label" aria-pressed="true" aria-controls="teach-contents">Label elements</button>
+            <button type="button" class="layout-button" data-teach-view="review" aria-pressed="true" aria-controls="teach-contents">Review queue</button>
+            <button type="button" class="layout-button" data-teach-view="label" aria-pressed="false" aria-controls="teach-contents">Label elements</button>
             <button type="button" class="layout-button" data-teach-view="replay" aria-pressed="false" aria-controls="teach-contents">Test recognition</button>
             <button type="button" class="layout-button" data-teach-view="repair" aria-pressed="false" aria-controls="teach-contents">Review repairs</button>
           </div>

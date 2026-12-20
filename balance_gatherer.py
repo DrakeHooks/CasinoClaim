@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import re
 
 from dara_surfaces import DARA_DOM
+from teach_hooks import passive_teach_run, teach_boundary
 from funrize_surfaces import FUNRIZE_SURFACE
 from sweepico_surfaces import read_entries_wallet
 from wallet_semantics import SEMANTIC_WALLET
@@ -1393,6 +1394,7 @@ def _read_passive_wallet(driver, lobby, *, checkpoint=False, pause=time.sleep):
 
 def checkpoint_wallet(site, browser):
     """Remember only a same-run account marker; the claim owns the browser."""
+    teach_boundary(site, browser)
     run = _wallet_run.get()
     lobby = _sources.get(site)
     if (run is None or not lobby or _sink is None or run.site != site or run.browser is not browser
@@ -2113,34 +2115,41 @@ def shared_wallet_navigation(driver, url, *, completed=False):
 
 @contextmanager
 def shared_balance_run(site, driver):
-    """Wrap an existing shared-browser run; private/unsupported jobs are untouched."""
-    if _sink is None or site not in _sources or site in _PRIVATE_BROWSERS or driver is None:
+    """Wrap the existing shared browser; Teach Mode cannot change its result."""
+    if site in _PRIVATE_BROWSERS or driver is None:
         yield
         return
-    run = _RunCheckpoint(site, driver, shared=True)
-    token = _wallet_run.set(run)
-    try:
-        yield
-    finally:
-        run.post_claim = True
+    with passive_teach_run(site, driver, shared=True):
+        if _sink is None or site not in _sources:
+            yield
+            return
+        run = _RunCheckpoint(site, driver, shared=True)
+        token = _wallet_run.set(run)
         try:
-            capture_balance(site, driver, checkpoint=run, allow_display_switch=(site == "fortunewheelz"))
+            yield
         finally:
-            _wallet_run.reset(token)
+            teach_boundary(site, driver, final=True)
+            run.post_claim = True
+            try:
+                capture_balance(site, driver, checkpoint=run, allow_display_switch=(site == "fortunewheelz"))
+            finally:
+                _wallet_run.reset(token)
 
 
 @contextmanager
 def balance_browser(browser_manager, site):
-    """Observe the same authenticated SeleniumBase window before it closes."""
+    """Observe the same existing SeleniumBase window before wallet cleanup/close."""
     with browser_manager as browser:
-        run = _RunCheckpoint(site, browser)
-        token = _wallet_run.set(run)
-        try:
-            yield browser
-        finally:
-            run.post_claim = True
+        with passive_teach_run(site, browser):
+            run = _RunCheckpoint(site, browser)
+            token = _wallet_run.set(run)
             try:
-                capture_browser_balance(site, browser, allow_display_switch=(
-                    _hostname(_sources.get(site)) in _SWITCH_HOSTS))
+                yield browser
             finally:
-                _wallet_run.reset(token)
+                teach_boundary(site, browser, final=True)
+                run.post_claim = True
+                try:
+                    capture_browser_balance(site, browser, allow_display_switch=(
+                        _hostname(_sources.get(site)) in _SWITCH_HOSTS))
+                finally:
+                    _wallet_run.reset(token)

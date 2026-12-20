@@ -21,3 +21,11 @@
 .teach-widget .teach-form + .teach-actions { margin-top: .5rem; }
 
 .teach-widget label[hidden] { display: none; }
+.teach-widget .teach-selects[hidden] { display: none; }
+.teach-widget .teach-review-count { margin: .6rem 0; font-weight: 650; }
+.teach-widget .teach-review-list, .teach-widget .teach-coverage-list { list-style: none; padding: 0; margin: .6rem 0; }
+.teach-widget .teach-review-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem .7rem; }
+.teach-widget .teach-review-heading > span, .teach-widget .teach-coverage-list li > span { color: var(--muted); }
+.teach-widget .teach-review-list .teach-actions { margin-top: .55rem; }
+.teach-widget .teach-coverage-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .15rem .65rem; border-top: 1px solid var(--theme-line,#d9e2d7); padding: .35rem 0; }
+.teach-widget .teach-coverage-list li .teach-note { flex-basis: 100%; margin: 0; }
