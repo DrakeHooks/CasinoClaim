@@ -164,6 +164,8 @@ def _run(sb, username, password, evidence):
     opened = _click(_probe(sb, "store"))
     reopened = False
     quiet = 0
+    focused_rewards = False
+    saved_card = False
     opened_at = monotonic()
     reason = "Get Coins was not reachable in the lobby."
     deadline = monotonic() + 20
@@ -184,8 +186,16 @@ def _run(sb, username, password, evidence):
             return UNAVAILABLE, "The Daily Bonus card is explicitly locked.", _timer(state.get("timer"))
         if isinstance(state, dict) and state.get("daily"):
             reason = "The Daily Bonus card appeared, but Collect was not uniquely reachable."
+            if state.get("candidates") == 0:
+                reason = "Daily Bonus found, but no eligible Collect control was found on its card."
+            elif state.get("candidates", 0) > 1 and not state.get("enabled"):
+                reason = "Daily Bonus has multiple possible Collect controls. No click was made."
             _probe(sb, "focus")
-            evidence.checkpoint(sb)
+            if not saved_card:
+                saved_card = bool(evidence.checkpoint(sb))
+            if state.get("enabled") is False:
+                sb.wait(0.4)
+                continue
             before = _probe(sb, "receipts")
             if _blocked(before):
                 return UNVERIFIED, f"Daily Bonus stopped: {_blocked(before)}.", None
@@ -201,6 +211,8 @@ def _run(sb, username, password, evidence):
             reason = "The Daily Bonus reminder is still open. No safe close button was reachable."
             quiet = 0
         elif isinstance(state, dict) and state.get("store"):
+            if not focused_rewards and state.get("cards") == 0:
+                focused_rewards = _probe(sb, "rewards-focus") is True
             reason = "The Coin Store opened, but no unique Daily Bonus card was found."
             quiet = 0
         else:

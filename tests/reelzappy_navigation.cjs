@@ -19,7 +19,7 @@ class Element {
  getAttribute(k){return this[k] || null}
  hasAttribute(k){return !!this[k]}
  contains(el){return this===el||this.children.some(c=>c.contains(el))}
- matches(sel){return sel.split(',').includes(this.tag)}
+ matches(sel){return sel.split(',').some(s=>s==='*'||s===this.tag||this.classList.some(c=>s==='.'+c))}
  closest(sel){return this.matches(sel)?this:this.parentElement?.closest(sel)}
  querySelectorAll(sel){return this.children.flatMap(c=>[...(c.matches(sel)?[c]:[]),...c.querySelectorAll(sel)])}
  querySelector(sel){return this.querySelectorAll(sel)[0]}
@@ -151,3 +151,69 @@ const page=new Element('main','Coin Store',new Element('h1','Coin Store'),card,s
 document.children=[page]
 assert.equal(probe('collect'),dailyBtn)
 console.log('Reminder, Proceed exclusion, cookie consent exclusion, ranking, timer, purchase and store page checks passed')
+
+// Plain-text portal, no ARIA role, heading tags, or store class. The paid
+// packs and social tile deliberately share the reward button's styling.
+const make=(tag,copy,...children)=>new Element(tag,copy,...children)
+const label=t=>make('p',t)
+const shared=t=>Object.assign(btn(t),{classList:['coin-store-collect-button']})
+const dailyCollect=shared('COLLECT')
+const socialCollect=shared('COLLECT')
+const more=btn('SEE MORE')
+const tileTitle=label('Daily Bonus')
+const row=make('.coin-store-serial-daily-bonus-button-row','COLLECT SEE MORE',dailyCollect,more)
+const tile=make('.coin-store-free-rewards-row-item','Daily Bonus DAY 1 5,000 0.50 COLLECT SEE MORE',tileTitle,label('DAY 1'),row)
+const socialIcon=make('img','')
+socialIcon.src='images/facebook.svg'
+const socialTile=make('.coin-store-free-rewards-row-item','Connect with Facebook COLLECT',socialIcon,socialCollect)
+const lane=make('section','CLAIM FREE REWARDS',label('CLAIM FREE REWARDS'),socialTile,tile)
+const purchase=shared('$39.99')
+const shell=make('section','COIN STORE SPECIAL OFFERS CLAIM FREE REWARDS PURCHASE STORE PACKS',
+    label('COIN STORE'),label('SPECIAL OFFERS'),purchase,lane,label('PURCHASE STORE PACKS'))
+document.children=[bar,shell,cookies]
+document.elementFromPoint=()=>dailyCollect
+assert.equal(probe('store'),null)
+assert.equal(probe('daily').store,true)
+assert.equal(probe('collect'),dailyCollect)
+for(const wrong of [more,purchase,socialCollect]){
+    document.elementFromPoint=()=>wrong
+    assert.equal(probe('collect'),null)
+}
+lane.children.pop()
+assert.equal(probe('collect'),null)
+socialTile.innerText='Daily Bonus DAY 1 COLLECT'
+socialTile.children.push(Object.assign(label('Daily Bonus'),{parentElement:socialTile}))
+assert.equal(probe('collect'),null,'Facebook artwork disqualifies the card')
+socialIcon.src='gift.svg'
+socialCollect['data-action']='googleGrab'
+assert.equal(probe('collect'),null,'social action disqualifies the button')
+delete socialCollect['data-action']
+lane.children.push(tile)
+assert.equal(probe('collect'),null,'two daily cards must not be guessed')
+lane.children.splice(1,1)
+document.elementFromPoint=()=>dailyCollect
+assert.equal(probe('collect'),dailyCollect)
+tile['data-sentry-component']='SocialConnectReward'
+assert.equal(probe('collect'),null)
+delete tile['data-sentry-component']
+tileTitle.innerText='Link your account'
+tile.innerText='Link your account COLLECT'
+assert.equal(probe('collect'),null)
+console.log('Store layout, daily ownership, social exclusions and ambiguous cards passed')
+tileTitle.innerText='Daily Bonus'
+tile.innerText='Daily Bonus DAY 1 COLLECT SEE MORE'
+const twin=shared('Collect')
+row.children.push(twin)
+twin.parentElement=row
+assert.equal(probe('collect'),null,'equally supported buttons must not be guessed')
+row.children.pop()
+dailyCollect['data-provider']='facebook'
+assert.equal(probe('collect'),null)
+delete dailyCollect['data-provider']
+dailyCollect.classList.push('daily-bonus-collect-button')
+assert.equal(probe('collect'),dailyCollect)
+let focused=false
+dailyCollect.scrollIntoView=()=>{focused=true}
+assert.equal(probe('focus'),true)
+assert.equal(focused,true)
+console.log('Candidate ties, provider metadata, legacy selector and scrolling passed')
