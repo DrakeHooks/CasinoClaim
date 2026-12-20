@@ -15,6 +15,7 @@
 !*_wallet.py
 !balance_gatherer.py
 !casino_credentials.py
+!americanluck_dom.py
 !americanluck_evidence.py
 !reelzappy_dom.py
 !claim_state.py
