@@ -58,6 +58,7 @@
       font: fonts.has(raw?.font) ? raw.font : raw?.font === 'library' && libraryFont ? 'library' : 'original',
       libraryFont,
       timerFont: timerFonts.has(raw?.timerFont) ? raw.timerFont : 'theme',
+      balanceFont: timerFonts.has(raw?.balanceFont) ? raw.balanceFont : 'interface',
       rainPaused: raw?.rainPaused === true,
       topBar: topBars.has(raw?.topBar) ? raw.topBar : 'theme',
       density: densityModes.has(raw?.density) ? raw.density : 'theme',
@@ -103,6 +104,7 @@
       state.theme === 'system' ? (system.matches ? 'dark' : 'original') : state.theme;
     document.documentElement.dataset.dashboardFont = state.font;
     document.documentElement.dataset.timerFont = state.timerFont;
+    document.documentElement.dataset.balanceFont = state.balanceFont;
     document.documentElement.dataset.topBar = state.topBar === 'theme'
       ? (state.theme === 'cupertino' ? 'cupertino' : 'classic') : state.topBar;
     const root = document.documentElement;
@@ -154,6 +156,8 @@
     const renderPalette = setupPalette(panel);
     const renderSearch = setupSearch(panel);
     const timerFont = panel.querySelector('#dashboard-timer-font');
+    const balanceFont = panel.querySelector('#dashboard-balance-font');
+    const themeName = panel.querySelector('#appearance-current-theme');
     const activeFont = panel.querySelector('#font-library-active');
     const topBar = panel.querySelector('#dashboard-top-bar');
     const motion = panel.querySelector('#rain-motion');
@@ -165,6 +169,7 @@
       activeFont.hidden = state.font !== 'library';
       topBar.value = state.topBar;
       timerFont.value = state.timerFont;
+      balanceFont.value = state.balanceFont;
       density.value = state.density;
       corners.value = state.corners;
       renderPalette();
@@ -174,6 +179,9 @@
       motion.hidden = state.theme !== 'rain-glass-live';
       pause.checked = state.rainPaused;
       for (const choice of choices) choice.checked = choice.value === state.theme;
+      const chosen = choices.find(choice => choice.checked)?.closest('label');
+      themeName.textContent = chosen?.querySelector('.appearance-palette-name')?.textContent ||
+        chosen?.querySelector('.appearance-card')?.textContent?.trim() || '';
     };
     for (const choice of choices) choice.addEventListener('change', () => {
       if (choice.checked) select({theme: choice.value});
@@ -182,10 +190,11 @@
     corners.addEventListener('change', () => select({corners: corners.value}));
     font.addEventListener('change', () => select({font: font.value}));
     timerFont.addEventListener('change', () => select({timerFont: timerFont.value}));
+    balanceFont.addEventListener('change', () => select({balanceFont: balanceFont.value}));
     topBar.addEventListener('change', () => select({topBar: topBar.value}));
     pause.addEventListener('change', () => select({rainPaused: pause.checked}));
     panel.querySelector('#appearance-reset').addEventListener('click', () => {
-      select({theme: 'original', font: 'original', timerFont: 'theme', density: 'theme', corners: 'theme', palettes: {}, rainPaused: false, topBar: 'theme', libraryFont: null});
+      select({theme: 'original', font: 'original', timerFont: 'theme', balanceFont: 'interface', density: 'theme', corners: 'theme', palettes: {}, rainPaused: false, topBar: 'theme', libraryFont: null});
     });
     setupLibrary(panel);
     panel.hidden = false;

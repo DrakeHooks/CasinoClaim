@@ -25,20 +25,101 @@
 </header>
   <main id="main" class="shell settings-page" tabindex="-1">
     <header class="dashboard-head settings-head">
-      <div><h1>Settings</h1><p>Personalize the dashboard, manage the bot, and protect your data.</p></div>
+      <div><h1>Settings</h1><p>Customize this dashboard and manage your bot.</p></div>
     </header>
     <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
     <nav class="settings-jumps" aria-label="Settings sections">
       <a href="#appearance">Appearance</a><a href="#dashboard-preferences">Dashboard behavior</a>
       <a href="#maintenance">Status &amp; updates</a><a href="#bot-settings">Bot settings</a>
-      <a href="#data-storage">Data &amp; backups</a><a href="#security">Security</a>
+      <a href="#data-storage">Data &amp; backups</a><a href="#security">Security</a><a href="#about">About</a>
     </nav>
     <section id="appearance" class="settings-panel appearance-panel" aria-labelledby="appearance-title" hidden>
       <div class="widget-heading"><h2 id="appearance-title">Appearance</h2><span>This browser</span></div>
       <div class="appearance-body">
-        <p class="appearance-intro">Choose a palette, fonts, and top bar. Changes preview immediately and save in this browser.</p>
+        <p class="appearance-intro">Changes preview instantly and save in this browser.</p>
+        <div class="appearance-section-heading"><h3>Typography</h3></div>
+        <div class="appearance-type">
+          <label for="dashboard-font">Interface font
+            <select id="dashboard-font">
+              <option value="original">Original (Helvetica + IBM Plex Mono)</option>
+              <option value="inter">Inter</option>
+              <option value="plex-sans">IBM Plex Sans</option>
+              <option value="manrope">Manrope</option>
+              <option value="work-sans">Work Sans</option>
+              <option value="source-serif">Source Serif 4</option>
+              <option value="jetbrains">JetBrains Mono</option>
+              <option value="plex-mono">IBM Plex Mono</option>
+              <option value="system">System UI</option>
+              <option value="georgia">Georgia</option>
+            </select>
+          </label>
+          <label for="dashboard-timer-font">Timer font
+            <select id="dashboard-timer-font" aria-describedby="timer-font-help">
+              <option value="theme">Theme default</option>
+              <option value="interface">Follow interface font</option>
+              <option value="inter">Inter</option>
+              <option value="plex-sans">IBM Plex Sans</option>
+              <option value="manrope">Manrope</option>
+              <option value="work-sans">Work Sans</option>
+              <option value="source-serif">Source Serif 4</option>
+              <option value="jetbrains">JetBrains Mono</option>
+              <option value="plex-mono">IBM Plex Mono</option>
+              <option value="system">System UI</option>
+              <option value="georgia">Georgia</option>
+            </select>
+            <span id="timer-font-help">Site timers and unlock countdowns.</span>
+          </label>
+          <label for="dashboard-balance-font">Balance font
+            <select id="dashboard-balance-font" aria-describedby="balance-font-help">
+              <option value="interface">Follow interface font (default)</option>
+              <option value="system">System UI (plain zero)</option>
+              <option value="theme">Theme numbers (legacy)</option>
+              <option value="inter">Inter</option>
+              <option value="plex-sans">IBM Plex Sans</option>
+              <option value="manrope">Manrope</option>
+              <option value="work-sans">Work Sans</option>
+              <option value="source-serif">Source Serif 4</option>
+              <option value="jetbrains">JetBrains Mono</option>
+              <option value="plex-mono">IBM Plex Mono</option>
+              <option value="georgia">Georgia</option>
+            </select>
+            <span id="balance-font-help">Amounts in Overview and Balance distribution.</span>
+          </label>
+        </div>
+        <div class="appearance-samples" aria-label="Font preview">
+          <p class="appearance-sample"><span>Balance</span><b class="balance-font-sample">107.00 SC</b></p>
+          <p class="appearance-sample"><span>Next unlock</span><b class="timer-font-sample">02:17:43</b></p>
+        </div>
+        <p id="font-library-active" class="appearance-caption" hidden></p>
+        <details id="font-library" class="appearance-font-library">
+          <summary>More fonts <span>Optional library</span></summary>
+          <p>Your browser never contacts Google. When you choose a new font, the dashboard host downloads and saves its Latin version from Google Fonts. Browsing the list does not fetch fonts.</p>
+          <form id="font-library-form">
+            <label>Find a font <input id="font-library-search" type="search" autocomplete="off" placeholder="Search font names"></label>
+            <label>Category <select id="font-library-category"><option value="">All categories</option></select></label>
+            <label>Font <select id="font-library-choice" required disabled><option value="">Choose a font…</option></select></label>
+            <button type="submit" class="layout-button" id="font-library-apply" disabled>Get and use font</button>
+          </form>
+          <p id="font-library-status" role="status">Open to browse the catalog.</p>
+        </details>
+        <div class="appearance-section-heading"><h3>Layout</h3></div>
+        <div class="appearance-type">
+          <label for="dashboard-top-bar">Top bar
+            <select id="dashboard-top-bar" aria-describedby="top-bar-help">
+              <option value="theme">Follow theme (default)</option>
+              <option value="classic">Classic</option>
+              <option value="cupertino">Floating</option>
+            </select>
+            <span id="top-bar-help">Use the floating top bar with any palette.</span>
+          </label>
+          <label>Panel spacing<select id="appearance-density"><option value="theme">Theme default</option><option value="compact">Compact</option><option value="roomy">Roomy</option></select></label>
+          <label>Panel corners<select id="appearance-corners"><option value="theme">Theme default</option><option value="square">Square</option><option value="soft">Soft</option><option value="round">Rounded</option></select></label>
+        </div>
+        <div class="appearance-section-heading"><h3>Theme</h3></div>
+        <details id="appearance-presets" class="appearance-disclosure">
+          <summary>Theme presets <small id="appearance-current-theme"></small></summary>
         <fieldset>
-          <legend>Theme presets</legend>
+          <legend class="visually-hidden">Theme presets</legend>
           <div class="appearance-preset-controls">
             <label>Find a preset<input id="appearance-search" type="search" autocomplete="off" placeholder="Search themes"></label>
             <label>Collection<select id="appearance-group">
@@ -108,6 +189,7 @@
             </div>
           </section>
         </fieldset>
+        </details>
         <details class="appearance-custom" id="appearance-custom">
           <summary>Customize this preset <small id="appearance-custom-status">Base colors</small></summary>
           <p>Changes apply to this preset and stay in this browser.</p>
@@ -115,68 +197,14 @@
           <p id="appearance-contrast" class="appearance-contrast" role="status" hidden></p>
           <button type="button" id="appearance-palette-reset" class="layout-button">Reset this palette</button>
         </details>
-        <div class="appearance-section-heading"><h3>Typography and layout</h3><p>These settings stay the same when you switch palettes.</p></div>
-        <div class="appearance-type">
-          <label for="dashboard-font">Interface font
-            <select id="dashboard-font">
-              <option value="original">Original (Helvetica + IBM Plex Mono)</option>
-              <option value="inter">Inter</option>
-              <option value="plex-sans">IBM Plex Sans</option>
-              <option value="manrope">Manrope</option>
-              <option value="work-sans">Work Sans</option>
-              <option value="source-serif">Source Serif 4</option>
-              <option value="jetbrains">JetBrains Mono</option>
-              <option value="plex-mono">IBM Plex Mono</option>
-              <option value="system">System UI</option>
-              <option value="georgia">Georgia</option>
-            </select>
-          </label>
-          <label for="dashboard-timer-font">Timer font
-            <select id="dashboard-timer-font" aria-describedby="timer-font-help">
-              <option value="theme">Theme default</option>
-              <option value="interface">Follow interface font</option>
-              <option value="inter">Inter</option>
-              <option value="plex-sans">IBM Plex Sans</option>
-              <option value="manrope">Manrope</option>
-              <option value="work-sans">Work Sans</option>
-              <option value="source-serif">Source Serif 4</option>
-              <option value="jetbrains">JetBrains Mono</option>
-              <option value="plex-mono">IBM Plex Mono</option>
-              <option value="system">System UI</option>
-              <option value="georgia">Georgia</option>
-            </select>
-            <span id="timer-font-help">Site timers and unlock countdowns.</span>
-          </label>
-          <label for="dashboard-top-bar">Top bar
-            <select id="dashboard-top-bar" aria-describedby="top-bar-help">
-              <option value="theme">Follow theme (default)</option>
-              <option value="classic">Classic</option>
-              <option value="cupertino">Floating</option>
-            </select>
-            <span id="top-bar-help">Use the floating top bar with any palette.</span>
-          </label>
-          <label>Panel spacing<select id="appearance-density"><option value="theme">Theme default</option><option value="compact">Compact</option><option value="roomy">Roomy</option></select></label>
-          <label>Panel corners<select id="appearance-corners"><option value="theme">Theme default</option><option value="square">Square</option><option value="soft">Soft</option><option value="round">Rounded</option></select></label>
-          <p class="appearance-sample" aria-hidden="true"><span>Next unlock</span><br><b class="timer-font-sample">02:17:43</b></p>
-          <button type="button" id="appearance-reset" class="layout-button">Restore defaults</button>
-        </div>
-        <p id="font-library-active" class="appearance-caption" hidden></p>
-        <details id="font-library" class="appearance-font-library">
-          <summary>More fonts <span>Optional library</span></summary>
-          <p>Your browser never contacts Google. When you choose a new font, the dashboard host downloads and saves its Latin version from Google Fonts. Browsing the list does not fetch fonts.</p>
-          <form id="font-library-form">
-            <label>Find a font <input id="font-library-search" type="search" autocomplete="off" placeholder="Search font names"></label>
-            <label>Category <select id="font-library-category"><option value="">All categories</option></select></label>
-            <label>Font <select id="font-library-choice" required disabled><option value="">Choose a font…</option></select></label>
-            <button type="submit" class="layout-button" id="font-library-apply" disabled>Get and use font</button>
-          </form>
-          <p id="font-library-status" role="status">Open to browse the catalog.</p>
-        </details>
         <div id="rain-motion" class="rain-motion" hidden>
           <label><input id="rain-pause" type="checkbox" aria-describedby="rain-motion-hint"> Pause rain animation</label>
           <p id="rain-motion-hint">Keeps the glass and still droplets. Device Reduce Motion always takes precedence.</p>
         </div>
-        <p id="appearance-note" class="appearance-caption" role="status">Saved in this browser.</p>
+        <div class="appearance-footer">
+          <p id="appearance-note" class="appearance-caption" role="status">Saved in this browser.</p>
+          <button type="button" id="appearance-reset" class="layout-button">Restore appearance defaults</button>
+        </div>
       </div>
     </section>
     <section id="dashboard-preferences" class="settings-panel" aria-labelledby="preferences-title" hidden>
@@ -253,6 +281,10 @@
         </div>
       </section>
     </div>
+    <footer id="about" class="settings-about" aria-labelledby="about-title">
+      <div><h2 id="about-title">About CasinoClaim</h2><p>This dashboard was made possible by Drake Hooks.</p></div>
+      <a href="https://github.com/sponsors/DrakeHooks" target="_blank" rel="noopener noreferrer">Sponsor on GitHub <span aria-hidden="true">↗</span></a>
+    </footer>
   </main>
 </body>
 </html>

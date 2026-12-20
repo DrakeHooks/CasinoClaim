@@ -313,3 +313,45 @@ html[data-theme="rain-of-april"] .section-nav a[aria-current]{border-bottom-colo
 :root[data-appearance-density="compact"] .workspace-page .widget .widget-heading{min-height:39px;padding-block:6px}
 :root[data-appearance-density="roomy"] .workspace-page .widget .widget-heading{min-height:53px;padding-block:12px}
 @media(max-width:480px){.appearance-preset-controls label{max-width:none;flex-basis:100%}}
+
+/* Balance amounts and durations have independent font roles. */
+:root{--balance-default:var(--interface);--balance-legacy:var(--mono)}
+:root[data-theme="cupertino"]{--balance-legacy:var(--interface)}
+:root[data-balance-font="theme"]{--balance-face:var(--balance-legacy)}
+:root[data-balance-font="inter"]{--balance-face:"Inter",Arial,sans-serif}
+:root[data-balance-font="plex-sans"]{--balance-face:"IBM Plex Sans",Arial,sans-serif}
+:root[data-balance-font="manrope"]{--balance-face:"Manrope",Arial,sans-serif}
+:root[data-balance-font="work-sans"]{--balance-face:"Work Sans",Arial,sans-serif}
+:root[data-balance-font="source-serif"]{--balance-face:"Source Serif 4",Georgia,serif}
+:root[data-balance-font="jetbrains"]{--balance-face:"JetBrains Mono",monospace}
+:root[data-balance-font="plex-mono"]{--balance-face:var(--mono)}
+:root[data-balance-font="system"]{--balance-face:system-ui,sans-serif}
+:root[data-balance-font="georgia"]{--balance-face:Georgia,"Times New Roman",serif}
+:root[data-balance-font] :is(.widget-summary .metric .value,.viz-donut .viz-ring-value,.viz-donut .viz-series-value,.balance-font-sample){
+  font-family:var(--balance-face,var(--balance-default));font-variant-numeric:tabular-nums;
+}
+:root[data-balance-font]:not([data-balance-font="theme"]) :is(.widget-summary .metric .value,.viz-donut .viz-ring-value,.viz-donut .viz-series-value,.balance-font-sample){
+  font-feature-settings:"zero" 0;
+}
+
+/* Keep the everyday choices visible and tuck the full catalog behind a disclosure. */
+.settings-page .appearance-section-heading{margin:18px 0 9px;padding-top:14px;border-top:1px solid var(--subline)}
+.settings-page .appearance-type{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px 14px}
+.settings-page .appearance-type label{min-width:0}
+.settings-page .appearance-type [id$="-help"]{color:var(--muted);font-size:11px;font-weight:400}
+.appearance-samples{display:flex;flex-wrap:wrap;gap:10px 30px;margin:12px 0 0;padding:9px 12px;background:var(--wash);border-radius:8px}
+.appearance-samples .appearance-sample{display:grid;gap:4px;padding:0}
+.appearance-samples .appearance-sample span{font-size:11px;color:var(--muted)}
+.appearance-samples .appearance-sample b{font-size:16px}
+.appearance-disclosure{padding:12px 14px;border:1px solid var(--line);border-radius:8px}
+.appearance-disclosure summary{cursor:pointer;font-size:13px;font-weight:650}
+.appearance-disclosure summary small{margin-inline-start:8px;font-size:11px;color:var(--muted);font-weight:400}
+.settings-page .appearance-custom{margin:8px 0 0}
+.settings-page .appearance-font-library{margin-top:8px}
+.appearance-footer,.settings-about{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px 20px}
+.appearance-footer{margin-top:14px}
+.appearance-footer .appearance-caption{margin:0}
+.settings-about{width:min(100%,var(--settings-content));padding:18px 0 0;margin:22px 0 0;border-top:1px solid var(--line)}
+.settings-about h2{font-size:13px;font-weight:650}
+.settings-about p{font-size:12px;color:var(--muted);margin:.27em 0 0}
+.settings-about a{color:var(--focus,var(--accent));font-size:12px;font-weight:650;text-underline-offset:.18em}

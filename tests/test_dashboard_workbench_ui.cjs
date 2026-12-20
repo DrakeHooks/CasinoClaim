@@ -570,10 +570,24 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       '/DrakeHooks/CasinoClaim/blob/testing/SECURITY.md');
 
     await page.waitForSelector('.appearance-panel:not([hidden])');
+    if(process.env.SETTINGS_SHOT) await page.screenshot({path:process.env.SETTINGS_SHOT});
     assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');
     assert.equal((await page.$$('[name=dashboard-theme]')).length, 36);
     assert.equal((await page.$$('#dashboard-font option')).length, 10);
     const beforeThemeChanges = mutations.length;
+    assert.equal(await page.$eval('#appearance-presets', e=>e.open), false);
+    assert.equal(await page.$eval('#appearance-current-theme', e=>e.textContent), 'Original (default)');
+    assert.match(await page.$eval('#about', e=>e.textContent), /made possible by Drake Hooks/);
+    assert.equal(await page.$eval('#about a', e=>e.href), 'https://github.com/sponsors/DrakeHooks');
+    const openThemePresets = async () => {
+      if (!await page.$eval('#appearance-presets', e=>e.open))
+        await page.click('#appearance-presets summary');
+    };
+    const chooseTheme = async theme => {
+      await openThemePresets();
+      await page.click('label:has([name=dashboard-theme][value=' + theme + '])');
+    };
+    await openThemePresets();
     await page.type('#appearance-search','rain of april');
     assert.equal(await page.$eval('#appearance-preset-count',e=>e.textContent),'1 preset');
     assert.deepEqual(await page.$$eval('.appearance-choice:not([hidden]) input', nodes=>nodes.map(e=>e.value)), ['rain-of-april']);
@@ -595,9 +609,9 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.equal(await page.$eval('.workbench',e=>getComputedStyle(e).gap),'9px');
     assert.equal(await page.$eval('.widget',e=>getComputedStyle(e).borderRadius),'3px');
     await page.goto(origin+'/settings', {waitUntil:'networkidle0'});
-    await page.click('label:has([value=steel-blue])');
+    await chooseTheme('steel-blue');
     assert.equal(await page.$eval('html',e=>e.style.getPropertyValue('--theme-accent')),'');
-    await page.click('label:has([value=original])');
+    await chooseTheme('original');
     assert.equal(await page.$eval('html',e=>e.style.getPropertyValue('--theme-accent')),'#224466');
     await page.click('#appearance-custom summary');
     await customColor('ink','#fafafa');
@@ -640,9 +654,13 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.deepEqual(paletteIssues, []);
     const apiWrites = mutations.length;
     assert.equal(await page.$eval('#dashboard-timer-font', e=>e.value), 'theme');
-    await page.click('label:has([value=rain-of-april])');
+    await chooseTheme('rain-of-april');
     await page.select('#dashboard-font', 'inter');
     await page.select('#dashboard-timer-font', 'georgia');
+    assert.equal(await page.$eval('#dashboard-balance-font', e=>e.value), 'interface');
+    await page.select('#dashboard-balance-font','system');
+    assert.match(await page.$eval('.balance-font-sample',e=>getComputedStyle(e).fontFamily), /^system-ui/);
+    assert.match(await page.$eval('.balance-font-sample',e=>getComputedStyle(e).fontFeatureSettings), /"zero" 0/);
     assert.match(await page.$eval('.timer-font-sample', e=>getComputedStyle(e).fontFamily), /^Georgia,/);
     assert.equal(await page.$eval('body', e=>getComputedStyle(e).backgroundColor), 'rgb(255, 255, 255)');
     assert.equal(await page.$eval('html', e=>getComputedStyle(e).getPropertyValue('--theme-brand').trim()), '#21abe1');
@@ -650,6 +668,16 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.waitForSelector('.row-time [data-deadline]');
     assert.match(await page.$eval('.row-time [data-deadline]', e=>getComputedStyle(e).fontFamily), /^Georgia,/);
     assert.match(await page.$eval('body', e=>getComputedStyle(e).fontFamily), /^Inter,/);
+    assert.match(await page.$eval('.widget-summary .metric .value',e=>getComputedStyle(e).fontFamily), /^system-ui/);
+    const donutFonts = await page.evaluate(() => {
+      const chart = CCVisuals.donut([{name:'Fixture',value:107}],{kind:'balance'});
+      document.body.append(chart);
+      const fonts = [...chart.querySelectorAll('.viz-ring-value,.viz-series-value')].map(e=>getComputedStyle(e).fontFamily);
+      chart.remove();
+      return fonts;
+    });
+    assert.equal(donutFonts.length, 2);
+    for (const font of donutFonts) assert.match(font,/^system-ui/);
     if (process.env.RAIN_APRIL_SHOT) await page.screenshot({path:process.env.RAIN_APRIL_SHOT});
     assert.equal(mutations.length, apiWrites);
     await page.click('#layout-edit');
@@ -668,6 +696,11 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.match(chartFont, /^Georgia,/);
     await page.goto(origin+'/settings', {waitUntil:'networkidle0'});
     assert.equal(await page.$eval('#dashboard-timer-font', e=>e.value),'georgia');
+    assert.equal(await page.$eval('#dashboard-balance-font',e=>e.value),'system');
+    await page.select('#dashboard-balance-font','theme');
+    assert.match(await page.$eval('.balance-font-sample',e=>getComputedStyle(e).fontFamily), /IBM Plex Mono/);
+    await page.select('#dashboard-balance-font','interface');
+    assert.match(await page.$eval('.balance-font-sample',e=>getComputedStyle(e).fontFamily), /^Inter,/);
     await page.select('#dashboard-timer-font','interface');
     assert.match(await page.$eval('.timer-font-sample', e=>getComputedStyle(e).fontFamily), /^Inter,/);
     await page.select('#dashboard-timer-font','theme');
@@ -676,7 +709,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.deepEqual(await page.$$eval(bluePanel + ' [name=dashboard-theme]', radios => radios.map(r => r.value)),
       ['rain-of-april', 'steel-blue', 'cobalt', 'ocean', 'harbor', 'midnight-navy']);
     for (const [theme, scheme] of [['steel-blue','light'], ['cobalt','light'], ['harbor','dark'], ['midnight-navy','dark']]) {
-      await page.click('label:has([value=' + theme + '])');
+      await chooseTheme(theme);
       assert.equal(await page.$eval('html', root => root.dataset.theme), theme);
       assert.equal(await page.$eval('html', root => getComputedStyle(root).colorScheme), scheme);
       assert.equal(await page.$eval('html', root => root.dataset.topBar), 'classic');
@@ -688,17 +721,18 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
     await page.goto(origin + '/settings', {waitUntil:'networkidle0'});
     assert.equal(await page.$eval('[name=dashboard-theme]:checked',radio=>radio.value),'midnight-navy');
+    await openThemePresets();
     const blueLayouts = await page.$eval(bluePanel, group=>{
       const grid=group.querySelector('.appearance-themes');
       return [grid.scrollWidth<=grid.clientWidth, getComputedStyle(grid).gridTemplateColumns.split(' ').length];
     });
     assert.deepEqual(blueLayouts,[true,2]);
-    await page.click('label:has([value=steel-blue])');
+    await chooseTheme('steel-blue');
     if (process.env.BLUE_SHOTS) await (await page.$(bluePanel)).screenshot({path:process.env.BLUE_SHOTS+'-picker-mobile.png'});
     await page.setViewport({width:1300,height:930,isMobile:false,hasTouch:false});
     if (process.env.BLUE_SHOTS) await (await page.$(bluePanel)).screenshot({path:process.env.BLUE_SHOTS+'-picker-desktop.png'});
     assert.equal(mutations.length, apiWrites);
-    await page.click('label:has([value=dracula])');
+    await chooseTheme('dracula');
     await page.select('#dashboard-font', 'inter');
     await page.evaluate(() => document.fonts.load('400 14px Inter'));
     assert.equal(await page.$eval('html', e => getComputedStyle(e).colorScheme), 'dark');
@@ -713,12 +747,12 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       assert.equal(await page.$eval('body', e => getComputedStyle(e).backgroundColor), 'rgb(32, 33, 43)');
     }
     await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'dark'}]);
-    await page.click('label:has([value=system])');
+    await chooseTheme('system');
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
     await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'light'}]);
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'original');
     await page.select('#dashboard-font', 'original');
-    await page.click('label:has([value=cupertino])');
+    await chooseTheme('cupertino');
     assert.match(await page.$eval('body', e=>getComputedStyle(e).fontFamily), /-apple-system.*system-ui/);
     assert.equal(await page.$eval('html',e=>getComputedStyle(e).colorScheme),'light');
     assert.equal(await page.$eval('body',e=>getComputedStyle(e).backgroundColor),'rgb(242, 243, 246)');
@@ -753,11 +787,11 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.select('#dashboard-font','inter');
     assert.match(await page.$eval('body',e=>getComputedStyle(e).fontFamily),/^Inter,/);
     assert.equal(mutations.length,apiWrites);
-    await page.click('label:has([value=rose])');
+    await chooseTheme('rose');
     assert.equal(await page.$eval('body', e => getComputedStyle(e).backgroundColor), 'rgb(248, 243, 245)');
-    await page.click('label:has([value=hot-pink])');
+    await chooseTheme('hot-pink');
     assert.equal(await page.$eval('html',e=>e.dataset.theme),'hot-pink');
-    await page.click('label:has([value=pink-terminal])');
+    await chooseTheme('pink-terminal');
     assert.equal(await page.$eval('html',e=>getComputedStyle(e).colorScheme),'dark');
     await page.select('#dashboard-preferences [name=clock]', '12');
     await page.select('#dashboard-preferences [name=logLevel]', '30');
@@ -775,9 +809,9 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.equal(await page.$eval('#dashboard-preferences [name=refresh]',e=>e.value),'standard');
     // Hand-painted rain must stay behind controls, stop on demand, and leave
     // the existing static Rain on Glass theme untouched.
-    await page.click('label:has([value=rain-on-glass])');
+    await chooseTheme('rain-on-glass');
     assert.equal(await page.$('.rain-glass'),null);
-    await page.click('label:has([value=rain-glass-live])');
+    await chooseTheme('rain-glass-live');
     await page.waitForSelector('.rain-glass[data-motion=playing] [data-rain-moving]');
     await page.waitForSelector('[data-rain-moving][data-rain-visible=true]');
     const renderedRain = await page.evaluate(() => {
@@ -838,7 +872,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.equal(await page.$eval('html', e => e.dataset.dashboardFont), 'original');
 
     await page.setViewport({width: 1280, height: 900, isMobile: false, hasTouch: false});
-    await page.click('label:has([value=lavender])');
+    await chooseTheme('lavender');
     await page.select('#dashboard-top-bar','cupertino');
     assert.equal(await page.$eval('html',e=>e.dataset.theme),'lavender');
     assert.equal(await page.$eval('html',e=>e.dataset.topBar),'cupertino');
