@@ -115,8 +115,11 @@ def _wait_signed_in(sb, timeout=20):
             return None
         if _blocked(state):
             return _blocked(state)
+        # A modal may hide the member header entirely until dismissed.
+        if _click(_probe(sb, "dismiss")):
+            print("[Reel Zappy] Closed promotion while waiting for the lobby.")
         sb.wait(0.5)
-    return "the signed-in lobby did not appear"
+    return "the member header or Coin Store could not be verified after checking for promotions"
 
 
 def _timer(value):
@@ -149,7 +152,7 @@ def _run(sb, username, password, evidence):
     evidence.checkpoint(sb)
     print("[Reel Zappy] Signed in.")
     # Best effort: wallet or a vanished modal cannot become a claim.
-    for _ in range(3):
+    for _ in range(5):
         if not _click(_probe(sb, "dismiss")):
             break
         sb.wait(0.35)
@@ -162,8 +165,17 @@ def _run(sb, username, password, evidence):
     reopened = False
     interrupted = False
     quiet = 0
-    deadline = monotonic() + 14
+    deadline = monotonic() + 20
     while monotonic() < deadline:
+        # A new campaign can cover an already mounted Daily Bonus card.
+        popup = _probe(sb, "dismiss")
+        if _blocked(popup):
+            return UNVERIFIED, f"Daily Bonus stopped: {_blocked(popup)}.", None
+        if _click(popup):
+            interrupted = opened
+            quiet = 0
+            sb.wait(0.5)
+            continue
         state = _probe(sb, "daily")
         if _blocked(state):
             return UNVERIFIED, f"Daily Bonus stopped: {_blocked(state)}.", None
@@ -183,9 +195,6 @@ def _run(sb, username, password, evidence):
                 except (StaleElementReferenceException, ElementClickInterceptedException, ElementNotInteractableException):
                     return UNVERIFIED, "The verified Daily Bonus click was interrupted.", None
                 break
-        elif _click(_probe(sb, "dismiss")):
-            interrupted = opened
-            quiet = 0
         else:
             # A late promo may intercept or cancel the initial store click.
             quiet += 1

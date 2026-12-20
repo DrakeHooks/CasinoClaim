@@ -12,7 +12,7 @@ const enabled=el=>visible(el) && !el.closest(':disabled,[disabled],[aria-disable
     getComputedStyle(el).pointerEvents!=='none';
 const provider=/\b(?:google|facebook|apple|oauth|sso|passkey|magic link|send (?:me )?(?:a |an )?(?:log[ -]?in|sign[ -]?in)? ?link|connect account)\b/i;
 const danger=/\b(?:payment details|order summary|verify your (?:age|location|identity|account)|verification code|responsible (?:gaming|play)|self.exclusion|confirm (?:purchase|age)|terms (?:have changed|of use have changed))\b/i;
-const dialogs='dialog[open],[role="dialog"],[aria-modal="true"],[role="alertdialog"],.app-dialog,.modal,.popup,.promo-modal,.challenge-modal,[class$="-dialog"],.coin-store-dialog,.coin-store-modal';
+const dialogs='dialog[open],[role="dialog"],[aria-modal="true"],[role="alertdialog"],.app-dialog,.dialog-modal,.rag-popup,.modal,.popup,.promo-modal,.challenge-modal,[class$="-dialog"],.coin-store-dialog,.coin-store-modal';
 const sensitive='iframe[title*="captcha" i],iframe[src*="challenges.cloudflare.com" i],iframe[title*="security challenge" i],#challenge-form,input[autocomplete="one-time-code"],input[autocomplete^="cc-"]';
 if (!['https://reelzappy.com','https://www.reelzappy.com'].includes(location.origin) ||
     /\/(?:captcha|verification|verify|kyc|checkout|cashier|deposit|payment|redeem|play|game)(?:\/|$)/i.test(location.pathname))
@@ -47,61 +47,147 @@ if (stage==='login'){
     }
     return candidates.length===1 ? candidates[0] : null;
 }
-if(signIn || all(document,'input[type=password]').some(visible))
+if(all(document,'input[type=password]').some(visible))
     return stage==='signed-in' ? null : {blocked:'the login page is visible'};
 const controls='button,[role=button]';
 const named=el=>all(el,'h1,h2,h3,h4,[role=heading],[class*="title" i],[aria-label]').some(n=>
     visible(n) && !n.closest(controls+',a') &&
     labels(n).some(t=>/^(?:coin store|claim free rewards|free rewards)$/i.test(t)));
-const stores=layers.concat(all(document,'.coin-store,[data-testid="coin-store"],[data-sentry-component="CoinStoreDialog"]'))
+const stores=layers.concat(all(document,'.free-coin-dialog,.new-coin-store-dialog,.coin-store,[data-testid="coin-store"],[data-sentry-component="CoinStoreDialog"]'))
     .filter((el,i,items)=>items.indexOf(el)===i && visible(el) &&
-       (named(el) || el.matches('.coin-store-dialog,.coin-store-modal,[data-testid="coin-store"],[data-sentry-component="CoinStoreDialog"]')));
+       (named(el) || el.matches('.free-coin-dialog,.new-coin-store-dialog,.coin-store-dialog,.coin-store-modal,[data-testid="coin-store"],[data-sentry-component="CoinStoreDialog"]')));
 const root=stores.find(el=>stores.every(other=>el.contains(other)));
-// A modal can make the underlying member header inert or aria-hidden.
-// Read its rendered evidence separately from click eligibility.
+// A portal can mark the entire lobby inert until the campaign is closed.
+// Read rendered member evidence, but only click enabled, unobscured targets.
 const rendered=el=>el.getClientRects().length>0 && getComputedStyle(el).visibility==='visible' &&
     (!el.checkVisibility || el.checkVisibility({opacityProperty:true,visibilityProperty:true}));
-const headers='header,nav,.header,[role=banner],.app-header,.rz-header,[class*="header-auth" i],[data-sentry-component="HeaderAuth"]';
-const headerControls=all(document,'button,[role=button],a').filter(el=>
-    (el.matches('button.coin-store-button') || el.closest(headers)) && !el.closest(dialogs+',form') && rendered(el));
-const storeButton=headerControls.filter(btn=>!btn.closest('a') && (btn.matches('button.coin-store-button') ||
-    labels(btn).some(t=>/^(?:coin store|get coins)$/i.test(t))));
-const guest=headerControls.some(el=>labels(el).some(l=>/^(?:log[ -]?in|sign[ -]?in|register|sign[ -]?up)$/i.test(l)));
-const wallet=storeButton.some(btn=>{
-    const bar=btn.closest(headers) || btn.parentElement;
-    if(bar===document.body || bar.querySelector(dialogs)) return false;
-    const copy=text(bar);
-    return copy.length<500 && /\b(?:GC|SC)\s*[\d,.]+\b|\b[\d,.]+\s*(?:GC|SC)\b/i.test(copy);
-});
-const authenticated=!guest && (wallet || /^\/lobby(?:\/|$)/i.test(location.pathname) ||
-    headerControls.some(el=>labels(el).some(l=>/^(?:my account|log out|sign out)$/i.test(l))));
-if(stage==='signed-in') return authenticated && (!!root || storeButton.length===1);
-if(!authenticated) return {blocked:'a signed-in lobby could not be verified'};
 const reachable=btn=>{
     if(!enabled(btn)) return false;
     const r=btn.getBoundingClientRect();
     return btn.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
 };
+const headers='header,nav,[role=banner],[class*="header" i],[data-sentry-component*="Header" i]';
+const topBar=el=>{
+    const r=el.getBoundingClientRect();
+    return r.top>=0 && r.top<Math.min(160,innerHeight*.25) && r.height<160;
+};
+const storeLabel=/^(?:get\s*coins|coin\s*store)(?:\s+(?:get\s*coins|coin\s*store))?$/i;
+const headerControls=all(document,controls+',a,[class*="btn" i],[class*="button" i],[class*="coin-store-button"],[class*="get-coins"],[data-testid*="get-coins"]')
+    .filter(el=>rendered(el) && !el.closest(dialogs+',form') && (el.closest(headers) || topBar(el)));
+const guest=headerControls.some(el=>labels(el).some(l=>/^(?:log[ -]?in|sign[ -]?in|register|sign[ -]?up)$/i.test(l)));
+const storeButton=[...new Set(headerControls.filter(el=>{
+    if(el.closest('a')){
+        const link=new URL(el.closest('a').href || location.href,location.href);
+        if(link.origin!==location.origin || !/^\/(?:lobby\/?|(?:coin-)?store\/?|get-coins\/?|)$/i.test(link.pathname)) return false;
+    }
+    return (el.matches('.coin-store-button') || labels(el).some(t=>storeLabel.test(t))) &&
+        !labels(el).some(t=>/\b(?:buy|purchase|play|claim|deposit|connect)\b/i.test(t));
+}).map(el=>el.closest(controls+',a') || el))];
+const walletCopy=/\b(?:GC|SC)\s*\d[\d,.]*|\b\d[\d,.]*\s*(?:GC|SC)\b/i;
+const wallet=all(document,headers+',[class*="wallet" i],[class*="balance" i],[class*="currency" i],[data-testid*="balance" i]')
+    .some(bar=>rendered(bar) && !bar.closest(dialogs+',form') && topBar(bar) &&
+        text(bar).length<600 && walletCopy.test(text(bar))) ||
+    storeButton.some(btn=>{
+        for(let bar=btn.parentElement,d=0;bar && bar!==document.body && d<5;d++,bar=bar.parentElement){
+            if(!topBar(bar) || text(bar).length>600) break;
+            if(walletCopy.test(text(bar))) return true;
+        }
+        return false;
+    });
+const member=wallet || /^\/lobby(?:\/|$)/i.test(location.pathname) ||
+    headerControls.some(el=>labels(el).some(l=>/^(?:my account|log out|sign out)$/i.test(l)));
+const authenticated=!guest && (member || !!root);
+if(signIn && !(wallet && storeButton.length && authenticated))
+    return stage==='signed-in' ? null : {blocked:'the login page is visible'};
+// Scan during the lobby wait as well as after opening the store. A promotion
+// is evidence for a dismissal only, never proof of login or a claim.
 if(stage==='dismiss'){
-    const optional=/\b(?:special offer|limited.time offer|welcome back offer|sale ends|not now|no thanks|extra coins|connect (?:with|your) (?:google|facebook)|promotion ends|spin\s*storm challenge)\b/i;
-    const choices=new Set();
-    for(const layer of layers){
-        const copy=text(layer);
-        if(stores.some(store=>layer.contains(store) || store.contains(layer)) || danger.test(copy) ||
-            /\b(?:daily (?:login )?(?:bonus|rewards?)|congratulations|successfully claimed|verification|checkout|cookies?|privacy|security check)\b/i.test(copy)) continue;
-        if(!optional.test(copy) && !layer.querySelector('button.retarget-close') &&
-            !(/prize pool breakdown/i.test(copy) && /how to participate/i.test(copy))) continue;
-        for(const btn of all(layer,controls)){
-            if(btn.closest('form,a') || !reachable(btn)) continue;
-            const names=labels(btn);
-            const known=btn.matches('.app-dialog__close-button,.retarget-close,.modal-close,.close-button,[class*="__close-button"],[data-testid="close"]');
-            if((known || names.length) && names.every(t=>/^(?:[×✕✖x]|close|dismiss|no thanks|not now)(?: (?:offer|dialog|popup|modal|challenge))?$/i.test(t)))
-                choices.add(btn);
+    if(guest) return null;
+    const closeIcon=btn=>{
+        const svg=btn.matches('svg') ? btn : btn.querySelector('svg');
+        if(!svg) return false;
+        if(all(svg,'use').some(node=>/(?:^|[#_-])(?:xmark|close|dismiss|times)(?:$|[-_])/i.test(
+            node.getAttribute('href') || node.getAttribute('xlink:href') || ''))) return true;
+        // A filled X may be a single polygon rather than two strokes.
+        const shapes=all(svg,'path,polygon');
+        if(shapes.length===1 && shapes[0].isPointInFill && svg.createSVGPoint){
+            const shape=shapes[0], b=shape.getBBox(), pt=svg.createSVGPoint();
+            const ink=(x,y)=>{
+                pt.x=b.x+x*b.width; pt.y=b.y+y*b.height;
+                return shape.isPointInFill(pt);
+            };
+            if(b.width>0 && Math.abs(b.width/b.height-1)<.2 && ink(.5,.5) &&
+                [.2,.8].every(t=>ink(t,t) && ink(t,1-t) && !ink(t,.5) && !ink(.5,t))) return true;
+        }
+        const lines=all(svg,'line');
+        const coords=lines.map(line=>['x1','y1','x2','y2'].map(attr=>Number(line.getAttribute(attr))));
+        if(!coords.length){
+            const path=all(svg,'path').map(el=>el.getAttribute('d')||'').join(' ');
+            const parts=[...path.matchAll(/M\s*(-?[\d.]+)[ ,]+(-?[\d.]+)\s*(?:L\s*|[ ,]+)(-?[\d.]+)[ ,]+(-?[\d.]+)\s*/g)];
+            if(parts.map(p=>p[0]).join('').trim()!==path.trim()) return false;
+            coords.push(...parts.map(p=>p.slice(1).map(Number)));
+        }
+        if(coords.length!==2) return false;
+        for(const tuple of coords) if(tuple[0]>tuple[2]) tuple.push(...tuple.splice(0,2));
+        return coords.every(([x1,y1,x2,y2])=>Math.abs(x2-x1)>4 && Math.abs(y2-y1)>4) &&
+            coords[0][0]===coords[1][0] && coords[0][2]===coords[1][2] &&
+            coords[0][1]===coords[1][3] && coords[0][3]===coords[1][1];
+    };
+    const optional=/\b(?:special offer|limited.time (?:offer|deal)|welcome (?:back )?(?:offer|bonus)|sale ends|flash sale|exclusive (?:offer|deal)|extra coins|connect (?:with|your) (?:google|facebook)|promotion ends|spin\s*storm\s*challenge|tournament|new games?|prize pool breakdown|leaderboard challenge|daily deals?)\b/i;
+    const protectedCopy=/\b(?:daily (?:login )?(?:bonus|rewards?)|congratulations|successfully claimed|verification|checkout|cookies?|privacy|security check|self.exclusion|terms and conditions|confirm payment|account locked|sign in|log in)\b/i;
+    const action=/^(?:play(?: now)?|spin now|learn more|shop now|view (?:offer|games|event)|explore games|join now|see details)[!›→]?$/i;
+    const closeText=/^(?:[×✕✖x✗⨯]|close|dismiss|no thanks|not now|maybe later)(?: (?:offer|dialog|popup|modal|challenge|promotion))?$/i;
+    const shells=dialogs+',[class*="promo-modal"],[class*="promo-popup"],[class*="challenge-popup"],[data-sentry-component*="Modal"]';
+    const boundary='body,html,main,nav,footer,[role=main],[role=banner]';
+    const choices=new Map();
+    const hits=all(document,controls+',[class*="close" i],[aria-label*="close" i],[data-testid*="close" i],[tabindex],svg,[class*="dismiss" i],[data-testid*="dismiss" i]');
+    for(const btn of new Set(hits.map(hit=>hit.closest(controls) || hit))){
+        if(btn.closest('form,a,[role=link]') || btn.form || btn.hasAttribute('formaction') || !visible(btn)) continue;
+        const names=labels(btn);
+        if(!names.every(t=>closeText.test(t))) continue;
+        if(btn.closest('[role=menuitem]')) continue;
+        const marker=[btn.id,btn.getAttribute('data-testid'),btn.getAttribute('data-sentry-component'),...btn.classList]
+            .some(t=>t && /(?:^|[-_]|[a-z](?=Close))(?:close|dismiss|xmark)(?:$|[-_]|button|btn|icon)/i.test(t));
+        const icon=!names.length && !marker && closeIcon(btn);
+        if(!(names.length || marker || icon) || !reachable(btn)) continue;
+        const r=btn.getBoundingClientRect();
+        for(let scope=btn.parentElement,d=0;scope && d<8;scope=scope.parentElement,d++){
+            if(scope.matches(boundary) || scope.querySelector('main,nav,[role=main],input[type=password],.free-reward-card,.daily-bonus-card') ||
+                stores.some(store=>scope.contains(store) || store===scope)) break;
+            const box=scope.getBoundingClientRect();
+            if(box.width<140 || box.height<100) continue;
+            const copy=text(scope);
+            if(copy.length>6000 || danger.test(copy) || protectedCopy.test(copy)) break;
+            const portal=scope.closest(shells) || getComputedStyle(scope).position==='fixed' ||
+                (scope.parentElement && getComputedStyle(scope.parentElement).position==='fixed') ||
+                scope.closest('[class*="overlay" i],[class*="backdrop" i],[class*="portal" i]');
+            if(!portal) continue;
+            if(scope.closest('.daily-bonus,.free-reward-card,.daily-bonus-card')) break;
+            const art=all(scope,'img,[role=img]').slice(0,8).map(img=>
+                [img.alt,img.getAttribute('aria-label'),img.getAttribute('src')].join(' ')).join(' ').replace(/[-_]/g,' ');
+            const cta=all(scope,controls+',a').some(el=>el!==btn && visible(el) && labels(el).some(t=>action.test(t)));
+            const artwork=art.trim() || all(scope,'img,picture,canvas').some(el=>el.getBoundingClientRect().width>120);
+            const promo=optional.test(copy+' '+art) || (cta && (artwork || /\b(?:offer|challenge|prize pool|promotion|event|sale)\b/i.test(copy))) ||
+                btn.matches('.retarget-close');
+            if(!promo) continue;
+            if(layers.some(other=>other!==scope && scope.contains(other) && !other.contains(btn))) break;
+            const corner=r.width<=76 && r.height<=76 && Math.abs(r.top-box.top)<85 &&
+                Math.min(Math.abs(box.right-r.right),Math.abs(r.left-box.left))<75;
+            if(!corner && (icon || !btn.matches(controls))) continue;
+            const rank=(corner?8:0)+(names.length?4:0)+(marker?2:0)+(icon?1:0);
+            choices.set(btn,rank);
+            break;
         }
     }
-    return choices.size===1 ? [...choices][0] : null;
+    const ranked=[...choices].sort((a,b)=>b[1]-a[1]);
+    return ranked.length && (!ranked[1] || ranked[0][1]>ranked[1][1]) ? ranked[0][0] : null;
 }
-if(stage==='store') return !stores.length && storeButton.length===1 && reachable(storeButton[0]) ? storeButton[0] : null;
+if(stage==='signed-in') return authenticated && (!!root || wallet || storeButton.length>0);
+if(!authenticated) return {blocked:'a signed-in lobby could not be verified'};
+if(stage==='store'){
+    const targets=storeButton.filter(el=>reachable(el) && !storeButton.some(other=>other!==el && other.contains(el) && reachable(other)));
+    return !stores.length && targets.length===1 ? targets[0] : null;
+}
 const social=/\b(?:facebook|google grab|social (?:connect|reward)|extra coins|connect (?:with|account)|purchase|checkout)\b/i;
 if(stage==='receipts'){
     return layers.filter(el=>{
@@ -114,7 +200,7 @@ if(stage==='receipts'){
     }).map(text);
 }
 if(!root) return stage==='daily' ? {} : null;
-const knownCard='.daily-bonus,.daily-bonus-card,.daily-bonus-container,.free-reward-card,[data-testid="daily-bonus-card"],[data-sentry-component="DailyBonusCard"]';
+const knownCard='.daily-bonus-box-wrap,.daily-bonus,.daily-bonus-card,.daily-bonus-container,.free-reward-card,[data-testid="daily-bonus-card"],[data-sentry-component="DailyBonusCard"]';
 const daily=/^(?:(?:progressive|serial) )?daily (?:login )?(?:bonus|rewards?)[!.]?$/i;
 const title=el=>visible(el) && !el.closest(controls+',a') && labels(el).some(t=>daily.test(t));
 const safe=el=>visible(el) && !social.test([text(el),el.className,el.getAttribute('aria-label'),
