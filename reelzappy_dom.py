@@ -158,10 +158,42 @@ const member=wallet || /^\/lobby(?:\/|$)/i.test(location.pathname) ||
 const authenticated=!guest && (member || !!root);
 if(signIn && !(wallet && storeButton.length && authenticated))
     return stage==='signed-in' ? null : {blocked:'the login page is visible'};
+const social=/\b(?:facebook|google|social (?:connect|reward)|extra coins|connect (?:with|account)|purchase|checkout|buy now)\b/i;
+// Match one visible receipt, never combine a store card and an unrelated toast.
+// Compare stable identifiers across Collect so animated numbers cannot renew a receipt.
+const receiptKey=el=>{
+    const t=text(el);
+    if(!visible(el) || t.length>700 || !/\bdaily\s*(?:login\s*)?(?:bonus|rewards?)\b/i.test(t) ||
+        social.test(t) || danger.test(t) || noticeCopy(t) ||
+        /\b(?:already|unable|failed|error|pending|not|unsuccessful|try again|will be|could be|can be|is ready|connect|sign up|deposit)\b/i.test(t) ||
+        all(el,controls+',a').some(b=>visible(b) && labels(b).some(l=>/^(?:collect|claim|proceed|buy|connect)\b/i.test(l)))) return '';
+    const explicit=/\bdaily (?:login )?(?:bonus|reward) (?:(?:was|has been) )?(?:successfully )?(?:claimed|collected)\b/i.test(t);
+    const congrats=/\bcongrat(?:ulations|s)\b/i.test(t);
+    const credited=/\b(?:added|credited) to (?:your |the )?(?:account |wallet )?(?:balance|wallet|account)\b/i.test(t);
+    const tomorrow=/\b(?:return|come back) tomorrow\b/i.test(t);
+    const awarded=/\b(?:received|awarded|collected|claimed)\b/i.test(t);
+    const play=all(el,controls+',a').some(b=>visible(b) && labels(b).some(l=>/^start playing[!.]?$/i.test(l)));
+    const success=explicit || (credited && (congrats || tomorrow)) || (congrats && (tomorrow || (awarded && play)));
+    return success ? 'daily-receipt' : '';
+};
+const receiptShells=dialogs+',[role="status"],[role="alert"],.daily-bonus-popup,.daily-bonus-modal,[class*="modal" i],[class*="popup" i],[data-sentry-component*="Modal"]';
+if(stage==='receipts'){
+    if(!authenticated) return {blocked:'a signed-in lobby could not be verified'};
+    const scopes=new Set(all(document,receiptShells));
+    for(const node of all(document,titleNodes)){
+        if(!heading(node,/^congrat(?:ulations|s)[!.]*$/i)) continue;
+        for(let el=node.parentElement,d=0;el && el!==document.body && d<7;el=el.parentElement,d++){
+            if(el.matches('main,nav,header,footer,[role=main]')) break;
+            if(['fixed','absolute'].includes(getComputedStyle(el).position)) scopes.add(el);
+        }
+    }
+    return [...new Set([...scopes].map(receiptKey).filter(Boolean))];
+}
 // Scan during the lobby wait as well as after opening the store. A promotion
 // is evidence for a dismissal only, never proof of login or a claim.
-if(stage==='dismiss'){
-    if(guest) return null;
+const closingReceipt=stage==='close-receipt';
+if(stage==='dismiss' || closingReceipt){
+    if(guest || (closingReceipt && !authenticated)) return null;
     const closeIcon=btn=>{
         const svg=btn.matches('svg') ? btn : btn.querySelector('svg');
         if(!svg) return false;
@@ -216,6 +248,14 @@ if(stage==='dismiss'){
             const box=scope.getBoundingClientRect();
             if(box.width<140 || box.height<100) continue;
             const copy=text(scope);
+            if(closingReceipt){
+                if(!scope.closest(receiptShells) && !['fixed','absolute'].includes(getComputedStyle(scope).position)) continue;
+                if(receiptKey(scope) && !scope.querySelector('input,form') &&
+                    r.width<=76 && r.height<=76 && Math.abs(r.top-box.top)<85 &&
+                    Math.abs(box.right-r.right)<75) choices.set(btn,1);
+                if(choices.has(btn)) break;
+                continue;
+            }
             if(copy.length>6000 || danger.test(copy) || protectedCopy.test(copy)) break;
             const portal=scope.closest(shells) || getComputedStyle(scope).position==='fixed' ||
                 (scope.parentElement && getComputedStyle(scope.parentElement).position==='fixed') ||
@@ -251,17 +291,6 @@ if(stage==='store'){
     if(stores.length || layers.some(notice)) return null;
     const targets=storeButton.filter(el=>reachable(el) && !storeButton.some(parent=>parent!==el && parent.contains(el) && reachable(parent))).sort((a,b)=>storeScores.get(b)-storeScores.get(a));
     return targets.length && (!targets[1] || storeScores.get(targets[0])>storeScores.get(targets[1])) ? targets[0] : null;
-}
-const social=/\b(?:facebook|google|social (?:connect|reward)|extra coins|connect (?:with|account)|purchase|checkout|buy now)\b/i;
-if(stage==='receipts'){
-    return layers.filter(el=>{
-        const t=text(el);
-        return t.length<=700 && !social.test(t) && !danger.test(t) && !/\b(?:already|unable|failed|not claimed)\b/i.test(t) &&
-            (/\bdaily (?:login )?(?:bonus|reward) (?:(?:was|has been) )?(?:successfully )?(?:claimed|collected)\b/i.test(t) ||
-            (/\bcongratulations\b/i.test(t) && /\b(?:received|awarded)\b/i.test(t) &&
-            /\b(?:free|reward|bonus)\b/i.test(t) && /\b(?:GC|SC|coins)\b/i.test(t) &&
-            all(el,controls).some(btn=>visible(btn) && labels(btn).some(l=>/^start playing$/i.test(l)))));
-    }).map(text);
 }
 if(layers.some(notice)) return stage==='daily' ? {notice:true} : null;
 if(!root) return stage==='daily' ? {store:stores.length>0} : null;

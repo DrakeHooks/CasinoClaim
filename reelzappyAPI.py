@@ -199,7 +199,9 @@ def _run(sb, username, password, evidence):
             before = _probe(sb, "receipts")
             if _blocked(before):
                 return UNVERIFIED, f"Daily Bonus stopped: {_blocked(before)}.", None
-            previous = set(before) if isinstance(before, list) else set()
+            if not isinstance(before, list) or before:
+                return UNVERIFIED, "Could not establish a clear Daily Bonus state before Collect.", None
+            previous = set(before)
             target = _probe(sb, "collect")
             if target is not None and not isinstance(target, (bool, dict, list)):
                 try:
@@ -272,6 +274,13 @@ async def reelzappy_uc(ctx, channel: discord.abc.Messageable):
                     reason = f"The browser run stopped ({type(error).__name__})."
                 finally:
                     image = evidence.final_frame(sb)
+                    # Preserve proof before exposing the header to balance_browser on exit.
+                    if status == CLAIMED and image:
+                        try:
+                            if _click(_probe(sb, "close-receipt")):
+                                sb.wait(0.4)
+                        except Exception as error:
+                            print(f"[Reel Zappy] Receipt close skipped ({type(error).__name__}).")
     except Exception as error:
         print(f"[Reel Zappy] Could not finish the browser run ({type(error).__name__}).")
     if timer:

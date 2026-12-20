@@ -217,3 +217,64 @@ dailyCollect.scrollIntoView=()=>{focused=true}
 assert.equal(probe('focus'),true)
 assert.equal(focused,true)
 console.log('Candidate ties, provider metadata, legacy selector and scrolling passed')
+
+// The receipt uses currency artwork, without GC or SC text. A Facebook
+// banner in the lobby must not change the meaning of the receipt.
+location.pathname='/'
+const cross=btn('×'), startPlaying=btn('Start Playing')
+const receipt=new Element('.app-dialog','DAILY BONUS CONGRATULATIONS! 5,000 + Free 0.50 Have been added to your balance Return tomorrow to collect your Daily Bonus! START PLAYING',cross,startPlaying)
+receipt.box={left:0,right:360,width:360,height:320,top:0}
+cross.box={left:330,right:355,width:25,height:25,top:5}
+document.children=[bar,new Element('div','Follow us on Facebook'),receipt,btn('Accept All')]
+document.elementFromPoint=()=>cross
+assert.deepEqual(probe('receipts'),['daily-receipt'])
+assert.equal(probe('dismiss'),null)
+assert.equal(probe('close-receipt'),cross)
+document.elementFromPoint=()=>startPlaying
+assert.equal(probe('close-receipt'),null)
+for(const msg of ['Daily Bonus Congratulations! Return tomorrow to collect your Daily Bonus!',
+    'Daily Bonus added to your balance. Return tomorrow!', 'Daily bonus successfully collected']){
+    receipt.innerText=msg
+    assert.deepEqual(probe('receipts'),['daily-receipt'])
+}
+document.elementFromPoint=()=>cross
+for(const msg of ['Congratulations! You received a free SC bonus','Daily Bonus is ready! Proceed',
+    'Daily Bonus not added to your balance. Return tomorrow!',
+    'Facebook Daily Bonus Congratulations! Added to your balance','Daily Bonus Congratulations!']){
+    receipt.innerText=msg
+    assert.deepEqual(probe('receipts'),[])
+    assert.equal(probe('close-receipt'),null)
+}
+console.log('Receipt and scoped close checks passed')
+
+const walletScript=execFileSync('python3',['-c','from sportzino_wallet import REELZAPPY_WALLET_DOM; print(REELZAPPY_WALLET_DOM)'],
+    {cwd:join(__dirname,'..'),encoding:'utf8'})
+const readWallet=new Function('document','location','getComputedStyle',walletScript)
+const observe=()=>readWallet(document,location,getComputedStyle)
+const scTab=btn('SC'),gcTab=btn('GC'),counter=new Element('output','GC 250,000')
+const switcher=new Element('[role="tablist"]','GC SC GC 250,000',gcTab,scTab,counter)
+const header=new Element('header','GC 250,000 Get Coins',switcher,btn('Get Coins'))
+document.children=[header,receipt]
+gcTab['aria-pressed']='true'
+scTab['aria-pressed']='false'
+document.elementFromPoint=()=>scTab
+assert.equal(observe().switchable,null)
+document.children=[header,new Element('div','Free SC 0.50')]
+assert.equal(observe().switchable,scTab)
+gcTab['aria-pressed']='false'
+scTab['aria-pressed']='true'
+document.elementFromPoint=()=>gcTab
+assert.equal(observe().state,'fallback','stale GC total')
+counter.innerText='SC 1,234.50'
+assert.equal(observe().amount,1234.50)
+assert.equal(observe().switchable,gcTab)
+counter.innerText='SC 0.00'
+assert.equal(observe().amount,0)
+switcher.children.push(new Element('span','SC 12.50'))
+assert.equal(observe().state,'conflict')
+document.children=[receipt]
+assert.equal(observe().state,'fallback')
+console.log('SC/GC display, overlay and conflicting balance checks passed')
+document.children=[new Element('header','SC 17.25 Get Coins',new Element('output','SC 17.25'),btn('Get Coins'))]
+assert.equal(observe().amount,17.25)
+assert.equal(observe().switchable,null)

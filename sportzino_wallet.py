@@ -27,10 +27,11 @@ _SWITCHER_DOM = r"""
 const privateArea='footer,article,form,a,[role="dialog"],[aria-modal="true"],[role="alertdialog"],dialog,'+
     '[class*="promo" i],[class*="package" i],[class*="jackpot" i],[class*="payment" i],[class*="checkout" i]';
 const roots='header,nav,[role="banner"],[class*="header-auth" i],[data-sentry-component="HeaderAuth"]'+
-    (reelZappy ? '' : ',[data-sentry-component="BalanceSwitcher"],[data-testid="balance-switcher"]');
+    (reelZappy ? ',[class*="header" i],[data-testid="top-bar"],[data-sentry-component*="Header" i]' : ',[data-sentry-component="BalanceSwitcher"],[data-testid="balance-switcher"]');
 const control='button,[role="button"],[role="switch"],[role="tab"],[role="radio"]';
 const container='[class*="balance-switcher" i],[data-sentry-component*="BalanceSwitcher" i],'+
-    '[role="tablist"],[role="radiogroup"],[data-testid*="currency-switch" i]';
+    '[role="tablist"],[role="radiogroup"],[data-testid*="currency-switch" i]'+
+    (reelZappy ? ',[class*="currency-switch" i],[class*="currency-toggle" i],[class*="coin-switch" i],[data-testid*="currency-toggle" i],[data-testid*="coin-switch" i]' : '');
 const exactButton='button.balance-switcher-button,button.balance-switcher-button-fc,button.balance-switcher-button-gc,'+
     '[role="button"].balance-switcher-button,[data-sentry-component="BalanceSwitcherButton"]';
 const liveCounter='.balance-switcher-button-number-count-up';
@@ -53,7 +54,8 @@ const badgeKind=el=>{
     if(el.matches('.balance-switcher-button-gc')) values.add('gc');
     const t=word(el).match(/^(SC|GC)(?:\s+|(?=\d))[\d,. ]+$/i);
     if(t) values.add(t[1].toLowerCase());
-    if(el.matches(exactButton)){
+    if(reelZappy && el.matches('.balance-switcher-button-sc')) values.add('sc');
+    if(el.matches(exactButton) || (reelZappy && el.closest(container))){
         for(const node of query(el,'svg use,img[src]').filter(visible).slice(0,10)){
             const ref=node.getAttribute('href') || node.getAttribute('xlink:href') || node.getAttribute('src') || '';
             const asset=ref.split(/[\\/#]/).pop().split('?')[0];
@@ -176,15 +178,40 @@ const signOut=/^(?:log in|login|sign in|sign up|register|join now)$/i;
 const account=/^(?:coin store|inbox|my account|profile|account menu|logout|log out|sign out|open account)$/i;
 if(all.some(root=>query(root,control+',a').slice(0,100).some(el=>visible(el) && texts(el).some(t=>signOut.test(t)))))
     return {state:'protected'};
-const pairs=[], solitary=new Map(), nativeSC=new Map();
+// Reel Zappy can put the live label and total beside both currency tabs.
+// Require an explicit matching unit in a compact wallet, outside either tab.
+const sharedDisplay=(group,sc,gc)=>{
+    const values=new Map();
+    for(const node of query(group,'span,div,output,strong').slice(0,60)){
+        if(!visible(node) || sc.contains(node) || gc.contains(node) || node.contains(sc) || node.contains(gc) || node.closest(placeholder) ||
+            node.querySelector(placeholder) || node.closest(privateArea)) continue;
+        const m=word(node).match(/^(SC|GC)\s*([\d,. ]+)$/i);
+        const amount=m && parsed(m[2]);
+        if(amount!==null) values.set(m[1].toLowerCase()+':'+amount,{mode:m[1].toLowerCase(),amount});
+    }
+    return values.size>1 ? {conflict:true} : [...values.values()][0] || {};
+};
+const pairs=[], solitary=new Map(), nativeSC=new Map(), labelledSC=new Set();
 for(const root of all){
+    if(reelZappy && root.getBoundingClientRect().top>160) continue;
     const controls=query(root,control).slice(0,150).filter(isSafe);
     const signedIn=controls.some(el=>texts(el).some(t=>account.test(t))) ||
         query(root,'a').slice(0,50).some(el=>visible(el) && texts(el).some(t=>account.test(t))) ||
-        (reelZappy && query(root,'button.coin-store-button').some(el=>visible(el) && !el.closest(privateArea)));
+        (reelZappy && query(root,'button.coin-store-button,button,[role="button"],.coin-store-button,a').some(el=>
+            visible(el) && !el.closest('form,dialog,[role="dialog"],.app-dialog') &&
+            (el.matches('button.coin-store-button') || texts(el).some(t=>/^get\s*coins$/i.test(t)))));
     if(reelZappy && !signedIn) continue;
     const sweep=controls.filter(el=>badgeKind(el)==='sc');
     const gold=controls.filter(el=>badgeKind(el)==='gc');
+    if(reelZappy && !gold.length && !sweep.length){
+        // Read-only layout with an explicit unit and no currency tabs.
+        for(const field of query(root,'[data-testid="sc-wallet-balance"],[class*="wallet" i],[class*="balance" i],output').slice(0,40)){
+            if(!visible(field) || field.closest(privateArea+',.app-dialog,.free-reward-card,'+placeholder) ||
+                field.querySelector(placeholder) || field.getBoundingClientRect().height>100) continue;
+            const m=word(field).match(/^SC\s*([\d,. ]+)$/i);
+            if(m && parsed(m[1])!==null) labelledSC.add(parsed(m[1]));
+        }
+    }
     for(const sc of sweep){
         if(!sc.matches(exactButton) || !sc.querySelector(liveCounter) ||
             selected(sc,sc.parentElement)!==true ||
@@ -213,10 +240,21 @@ for(const root of all){
             /^\d[\d,. ]*$/.test(word(n)));
         const scExpanded=scLive.value!=null || scLive.conflict;
         const inferred=exact && scExpanded!==gcExpanded ? (scExpanded ? 'sc' : 'gc') : '';
-        const active=scActive===true && gcActive!==true ? 'sc' : gcActive===true && scActive!==true ? 'gc' : groupMode || inferred;
+        // Some headers put the numeric readout immediately outside the tab list.
+        const walletScope=reelZappy && group.closest('[class*="wallet" i],[class*="balance-switcher" i],[data-testid="balance-switcher"]');
+        const panel=walletScope && root.contains(walletScope) && walletScope.getBoundingClientRect().height<=150
+            ? walletScope : group;
+        const display=reelZappy && (panel!==group || group.matches(container)) ? sharedDisplay(panel,sc,gc) : {};
+        if(display.conflict) return {state:'conflict'};
+        const active=scActive===true && gcActive!==true ? 'sc' : gcActive===true && scActive!==true ? 'gc' : groupMode || inferred || display.mode;
         if(!active || (groupMode && groupMode!==active) ||
             (active==='sc' && scActive===false) || (active==='gc' && gcActive===false)) continue;
         const details=active==='sc' ? markedNumber(sc) : {};
+        if(display.mode && display.mode!==active) continue;
+        if(active==='sc' && display.mode==='sc'){
+            if(details.value!=null && details.value!==display.amount) return {state:'conflict'};
+            details.value=display.amount;
+        }
         pairs.push({sc,gc,active,...details});
     }
     // A compact responsive header can render only the selected button.
@@ -227,6 +265,9 @@ for(const root of all){
         if(recognized && selected(sc,sc.parentElement)===true) solitary.set(sc,markedNumber(sc));
     }
 }
+if(labelledSC.size>1) return {state:'conflict'};
+if(labelledSC.size===1 && !pairs.length && !nativeSC.size && !solitary.size)
+    return {state:'ready',active:'sc',amount:[...labelledSC][0],switchable:null};
 if(pairs.length>1 || nativeSC.size>1 || (!pairs.length && solitary.size>1)) return {state:'conflict'};
 if(pairs.length===1){
     const row=pairs[0];
@@ -303,6 +344,7 @@ def _read_switcher_wallet(driver, script, *, allow_display_switch, pause):
     last = None
     streak = 0
     switched = False
+    settle_until = 0
     dismissals = 0
     try:
         for attempt in range(15):
@@ -330,6 +372,9 @@ def _read_switcher_wallet(driver, script, *, allow_display_switch, pause):
                 except Exception:
                     return None, "fallback"
                 switched = True
+                if script is REELZAPPY_WALLET_DOM:
+                    settle_until = attempt + 5
+                last, streak = None, 0
                 continue
             value = reading.get("amount")
             if (state != "ready" or reading.get("active") != "sc" or
@@ -339,6 +384,9 @@ def _read_switcher_wallet(driver, script, *, allow_display_switch, pause):
                 continue
             streak = streak + 1 if value == last else 1
             last = value
+            # As on Zula, allow a delayed GC counter to finish changing to SC.
+            if attempt < settle_until:
+                continue
             if streak >= (3 if switched else 2):
                 return value, "ready"
         return None, "social-overlay" if state == "social-overlay" else "fallback"
