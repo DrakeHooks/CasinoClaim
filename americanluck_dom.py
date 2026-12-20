@@ -30,24 +30,39 @@ if(layers.some(el=>/\b(?:verify your|verification code|responsible gaming|self.e
 const passwords=all(document,'input[type=password]').filter(rendered);
 if(stage==='form' || stage==='submit'){
     if(!/^\/login\/?$/i.test(location.pathname)) return null;
-    const email=unique(all(document,'input#emailAddress').filter(enabled));
-    const password=unique(passwords);
-    if(!email || !password || !enabled(password) || password.id!=='password' || email.readOnly || password.readOnly) return null;
-    const form=email.form;
-    if(!form || form!==password.form || form.target && form.target!=='_self') return null;
+    const editable=el=>enabled(el) && !el.readOnly && !el.closest('[data-provider],[data-client_id]');
+    const isEmail=el=>['email','text'].includes(el.type) && (
+        el.type==='email' || /^(?:email(?:address)?|username)$/i.test(el.id) ||
+        /^(?:email(?:[_-]?address)?|username)$/i.test(el.name) ||
+        /(?:^|\s)(?:email|username)$/i.test(el.autocomplete) ||
+        [el.placeholder,el.getAttribute('aria-label')].some(t=>/^e-?mail(?: address)?$/i.test(clean(t)))
+    );
     const safeAction=url=> {
         const target=new URL(url,document.baseURI);
         return target.origin===location.origin && !provider.test(target.href) &&
             !/register|sign-up|signup|forgot|reset|authorize|connect/i.test(target.href);
     };
-    if(!safeAction(form.action)) return null;
+    // Resolve one credential pair within a single form. Some forms mount
+    // their submit control only after the input values have changed.
+    const pairs=[];
+    for(const form of document.forms){
+        const inputs=[...form.elements].filter(el=>el.tagName==='INPUT' && rendered(el));
+        const password=unique(inputs.filter(el=>el.type==='password'));
+        if(!password || !editable(password) || /new-password/i.test(password.autocomplete)) continue;
+        const email=unique(inputs.filter(el=>editable(el) && isEmail(el)));
+        if(!email || form.target && form.target!=='_self' || !safeAction(form.action)) continue;
+        pairs.push({form,email,password});
+    }
+    const pair=unique(pairs);
+    if(!pair) return null;
+    const {form,email,password}=pair;
+    if(stage==='form') return {email,password};
     const submit=unique([...form.elements].filter(btn=>
         btn.matches('button,input[type=submit]') && btn.type==='submit' && rendered(btn) &&
         form.contains(btn) && !btn.closest('a,[data-provider],[data-client_id]') &&
         (!btn.formTarget || btn.formTarget==='_self') && safeAction(btn.getAttribute('formaction') || form.action) &&
         !social(btn) && exact(btn,/^(?:log\s*in|sign\s*in)(?: with email| (?:log\s*in|sign\s*in))?$/i)));
     if(!submit) return null;
-    if(stage==='form') return {email,password};
     return email.value && password.value && reachable(submit) ? submit : null;
 }
 if(passwords.length || /^\/login\/?$/i.test(location.pathname)) return null;
