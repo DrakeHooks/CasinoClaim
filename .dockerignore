@@ -19,6 +19,14 @@
 !americanluck_evidence.py
 !reelzappy_dom.py
 !claim_state.py
+
+# Teach Mode runtime. Keep this list explicit so private state stays excluded.
+!claim_attempt.py
+!claim_engine.py
+!claim_worker.py
+!teach_capture.py
+!teach_hooks.py
+!teach_review.py
 !site_access.py
 !wallet_*.py
 

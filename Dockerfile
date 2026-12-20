@@ -40,6 +40,9 @@ ENV PATH="/venv/bin:${PATH}"
 # 5) COPY ALL SOURCE FILES
 COPY . /app
 
+# Catch missing allowlisted modules before starting or publishing the container.
+RUN /venv/bin/python -c "import claim_attempt, claim_engine, claim_worker, teach_capture, teach_hooks, teach_review; from dashboard import Dashboard; assert teach_capture.catalog_rows()"
+
 # 6) CRX explicitly copied (your compose mounts it too)
 COPY CAPTCHA-Solver-auto-hCAPTCHA-reCAPTCHA-freely-Chrome-Web-Store.crx /temp/CAPTCHA-Solver.crx
 
