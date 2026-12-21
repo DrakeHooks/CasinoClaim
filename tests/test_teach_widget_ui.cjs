@@ -14,6 +14,16 @@ try { ({chromium} = require('playwright')); } catch (_) { /* optional browser te
 test('Teach Mode uses saved captures to train, replay, and approve shadow rules only', {skip: !chromium}, async t => {
   try { await fs.access(chromiumExecutable); } catch (_) { return t.skip('Chromium is not available'); }
   const root = path.resolve(__dirname, '../dashboard/static');
+  async function expand(widget, name) {
+    const summary = widget.getByText(name,{exact:true});
+    if (!await summary.evaluate(el=>el.parentElement.open)) await summary.click();
+  }
+  const settings = widget => widget.getByRole('button',{name:'Settings',exact:true}).click();
+  const review = widget => widget.getByRole('button',{name:'Review queue',exact:true}).click();
+  async function training(widget, action='Train this capture') {
+    await expand(widget,'Training tools');
+    await widget.getByRole('button',{name:action,exact:true}).click();
+  }
   const teach = {
     capture_enabled: false, visual_enabled:false, annotations:{reelzappy:[]}, close_searches:[],
     live_claim_fallback:{eligible_sites:['reelzappy'],enrollments:{},
@@ -192,10 +202,14 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     assert.ok(state.workspace.home.some(item => item.id === 'teach-mode'));
     await widget.getByText('No flags need review yet.').waitFor();
     assert.equal(await widget.getByRole('button',{name:'Review queue'}).getAttribute('aria-pressed'),'true');
+    assert.equal(await widget.getByRole('group',{name:'Adapter policy',exact:true}).count(),0);
+    assert.equal(await widget.locator('#teach-advanced').isVisible(),false);
+    await widget.getByRole('button',{name:'Enable captures'}).click();
+    await settings(widget);
     await widget.getByText('Site coverage (1 of 2 with passive observation)').click();
     await widget.getByText('Manual review only').waitFor();
-    await widget.getByRole('button',{name:'Enable captures'}).click();
     await widget.getByRole('button',{name:'Pause captures'}).waitFor();
+    await review(widget);
 
     teach.observations.reelzappy = [observation];
     teach.review = [
@@ -205,6 +219,16 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     teach.review_count = 2;
     await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     await widget.getByText('2 need review').waitFor();
+    await page.setViewportSize({width:390,height:850});
+    const reviewNav = widget.getByRole('group',{name:'Teach & Learn view'});
+    assert.equal(await reviewNav.getByRole('button').count(),3);
+    assert.equal(await widget.getByLabel('Review site',{exact:true}).isVisible(),false);
+    assert.equal(await widget.locator('#teach-advanced').isVisible(),false);
+    assert.equal(await widget.getByRole('group',{name:'Adapter policy',exact:true}).count(),0);
+    const overflow = await widget.locator('.teach-body').evaluate(el=>el.scrollWidth > el.clientWidth + 1);
+    assert.equal(overflow,false);
+    await page.setViewportSize({width:1440,height:1100});
+    await expand(widget,'Filter review');
     await widget.getByLabel('Review site',{exact:true}).selectOption('testmanual');
     await widget.getByText(unsafeLabel,{exact:true}).waitFor();
     assert.equal(injectionRequests,0);
@@ -218,7 +242,12 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await widget.getByText('The engine found two matching controls.').waitFor();
     await widget.getByText('Decision: Unclear').waitFor();
     await widget.getByText('Seen 2 times.').waitFor();
-    await widget.getByRole('button',{name:'Open capture'}).click();
+    const flagged = widget.getByRole('listitem').filter({hasText:'The engine found two matching controls.'});
+    assert.equal(await flagged.getByRole('button').count(),1);
+    await flagged.getByRole('button',{name:'Review evidence'}).click();
+    await widget.getByRole('button',{name:'Mark reviewed',exact:true}).waitFor();
+    assert.equal(await widget.getByLabel('Flag category',{exact:true}).isVisible(),false);
+    await training(widget);
     assert.equal(await widget.getByLabel('Capture',{exact:true}).inputValue(),'sample-1');
     await widget.getByRole('button',{name:'Train this page'}).click();
     await widget.getByRole('button',{name:'Page trained'}).waitFor();
@@ -230,7 +259,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await widget.getByLabel('Teach as').selectOption('claim');
     await widget.getByRole('button',{name:'Save label'}).click();
     await widget.getByText('Saved shadow rules (1)').waitFor();
-    await widget.getByRole('button',{name:'Test recognition'}).click();
+    await widget.getByRole('button',{name:'Check what it learned'}).click();
     await widget.getByRole('button',{name:'Check this capture now'}).click();
     await widget.getByText('Most recent preview').waitFor();
     await widget.getByText('Save a verified replay example').click();
@@ -300,9 +329,10 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     assert.equal(await withReason('Protected verification screen.').getByRole('button',{name:'Choose popup action'}).count(),0);
     assert.equal(await withReason('Last closure uncertain.').getByRole('button',{name:'Choose popup action'}).count(),0);
     assert.equal(await withReason('No verified close button.').getByRole('button',{name:'Choose popup action'}).count(),0);
+    assert.equal(await paidFlag.getByRole('button').count(),1);
+    await paidFlag.getByRole('button',{name:'Choose popup action'}).click();
     assert.match(await paidFlag.textContent(),/https:\/\/example.test\/lobby/);
     assert.doesNotMatch(await paidFlag.textContent(),/hidden=yes|#fragment/);
-    await paidFlag.getByRole('button',{name:'Choose popup action'}).click();
     await paidFlag.getByRole('button',{name:'Always close exact match'}).click();
     assert.equal(writes.some(row=>row.action==='judge_popup'),false);
     await paidFlag.getByRole('button',{name:'Back'}).click();
@@ -335,6 +365,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await recurringFlag.waitFor({state:'hidden'});
     assert.deepEqual(writes.at(-1),{action:'judge_popup',site:'reelzappy',review_id:'popup-always',decision:'close_always'});
 
+    await settings(widget);
     if (!await widget.locator('#teach-advanced').evaluate(el=>el.open)) {
       await widget.getByText('Advanced training & popup decisions',{exact:true}).click();
     }
@@ -409,19 +440,22 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     const finishReview = withReason('Finish comparison differs.');
     await finishReview.getByText('Adapter finish: Unverified',{exact:true}).waitFor();
     await finishReview.getByText('Your finish label: Claimed',{exact:true}).waitFor();
-    await finishReview.getByRole('button',{name:'Open capture'}).click();
+    await finishReview.getByRole('button',{name:'Review evidence'}).click();
+    await training(widget,'Label the adapter finish');
     assert.equal(await widget.getByLabel('Capture',{exact:true}).inputValue(),'finish-ready');
 
     await widget.getByRole('button',{name:'Capture evidence',exact:true}).click();
-    await widget.getByText('Screenshots are disabled for future captures.',{exact:false}).waitFor();
+    await widget.getByText('Screenshots are off. You can still add a note.',{exact:true}).waitFor();
+    await settings(widget);
     await widget.getByRole('button',{name:'Enable screenshots',exact:true}).click();
     assert.equal(writes.some(row=>row.action==='set_visual'),false);
     await widget.getByRole('button',{name:'Confirm enabling screenshots'}).click();
     await widget.getByText('Saved screenshots enabled',{exact:true}).waitFor();
+    await widget.getByRole('button',{name:'Capture evidence',exact:true}).click();
     teach.observations.reelzappy.unshift({...observation,id:'visual-new',visual:true,observed_at:Date.now()/1000});
     await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     await widget.getByLabel('Capture',{exact:true}).selectOption('visual-new');
-    await widget.getByText('Saved screenshot. Select Place a pin',{exact:false}).waitFor();
+    await widget.getByRole('img',{name:'Saved screenshot from this adapter capture'}).waitFor();
     assert.deepEqual(imageReads.at(-1),{id:'visual-new',guard:'1'});
     const shot = widget.getByRole('img',{name:'Saved screenshot from this adapter capture'});
     const shotSource = await shot.getAttribute('src');
@@ -436,6 +470,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await widget.getByText('Pin placed.',{exact:false}).waitFor();
     await widget.getByLabel('Pin Across (%)',{exact:true}).fill('25');
     await widget.getByLabel('Pin Down (%)',{exact:true}).fill('50');
+    await expand(widget,'Label or pin (optional)');
     await widget.getByLabel('Flag category',{exact:true}).selectOption('!custom');
     await widget.getByLabel('Custom flag category',{exact:true}).fill('Lobby decoration');
     await widget.getByLabel('Flag note',{exact:true}).fill('Compare this visual: '+unsafeLabel);
@@ -482,11 +517,12 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     await withReason('Saw a named popup with no verified close.').getByRole('button',{name:'Review evidence'}).click();
     await widget.getByText('Review evidence: Popup observed (review only)',{exact:true}).waitFor();
-    await widget.getByText('Saved screenshot. Select Place a pin',{exact:false}).waitFor();
+    await widget.getByRole('img',{name:'Saved screenshot from this adapter capture'}).waitFor();
     await widget.getByText(/^Detected page elements/).click();
     await widget.getByRole('list',{name:'Detected page elements'}).getByRole('listitem')
       .filter({hasText:'Collect · button'}).getByRole('button',{name:'Use as flag context'}).click();
     assert.match(await widget.getByLabel('Flag note',{exact:true}).inputValue(),/Detected element: Collect/);
+    await expand(widget,'Popup action');
     await widget.getByRole('checkbox',{name:'Find and close this popup next run'}).check();
     await widget.getByRole('button',{name:'Save flag',exact:true}).click();
     assert.equal(writes.some(row=>row.future_action==='search_close'),false);
@@ -508,10 +544,11 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await searches.getByText('Reel Zappy · Cancelled',{exact:true}).waitFor();
     assert.deepEqual(writes.at(-1),{action:'revoke_close_search',site:'reelzappy',decision_id:'close-search-id'});
 
-    await widget.getByRole('button',{name:'Capture evidence',exact:true}).click();
+    await settings(widget);
     await widget.getByRole('button',{name:'Disable and delete screenshots',exact:true}).click();
     assert.equal(teach.visual_enabled,true);
     await widget.getByRole('button',{name:'Confirm disable and delete'}).click();
+    await expand(widget,'Advanced training & popup decisions');
     await widget.getByText('Saved screenshots are off',{exact:true}).waitFor();
     assert.deepEqual(writes.at(-1),{action:'set_visual',enabled:false});
 
@@ -611,6 +648,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     assert.deepEqual(writes.at(-1),{action:'set_adapter_policy',scope:'site',site:'reelzappy',mode:'adapter_with_teach'});
 
     const pinnedModal = withReason('Verified but not decided.');
+    await review(widget);
     await pinnedModal.getByRole('button',{name:'Choose popup action'}).click();
     assert.equal(await pinnedModal.getByRole('button',{name:'Close once',exact:true}).isEnabled(),false);
     assert.equal(await pinnedModal.getByRole('button',{name:'Always close exact match',exact:true}).isEnabled(),false);
@@ -618,6 +656,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
 
     await widget.getByRole('button',{name:'Capture evidence',exact:true}).click();
     await widget.getByLabel('Capture',{exact:true}).selectOption('observed-1');
+    await expand(widget,'Popup action');
     assert.equal(await widget.getByRole('checkbox',{name:'Find and close this popup next run'}).isEnabled(),false);
     await widget.getByLabel('Flag note',{exact:true}).fill('Passive note while using the adapter alone.');
     await widget.getByRole('button',{name:'Save flag',exact:true}).click();

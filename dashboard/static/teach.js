@@ -23,7 +23,7 @@
   };
   const stages = {popup:'Popup', before:'Before claim', after:'After claim', locked:'Locked', unknown:'Unclear', finish:'Adapter finish'};
   const ui = {data: {}, site: '', snapshot: '', element: '', role: '', view: 'review', reviewSite: '', reviewFilter: 'open', reviewLimit: 10, popupSite: '', popupFilter: 'all', popupLimit: 10, learnSite: '', learnFilter: 'all', learnLimit:10,
-    visualConfirm: '', annotationDraft: null, deleteAnnotation: '', learnEdit: null, evidenceReview: '', closeSearchRevoke: '', confirmClaimSite: '', policySite:'', policyConfirm:null,
+    visualConfirm: '', annotationDraft: null, deleteAnnotation: '', learnEdit: null, evidenceReview: '', closeSearchRevoke: '', confirmClaimSite: '', policySite:'', policyConfirm:null, reviewFiltersOpen:false, captureSiteChosen:false,
     popupReview: '', confirmPopup: null, revokePopup: '', loaded: false, busy: false, confirmRepair: '', confirmRollback: false, confirmReset: false};
 
   const node = (tag, text = '', attrs = {}) => {
@@ -136,7 +136,7 @@
         ui.visualConfirm = '';
         clearImageAsset();
       }
-      notice(text(result.message) || fallback || 'Captures refreshed.');
+      notice(text(result.message) || fallback || '');
       saved = true;
     } catch (error) {
       notice(error.message, true);
@@ -282,7 +282,7 @@
   function showAdapterPolicy(site) {
     ui.policySite = site;
     ui.policyConfirm = null;
-    ui.view = 'review';
+    ui.view = 'settings';
     render();
     $('policy-global')?.focus();
   }
@@ -346,14 +346,15 @@
     render();
     const scroll = tile.querySelector('.widget-scroll');
     if (scroll) scroll.scrollTop = 0;
-    (mark ? $('annotation-note') : $('capture'))?.focus({preventScroll:true});
+    (mark ? $('annotation-note') : reviewId ? $('evidence-heading') : $('capture'))?.focus({preventScroll:true});
   }
 
   const editDraft = (site, capture, mark = null) => {
     const pin = clampPin(mark?.pin);
     return {
       site,captureId:capture.id,id:text(mark?.id),category:text(mark?.category),note:text(mark?.note),
-      x:pin ? pinPercent(pin.x) : '',y:pin ? pinPercent(pin.y) : '', originalPin:pin,pinTouched:false,custom:false,searchClose:false,confirmSearchClose:false,
+      x:pin ? pinPercent(pin.x) : '',y:pin ? pinPercent(pin.y) : '', originalPin:pin,pinTouched:false,custom:false,
+      optionsOpen:!!mark, futureOpen:false,searchClose:false,confirmSearchClose:false,
     };
   };
 
@@ -389,7 +390,7 @@
     const enabled = ui.data.visual_enabled;
     const box = card();
     box.append(node('strong',enabled ? 'Saved screenshots enabled' : 'Saved screenshots are off'));
-    box.append(note('Separate from ordinary capture. If enabled, future supported captures can save a private screenshot for up to 48 hours. It may contain visible page details. Older captures aren’t updated. Turning this setting off removes retained screenshots, not your notes.'));
+    box.append(note('Optional. Saves private screenshots of new supported captures for up to 48 hours. Turning this off deletes saved images, not notes.'));
     const waitingForCaptures = !enabled && ui.data.capture_enabled !== true;
     if (waitingForCaptures) box.append(note('Enable ordinary captures first, then enable screenshots here.'));
     const actions = actionGroup();
@@ -412,8 +413,7 @@
 
   function renderEvidence(row) {
     if (!row) {
-      visualSetting();
-      panel.append(note('No capture selected. Enable ordinary capture, then use the site’s existing check. Refresh here to see any new evidence.'));
+      panel.append(note(ui.data.capture_enabled ? 'No captures for this site yet. After its next normal run, come back and refresh.' : 'Captures are off. Turn them on in Settings to see future runs.'));
       return;
     }
     if (!ui.annotationDraft || ui.annotationDraft.site !== ui.site || ui.annotationDraft.captureId !== row.id) {
@@ -423,24 +423,33 @@
     const flags = rows(ui.data.review).filter(flag => flag.site === ui.site && flag.observation_id === row.id);
     const chosenFlag = flags.find(flag => flag.id === ui.evidenceReview);
     const futureFlag = [chosenFlag,...flags].find(flag => flag && popupMayDecide(flag));
-    const canSearchClose = row.can_search_close === true && !!text(row.dialog_title).trim();
+    const canSearchClose = !futureFlag && row.can_search_close === true && !!text(row.dialog_title).trim();
     const actionAllowed = canApproveTeach(ui.site);
     if (!actionAllowed) { draft.searchClose = false; draft.confirmSearchClose = false; }
     const pendingSearch = rows(ui.data.close_searches).find(search => search.site === ui.site
       && search.observation_id === row.id && ['active','reserved'].includes(search.status));
     if (chosenFlag) {
       const flag = card();
-      flag.append(node('strong','Review evidence: ' + reviewKind(chosenFlag.kind)));
+      flag.append(node('h3','Review evidence: ' + reviewKind(chosenFlag.kind),
+        {id:'teach-evidence-heading',tabindex:'-1',class:'teach-evidence-title'}));
       flag.append(note(text(chosenFlag.reason) || 'This capture was flagged for review.'));
       if (text(chosenFlag.state)) flag.append(note('Shadow decision: ' + caption(chosenFlag.state)));
       if (row.stage === 'finish') flag.append(note('Adapter finish: ' + adapterFinishOutcome(row.legacy_outcome)));
+      const nav = actionGroup();
+      nav.append(button('Back to review',() => showReview()));
+      if (!chosenFlag.acknowledged) nav.append(button('Mark reviewed',() => acknowledge(chosenFlag,true),false,'mark-reviewed'));
+      flag.append(nav);
       panel.append(flag);
     }
     const marks = annotationsFor(ui.site).filter(item => annotationCapture(item) === row.id);
     const formBox = card();
-    formBox.append(node('strong',draft.id ? 'Edit your flag' : 'Flag anything in this capture'));
-    formBox.append(note('Use a category, a note, or both. Add a pin if a saved screenshot is available. This is your context, not permission to click or a new claim rule.'));
+    formBox.append(node('strong',draft.id ? 'Edit your flag' : 'Add a note or flag'));
     const form = node('div','',{class:'teach-annotation-form'});
+    const extras = node('details','',{class:'teach-disclosure teach-mark-options'});
+    extras.open = draft.optionsOpen;
+    extras.append(node('summary', 'Label or pin (optional)'));
+    extras.addEventListener('toggle',() => { draft.optionsOpen = extras.open; });
+    const labelFields = node('div','',{class:'teach-annotation-form'});
     const categoryLabel = node('label','Category (optional)',{for:'teach-annotation-category'});
     const category = node('select','',{id:'teach-annotation-category','aria-label':'Flag category'});
     const isCustom = value => !!value && !Object.hasOwn(markCategories,value);
@@ -454,13 +463,19 @@
     customLabel.hidden = category.value !== customValue;
     customLabel.append(custom);
     const noteLabel = node('label','Note (optional)',{for:'teach-annotation-note'});
-    const flagNote = node('textarea','',{id:'teach-annotation-note',maxlength:'1000',rows:'3','aria-label':'Flag note'});
+    const flagNote = node('textarea','',{id:'teach-annotation-note',maxlength:'1000',rows:'3','aria-label':'Flag note',
+      placeholder:'e.g. This is an upsell, not the daily reward.'});
     flagNote.value = draft.note;
     noteLabel.append(flagNote);
-    form.append(categoryLabel,customLabel,noteLabel);
-    formBox.append(form);
+    labelFields.append(categoryLabel,customLabel);
+    extras.append(labelFields);
+    form.append(noteLabel);
+    formBox.append(form,extras);
     if (canSearchClose) {
-      const future = node('div','',{class:'teach-future-option'});
+      const future = node('details','',{class:'teach-future-option teach-disclosure'});
+      future.open = draft.futureOpen || draft.searchClose || draft.confirmSearchClose || !!pendingSearch;
+      future.append(node('summary','Popup action'));
+      future.addEventListener('toggle',() => { draft.futureOpen = future.open; });
       const allowLabel = node('label','Find and close this popup next run',{class:'teach-checkbox',for:'teach-next-close'});
       const allow = node('input','',{type:'checkbox',id:'teach-next-close'});
       allow.checked = draft.searchClose;
@@ -471,8 +486,8 @@
         syncForm();
       });
       allowLabel.prepend(allow);
-      future.append(node('strong','Future action (optional)'),allowLabel);
-      future.append(note('Named popup: ' + row.dialog_title + '. A later run may close it only if it finds one verified, harmless Close on the exact matching screen. No purchase, play, verification, or generic click is allowed.'));
+      future.append(allowLabel);
+      future.append(note('Only a verified Close on the same “' + row.dialog_title + '” popup. It won’t buy, play or bypass verification.'));
       if (!actionAllowed) future.append(note(newActionBlock(ui.site)));
       if (pendingSearch) future.append(note('A future close search is already queued for this capture. Manage it in Learn.'));
       formBox.append(future);
@@ -560,9 +575,10 @@
     const pinChanged = () => { draft.pinTouched = true; syncForm(); };
     x.addEventListener('input',pinChanged); y.addEventListener('input',pinChanged);
 
-    const visual = card();
-    visual.append(node('strong','Saved screenshot'));
-    if (row.visual === true && ui.data.visual_enabled === true) {
+    const hasImage = row.visual === true && ui.data.visual_enabled === true;
+    const visual = hasImage ? card() : node('div','',{class:'teach-no-image'});
+    if (hasImage) {
+      visual.append(node('strong','Saved screenshot'));
       const figure = node('figure','',{class:'teach-evidence-figure'});
       const frame = node('div','',{class:'teach-evidence-frame',hidden:''});
       overlayImage = node('img','',{alt:'Saved screenshot from this adapter capture',draggable:'false'});
@@ -587,7 +603,8 @@
         x.value = pct(event.clientX - rect.left,rect.width);
         y.value = pct(event.clientY - rect.top,rect.height);
         placing = false; frame.dataset.placing = 'false'; placeButton.setAttribute('aria-pressed','false');
-        imageState.textContent = 'Pin placed. Add a category or note and save the flag.';
+        imageState.textContent = 'Pin placed. Add a note or label and save.';
+        extras.open = true;
         syncForm(); flagNote.focus({preventScroll:true});
       });
       const enlarged = node('dialog','',{class:'teach-enlarged-evidence','aria-label':'Larger saved screenshot'});
@@ -613,7 +630,7 @@
         if (!figure.isConnected) return;
         frame.hidden = false; imageReady = true;
         placeButton.disabled = ui.busy; enlarge.disabled = ui.busy; x.disabled = ui.busy; y.disabled = ui.busy;
-        imageState.textContent = 'Saved screenshot. Select Place a pin or enter coordinates in the flag form.';
+        imageState.textContent = '';
         updatePins();
       },{once:true});
       overlayImage.addEventListener('error',() => unavailable('This saved screenshot could not be displayed.'),{once:true});
@@ -624,17 +641,18 @@
       });
     } else {
       visual.append(note(ui.data.visual_enabled === false
-        ? 'Screenshots are disabled for future captures. You can still flag the evidence below.'
-        : 'No saved image for this capture. Images can expire, and some screens aren’t eligible. You can still add notes.'));
+        ? 'Screenshots are off. You can still add a note.'
+        : 'No screenshot was saved for this capture.'));
     }
     x.disabled = true; y.disabled = true;
     if (row.visual === true || draft.x || draft.y) {
-      formBox.append(note('A pin is measured from the top-left corner of this screenshot.'),pinBox,pinStatus);
-      actions.append(clearPin);
+      extras.append(pinBox,pinStatus,clearPin);
     }
     if (draft.confirmSearchClose) {
       formBox.append(note('Confirm one future search for “' + text(row.dialog_title) + '”. It does not run or click now. If the exact popup returns and no unique verified Close is found, it is held for review.'));
     }
+    const saveClass = draft.confirmSearchClose ? 'teach-confirm' : 'teach-primary';
+    save.classList.add(saveClass);
     actions.append(save);
     if (draft.confirmSearchClose) actions.append(button('Back to flag',() => {
       draft.confirmSearchClose = false; render(); $('next-close')?.focus({preventScroll:true});
@@ -643,7 +661,7 @@
       ui.annotationDraft = null; render(); $('annotation-note')?.focus({preventScroll:true});
     }));
     formBox.append(actions);
-    panel.append(visual);
+    panel.append(visual,formBox);
     const detected = elements();
     if (detected.length) {
       const details = node('details','',{class:'teach-detected-elements'});
@@ -666,6 +684,7 @@
           if (!flagNote.value.includes(headline)) {
             flagNote.value = [headline,flagNote.value].filter(Boolean).join('\n').slice(0,1000);
           }
+          extras.open = true;
           syncForm(); flagNote.focus({preventScroll:true});
         }));
         list.append(item);
@@ -674,18 +693,25 @@
       details.append(list);
       panel.append(details);
     }
-    panel.append(formBox);
     syncForm();
     if (futureFlag && !canSearchClose) {
-      const future = card();
-      future.append(node('strong','Future action (optional)'));
-      future.append(note('Saving context only leaves a note; it does not approve a click. A future popup action has a separate confirmation and applies only during a later existing run.'));
+      const future = node('details','',{class:'teach-disclosure'});
+      future.open = ui.popupReview === futureFlag.id;
+      future.append(node('summary','Popup action'));
       future.append(popupFlagControls(futureFlag));
       panel.append(future);
-    } else if (chosenFlag && !canSearchClose) {
-      panel.append(note('No automatic action is available for this flag. You can still save context about what to inspect next time.'));
     }
-    visualSetting();
+    if (!trainingBlocked(row) || row.stage === 'finish') {
+      const options = node('details','',{class:'teach-disclosure'});
+      options.append(node('summary','Training tools'));
+      const training = actionGroup();
+      training.append(button(row.stage === 'finish' ? 'Label the adapter finish' : 'Train this capture',() => {
+        ui.element = ''; ui.role = ''; ui.view = 'label'; ui.confirmReset = false; render();
+        $('capture')?.focus({preventScroll:true});
+      }));
+      options.append(training);
+      panel.append(options);
+    }
 
     if (marks.length) {
       const list = node('ul','',{class:'teach-review-list','aria-label':'Flags on this capture'});
@@ -1248,14 +1274,13 @@
     return review.kind === 'popup_candidate' && validPopup(review.popup);
   }
 
-  function popupFlagControls(review) {
+  function popupFlagControls(review, inlineReview = false) {
     if (!popupMayDecide(review)) return null;
     const section = node('div','',{class:'teach-popup-choice'});
     const actionAllowed = canApproveTeach(review.site);
-    section.append(popupDetails(review.popup));
-    if (!actionAllowed) section.append(note(newActionBlock(review.site)));
     const choose = actionGroup();
     if (ui.popupReview !== review.id) {
+      section.append(note(review.popup.title));
       choose.append(button('Choose popup action', () => {
         clearPopupInteraction();
         ui.popupReview = review.id;
@@ -1263,6 +1288,7 @@
         $('popup-choice-close_once')?.focus({preventScroll:true});
       }));
     } else if (actionAllowed && ui.confirmPopup?.reviewId === review.id) {
+      section.append(popupDetails(review.popup));
       const {decision} = ui.confirmPopup;
       const choice = popupChoices[decision];
       section.append(note(choice.guidance + ' Capture must be enabled. This permits only the close button, never buying, spinning, playing, or bypassing a protected screen.'));
@@ -1277,7 +1303,9 @@
         $('popup-choice-' + decision)?.focus({preventScroll:true});
       }));
     } else {
-      section.append(note('This choice is separate from your existing adapter’s rules. Nothing is clicked now.'));
+      section.append(popupDetails(review.popup));
+      if (!actionAllowed) section.append(note(newActionBlock(review.site)));
+      section.append(note('Nothing is clicked now. These choices only apply to Teach & Learn.'));
       for (const [decision, choice] of Object.entries(popupChoices)) {
         const option = button(choice.label, async () => {
           if (decision === 'close_once' || decision === 'close_always') {
@@ -1294,6 +1322,9 @@
         option.title = choice.guidance;
         choose.append(option);
       }
+      if (inlineReview && !review.acknowledged) choose.append(button('Mark reviewed',() => {
+        clearPopupInteraction(); return acknowledge(review);
+      }));
       choose.append(button('Cancel', () => {clearPopupInteraction(); render(); $('review-status')?.focus({preventScroll:true});}));
     }
     section.append(choose);
@@ -1390,23 +1421,39 @@
     panel.append(details);
   }
 
-  function renderReviews(sites) {
-    renderAdapterPolicy(sites);
-    panel.append(note('Unclear or unexpected results are flagged here. Acknowledging a flag marks it reviewed; it does not approve a rule, retry a claim, or authorize a click.'));
-    const records = rows(ui.data.review).filter(row => text(row.id) && text(row.site) && sites.some(site => site.id === row.site));
-    const openCount = records.filter(row => !row.acknowledged).length;
-    const count = Number.isSafeInteger(ui.data.review_count) && ui.data.review_count >= 0
-      ? ui.data.review_count : openCount;
-    panel.append(node('p', count + ' need review', {class:'teach-review-count'}));
-    const visuals = sites.flatMap(site => capturesFor(site.id).filter(row => row.visual === true).map(capture => ({site,capture})));
-    visuals.sort((a,b) => (b.capture.observed_at || 0) - (a.capture.observed_at || 0));
-    if (ui.data.visual_enabled === false) panel.append(note('Screenshots are off. Use Capture evidence to enable them for future runs.'));
-    if (visuals.length && ui.data.visual_enabled === true) {
-      const {site,capture} = visuals[0];
-      panel.append(button('View latest screenshot',() => showEvidence(site.id,capture)));
+  function showReview() {
+    ui.view = 'review';
+    ui.evidenceReview = '';
+    clearPopupInteraction();
+    render();
+    tile.querySelector('[data-teach-view="review"]')?.focus({preventScroll:true});
+  }
+
+  async function acknowledge(review, back = false) {
+    if (await submit({action:'ack_review',site:review.site,review_id:review.id},
+      'Marked reviewed. No site action was approved.')) {
+      if (back) showReview();
+      else $('review-status')?.focus({preventScroll:true});
     }
+  }
+
+  function renderReviews(sites) {
+    const records = rows(ui.data.review).filter(row => text(row.id) && text(row.site) && sites.some(site => site.id === row.site));
+    const open = records.filter(row => !row.acknowledged).length;
+    const count = Number.isSafeInteger(ui.data.review_count) && ui.data.review_count >= 0 ? ui.data.review_count : open;
+    const heading = node('div','',{class:'teach-inbox-heading'});
+    heading.append(node('h3', count + ' need review', {class:'teach-review-count'}));
+    if (ui.data.capture_enabled === true) {
+      heading.append(node('span', getAdapterPolicy()?.default === 'adapter_only' ? 'Adapter only' : 'Captures on',
+        {class:'teach-mode-label'}));
+    }
+    panel.append(heading);
 
     if (!sites.some(site => site.id === ui.reviewSite)) ui.reviewSite = '';
+    const filters = node('details','',{class:'teach-disclosure teach-filter'});
+    filters.open = ui.reviewFiltersOpen;
+    filters.append(node('summary','Filter review'));
+    filters.addEventListener('toggle',() => { ui.reviewFiltersOpen = filters.open; });
     const filter = node('div','',{class:'teach-selects teach-review-filters'});
     const siteLabel = node('label','Review site',{for:'teach-review-site'});
     const site = node('select','',{id:'teach-review-site','aria-label':'Review site'});
@@ -1423,72 +1470,85 @@
     });
     stateLabel.append(state);
     filter.append(siteLabel,stateLabel);
-    panel.append(filter);
+    filters.append(filter);
+    if (records.length || ui.reviewFiltersOpen) heading.after(filters);
 
     const visible = records.filter(row => (!ui.reviewSite || ui.reviewSite === row.site)
       && (ui.reviewFilter === 'all' || (ui.reviewFilter === 'open') === !row.acknowledged));
     if (!visible.length) {
-      if (!ui.busy) panel.append(note(ui.reviewFilter === 'acknowledged'
-        ? 'No acknowledged flags for this selection.'
-        : ui.reviewSite ? 'No flags match this site and status.' : 'No flags need review yet.'));
-    } else {
-      const list = node('ul','',{class:'teach-review-list','aria-label':'Review flags'});
-      for (const review of visible.slice(0, ui.reviewLimit)) {
-        const site = sites.find(item => item.id === review.site);
-        const capture = capturesFor(review.site).find(item => item.id === review.observation_id);
-        const item = node('li','',{class:'teach-card'});
-        const stamp = dateLabel(review.last_seen || review.created_at);
-        const title = node('div','',{class:'teach-review-heading'});
-        title.append(node('strong', reviewKind(review.kind)),node('span', siteName(site) + (stamp ? ' · ' + stamp : '')));
-        item.append(title, node('p',text(review.reason) || 'The existing run did not provide a review detail.'));
-        const decision = text(review.state) || text(capture?.decision?.state);
-        if (decision) item.append(note('Decision: ' + caption(decision)));
-        if (capture?.stage === 'finish') {
-          item.append(note('Adapter finish: ' + adapterFinishOutcome(capture.legacy_outcome)));
-          if (text(capture.owner_finish?.state)) item.append(note('Your finish label: ' + caption(capture.owner_finish.state)));
+      if (!ui.busy) {
+        const empty = card();
+        empty.classList.add('teach-empty-review');
+        empty.append(node('strong',ui.reviewFilter === 'acknowledged'
+          ? 'No acknowledged flags for this selection.'
+          : ui.reviewSite ? 'No flags match this site and status.' : 'No flags need review yet.'));
+        if (ui.data.capture_enabled === false && !ui.data.storage_error) {
+          empty.append(note('Turn on captures to review what the bot sees on future runs.'));
+          const enable = button('Enable captures',() => submit({action:'capture',enabled:true},'Captures enabled for future runs.'),false,'capture-toggle');
+          enable.classList.add('teach-primary');
+          empty.append(enable);
+        } else if (ui.data.capture_enabled === true && !records.length) {
+          empty.append(note('New flags appear after a supported site runs. You can also browse recent captures.'));
         }
-        if (Number.isSafeInteger(review.count) && review.count > 1) item.append(note('Seen ' + review.count + ' times.'));
-        if (review.acknowledged) item.append(note('Acknowledged'));
-        const actions = actionGroup();
-        if (capture) {
-          actions.append(button('Review evidence', () => showEvidence(review.site,capture,null,review.id)));
-          actions.append(button('Open capture', () => {
-            ui.site = review.site; ui.snapshot = capture.id; ui.element = ''; ui.role = '';
-            ui.view = 'label'; ui.confirmReset = false; render(); $('capture')?.focus({preventScroll:true});
-          }));
-        } else {
-          item.append(note(review.observation_id ? 'Capture is no longer stored.' : 'This flag has an outcome but no page capture.'));
-        }
-        if (review.suggestion_id && rows(ui.data.suggestions?.[review.site]).some(repair => repair.id === review.suggestion_id)) {
-          actions.append(button('Open shadow repair', () => {
-            ui.site = review.site; ui.snapshot = capture?.id || ''; ui.element = ''; ui.role = '';
-            ui.view = 'repair'; ui.confirmRepair = ''; render();
-            tile.querySelector('[data-teach-view="repair"]')?.focus({preventScroll:true});
-          }));
-        }
-        if (!review.acknowledged) {
-          actions.append(button('Acknowledge', async () => {
-            await submit({action:'ack_review',site:review.site,review_id:review.id}, 'Flag acknowledged. No click was authorized.');
-            if (document.activeElement === document.body) $('review-status')?.focus({preventScroll:true});
-          }));
-        }
-        if (actions.childNodes.length) item.append(actions);
-        const popup = popupFlagControls(review);
-        if (popup) item.append(popup);
-        list.append(item);
+        panel.append(empty);
       }
-      panel.append(list);
-      if (visible.length > ui.reviewLimit) {
-        const limit = Math.min(visible.length,ui.reviewLimit + 10);
-        panel.append(button('Show ' + limit + ' of ' + visible.length, () => {
-          ui.reviewLimit = limit; render(); $('review-more')?.focus({preventScroll:true});
-        }, false, 'review-more'));
-      }
+      return;
     }
-    renderCoverage(sites);
+    const list = node('ul','',{class:'teach-review-list teach-inbox', 'aria-label':'Review flags'});
+    for (const review of visible.slice(0, ui.reviewLimit)) {
+      const site = sites.find(item => item.id === review.site);
+      const capture = capturesFor(review.site).find(item => item.id === review.observation_id);
+      const item = node('li','',{class:'teach-card'});
+      const stamp = dateLabel(review.last_seen || review.created_at);
+      const title = node('div','',{class:'teach-review-heading'});
+      title.append(node('strong', siteName(site)),node('span', reviewKind(review.kind) + (stamp ? ' · ' + stamp : '')));
+      item.append(title, node('p',text(review.reason) || 'No extra detail was recorded.'));
+      const decision = text(review.state) || text(capture?.decision?.state);
+      if (decision) item.append(note('Decision: ' + caption(decision)));
+      if (capture?.stage === 'finish') {
+        item.append(note('Adapter finish: ' + adapterFinishOutcome(capture.legacy_outcome)));
+        if (text(capture.owner_finish?.state)) item.append(note('Your finish label: ' + caption(capture.owner_finish.state)));
+      }
+      if (Number.isSafeInteger(review.count) && review.count > 1) item.append(note('Seen ' + review.count + ' times.'));
+      if (review.acknowledged) item.append(note('Acknowledged'));
+      const actions = actionGroup();
+      const repair = review.suggestion_id && rows(ui.data.suggestions?.[review.site]).some(r => r.id === review.suggestion_id);
+      if (repair) {
+        actions.append(button('Review proposed repair', () => {
+          ui.site = review.site; ui.snapshot = capture?.id || ''; ui.element = ''; ui.role = '';
+          ui.view = 'repair'; ui.evidenceReview = review.id; ui.confirmRepair = ''; render();
+          tile.querySelector('[data-teach-view="repair"]')?.focus({preventScroll:true});
+        }));
+      } else if (capture) {
+        const open = button('Review evidence', () => showEvidence(review.site,capture,null,review.id));
+        open.classList.add('teach-primary');
+        actions.append(open);
+      } else if (popupMayDecide(review)) {
+        item.append(popupFlagControls(review,true));
+      } else {
+        if (review.observation_id) item.append(note('This capture has expired.'));
+        if (!review.acknowledged) actions.append(button('Acknowledge', () => acknowledge(review)));
+      }
+      if (actions.childNodes.length) item.append(actions);
+      list.append(item);
+    }
+    panel.append(list);
+    if (visible.length > ui.reviewLimit) {
+      const limit = Math.min(visible.length,ui.reviewLimit + 10);
+      panel.append(button('Show ' + limit + ' of ' + visible.length, () => {
+        ui.reviewLimit = limit; render(); $('review-more')?.focus({preventScroll:true});
+      }, false, 'review-more'));
+    }
   }
 
   function renderRepairs() {
+    const entry = rows(ui.data.review).find(row => row.id === ui.evidenceReview && row.site === ui.site && row.suggestion_id);
+    if (entry) {
+      const controls = actionGroup();
+      controls.append(button('Back to review',showReview));
+      if (!entry.acknowledged) controls.append(button('Mark reviewed',() => acknowledge(entry,true)));
+      panel.append(controls);
+    }
     panel.append(note('A new alias is a proposed change to shadow recognition, not a live update. Review the affected rule and its regression checks before approving it.'));
     const choices = rows(ui.data.suggestions?.[ui.site] ?? ui.data.repairs?.[ui.site]);
     if (!choices.length) {
@@ -1559,29 +1619,56 @@
     $('refresh').disabled = ui.busy;
     selectRows($('site'), sites.map(site => [site.id, text(site.label ?? site.name) || site.id]), ui.site, sites.length ? '' : 'No training sites');
     selectRows($('capture'), snapshots.map(snap => [snap.id, captureName(snap) || 'Page capture']), ui.snapshot, snapshots.length ? '' : 'No captures');
-    const browsingRules = ['review','popup','learn'].includes(ui.view);
+    const browsingRules = ['review','popup','learn','settings'].includes(ui.view);
     const advanced = $('advanced');
-    if (advanced && ['popup','label','replay','repair'].includes(ui.view)) advanced.open = true;
+    const inAdvanced = ['popup','label','replay','repair'].includes(ui.view);
+    if (advanced) {
+      advanced.hidden = !inAdvanced && ui.view !== 'settings';
+      if (ui.view === 'settings' && panel.nextElementSibling !== advanced) panel.after(advanced);
+      if (inAdvanced && advanced.nextElementSibling !== panel) panel.before(advanced);
+      if (inAdvanced) advanced.open = true;
+      else if (ui.view !== 'settings') advanced.open = false;
+    }
     if (ui.view !== 'evidence' || !row?.visual || ui.data.visual_enabled !== true || imageAsset && imageAsset.id !== row.id) clearImageAsset();
     $('training-selects').hidden = browsingRules;
     $('page').textContent = browsingRules ? '' : route;
     for (const view of tile.querySelectorAll('[data-teach-view]')) {
-      view.disabled = ui.busy || (!['review','popup','learn','evidence'].includes(view.dataset.teachView) && !ui.site);
-      view.setAttribute('aria-pressed', String(view.dataset.teachView === ui.view));
+      view.disabled = ui.busy || (!['review','popup','learn','evidence','settings'].includes(view.dataset.teachView) && !ui.site);
+      const key = view.dataset.teachView;
+      const parentView = ['label','replay','repair'].includes(ui.view) ? 'evidence' : ui.view === 'popup' ? 'learn' : ui.view;
+      view.setAttribute('aria-pressed', String(key === ui.view || key === parentView));
     }
     panel.replaceChildren();
+    if (!ui.loaded && ui.busy) {
+      panel.append(note('Loading Teach & Learn…'));
+      return;
+    }
     if (text(ui.data.storage_error)) panel.append(note(ui.data.storage_error));
-    if (typeof ui.data.capture_enabled === 'boolean' && !ui.data.storage_error) {
+    if (ui.view === 'settings' && typeof ui.data.capture_enabled === 'boolean' && !ui.data.storage_error) {
       const controls = actionGroup();
       const enabled = ui.data.capture_enabled;
+      const captureBox = card();
+      captureBox.append(node('strong','Capture future runs'));
       controls.append(button(enabled ? 'Pause captures' : 'Enable captures', () => submit({
         action:'capture', enabled:!enabled,
       }, enabled ? 'Future captures paused.' : 'Capture enabled for existing checks.'), false, 'capture-toggle'));
-      controls.append(note(enabled ? 'Capturing approved snapshots during supported existing checks.' : 'Page capture is off. This does not start or cancel an existing check.'));
-      panel.append(controls);
+      captureBox.append(note('Captures fill the Review queue. They don’t start a casino run.'),controls);
+      panel.append(captureBox);
+    }
+    if (ui.view === 'settings') {
+      visualSetting();
+      renderAdapterPolicy(sites);
+      renderCoverage(sites);
+      return;
     }
     if (ui.view === 'review') { renderReviews(sites); return; }
-    if (ui.view === 'learn') { renderLearn(sites); return; }
+    if (ui.view === 'learn') {
+      panel.append(button('Manage popup decisions',() => {
+        ui.view = 'popup'; render(); tile.querySelector('[data-teach-view="popup"]')?.focus({preventScroll:true});
+      }));
+      renderLearn(sites);
+      return;
+    }
     if (ui.view === 'evidence') { renderEvidence(row); return; }
     if (ui.view === 'popup') { renderPopupDecisions(sites); return; }
     const currentSite = sites.find(site => site.id === ui.site);
@@ -1594,19 +1681,18 @@
       ? 'No captures yet. Enable capture, run the selected site’s existing check as usual, then select Refresh. This widget never starts a check.'
       : 'No training sites are available. Refresh after the dashboard finishes starting.'));
     if (!ui.site) return;
-    if (row && ['label','replay'].includes(ui.view)) panel.append(button('View & flag capture evidence',() => showEvidence(ui.site,row)));
-    if (ui.view === 'label' && Array.isArray(ui.data.live_claim_fallback?.eligible_sites) && ui.data.live_claim_fallback.eligible_sites.includes(ui.site)) {
-      panel.append(button('Review live fallback readiness',() => {
+    if (ui.view === 'label') renderLabels(row);
+    if (ui.view === 'label' && profile() && row && !trainingBlocked(row)) {
+      panel.append(button('Check what it learned',() => {
         ui.view = 'replay'; ui.confirmClaimSite = ''; render();
         tile.querySelector('[data-teach-view="replay"]')?.focus({preventScroll:true});
       }));
     }
-    if (ui.view === 'label') renderLabels(row);
     if (ui.view === 'replay') renderReplay(row);
     if (ui.view === 'repair') renderRepairs();
   }
   $('site').addEventListener('change', () => {
-    ui.site = $('site').value; ui.confirmClaimSite = ''; ui.snapshot = ''; ui.element = ''; ui.role = ''; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false;
+    ui.site = $('site').value; ui.captureSiteChosen = true; ui.confirmClaimSite = ''; ui.snapshot = ''; ui.element = ''; ui.role = ''; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false;
     render();
   });
   $('capture').addEventListener('change', () => {
@@ -1615,6 +1701,12 @@
   });
   for (const view of tile.querySelectorAll('[data-teach-view]')) view.addEventListener('click', () => {
     ui.visualConfirm = ''; ui.deleteAnnotation = ''; ui.learnEdit = null; ui.closeSearchRevoke = ''; ui.policyConfirm = null;
+    if (view.dataset.teachView === 'evidence' && !ui.captureSiteChosen && !captures().length) {
+      const next = siteRows().flatMap(site => capturesFor(site.id).map(cap => ({site:site.id,cap})))
+        .sort((a,b) => (b.cap.observed_at || 0) - (a.cap.observed_at || 0))[0];
+      if (next) { ui.site = next.site; ui.snapshot = next.cap.id; ui.evidenceReview = ''; }
+    }
+    ui.evidenceReview = '';
     ui.view = view.dataset.teachView; ui.confirmClaimSite = ''; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false; clearPopupInteraction(); render();
   });
   $('refresh').addEventListener('click', () => submit());

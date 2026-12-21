@@ -1,5 +1,3 @@
-.teach-widget .teach-intro { margin: 0 0 .65rem; line-height: 1.4; }
-.teach-widget .teach-badge { display: inline-flex; margin-right: .4rem; padding: .25rem .45rem; border: 1px solid var(--theme-line, #d9e2d7); border-radius: 999px; font: 10px/1.1 var(--mono, monospace); letter-spacing: .04em; }
 .teach-widget .teach-status { color: var(--muted); margin: .4rem 0 .6rem; min-height: 1.2em; overflow-wrap: anywhere; }
 .teach-widget .teach-status[data-error="true"] { color: var(--theme-danger, #b6493d); }
 .teach-widget .teach-selects, .teach-widget .teach-form { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 12rem),1fr)); gap: .55rem; align-items: end; }
@@ -65,3 +63,34 @@
 .teach-widget .teach-fallback-status { font-weight: 600; }
 .teach-widget .teach-policy-card { margin-bottom: .75rem; }
 .teach-widget .teach-site-policy { margin-top: .65rem; padding-top: .55rem; border-top: 1px solid var(--theme-line,#d9e2d7); }
+
+/* Review should fit comfortably in a small dashboard tile. */
+.teach-widget .teach-header-actions { display: flex; gap: .3rem; flex-wrap: wrap; }
+.teach-widget .teach-status:empty, .teach-widget .teach-advanced[hidden] { display: none; }
+.teach-widget .teach-views { gap: .25rem; margin: 0 0 .65rem; padding: 0 0 .55rem; border-top: 0; }
+.teach-widget .teach-views > button { flex: 0 1 auto; min-height: 2.1rem; }
+.teach-widget .teach-views [aria-pressed="true"], .teach-widget .teach-header-actions [aria-pressed="true"] {
+  background: color-mix(in srgb,var(--theme-accent,#3e7b5b) 13%,var(--theme-paper,Canvas));
+  border-color: var(--theme-accent,#3e7b5b);
+  color: var(--theme-ink,CanvasText);
+  text-decoration: none;
+}
+.teach-widget .teach-inbox-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .35rem; }
+.teach-widget .teach-inbox-heading h3 { margin: .15rem 0; font-size: 1rem; }
+.teach-widget .teach-mode-label { border-radius: 999px; border: 1px solid var(--theme-line,#d9e2d7); padding: .15rem .45rem; color: var(--muted); font-size: .75em; }
+.teach-widget .teach-disclosure { border-top: 1px solid var(--theme-line,#d9e2d7); padding-top: .55rem; }
+.teach-widget .teach-disclosure[open] > summary { margin-bottom: .55rem; }
+.teach-widget .teach-filter { margin: .35rem 0 .65rem; }
+.teach-widget .teach-inbox .teach-card { margin: .5rem 0; }
+.teach-widget .teach-inbox .teach-review-heading > span { font-size: .83em; }
+.teach-widget button.teach-primary {
+  background: color-mix(in srgb,var(--theme-accent,#3e7b5b) 13%,var(--theme-paper,Canvas));
+  border-color: var(--theme-accent,#3e7b5b);
+  color: var(--theme-ink,CanvasText);
+  font-weight: 630;
+}
+.teach-widget .teach-no-image { margin: .25rem 0; }
+.teach-widget .teach-mark-options { margin: .5rem 0; }
+.teach-widget .teach-mark-options .teach-pin-fields { margin-top: .5rem; }
+
+.teach-widget .teach-evidence-title { margin: 0 0 .28rem; font-size: 1rem; }
