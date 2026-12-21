@@ -96,6 +96,43 @@ docker compose up -d --no-deps casino-bot
 
 </details>
 
+### 4. Enable automatic updates with Watchtower (optional)
+
+Watchtower is already included in the Docker Compose configuration. No separate installation is required. It is disabled by default when following the quick start above.
+
+From the same CasinoClaim directory, start Watchtower alongside your existing installation:
+
+**Dashboard installation:**
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.dashboard.yml up -d --no-deps watchtower
+```
+
+**Discord-only installation:**
+
+```sh
+docker compose up -d --no-deps watchtower
+```
+
+Watchtower checks for new container images every hour (3,600 seconds), updates running containers with the Watchtower enable label, and removes old images after updates. CasinoClaim's current Compose configuration uses the `testing` image tag. Watchtower does not switch branches, update your Git checkout, or apply changes to Compose files.
+
+Check that Watchtower is running and review its logs:
+
+```sh
+docker ps --filter name=watchtower
+docker logs --tail 50 watchtower
+```
+
+To disable automatic updates without stopping CasinoClaim:
+
+```sh
+docker stop watchtower
+```
+
+To remove Watchtower entirely, use `docker rm watchtower` after stopping it. You can enable it again with the appropriate Compose command above.
+
+**Security and backups:** Watchtower has access to the Docker socket, which grants powerful control over the host. Enable it only on a trusted host. Updates may briefly interrupt the bot; back up your configuration and credentials first. The bundled configuration uses `nickfedor/watchtower:latest-dev`; automatic updates are optional, and manual or digest-pinned updates offer more control. See [SECURITY.md](SECURITY.md) and the [deployment guide](dashboard/DEPLOY.md).
+
 ## Usage 🎰🤖
 
 Use **Dashboard** for scheduler controls and **Settings** to edit the active schedule. Dashboard-only mode keeps scheduled checks, dashboard logs, and recent results, but does not run Discord commands, send Discord alerts, or handle verification that requires Discord. If you enabled Discord, use `!help` for commands, `!start` / `!stop` for the scheduler, or a per-site command from the table below. Scheduled intervals vary by site and are not a promise of when the next reward becomes available.
