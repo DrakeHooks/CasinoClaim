@@ -16,9 +16,12 @@ REASONS = {
     "repair": "A proposed profile change passed replay. Review it before applying it to shadow recognition.",
     "popup_candidate": "A uniquely closeable promotional popup was observed. Choose what Teach Mode should do next time.",
     "popup_action": "A taught close could not be confirmed or the popup changed. Review it before permitting another attempt.",
+    "close_search": "The one-time search did not confirm a safe Close. Review the saved evidence.",
+    "observed_popup": "A visible popup was captured. Add a label or note to teach what it is.",
+    "owner_flag": "You flagged this capture. Your label and match history are in Learn.",
     "no_capture": "The existing check did not reach an observable first-party reward page.",
 }
-PRIORITY = {"paid_or_play": 0, "protected": 1, "wrong_page": 2, "result_difference": 3, "repair": 4,
+PRIORITY = {"close_search": 2, "owner_flag": 4, "observed_popup": 5, "paid_or_play": 0, "protected": 1, "wrong_page": 2, "result_difference": 3, "repair": 4,
             "popup_action": 2, "popup_candidate": 4, "ambiguous": 5, "action_candidate": 6, "untrained": 7, "no_capture": 8}
 MAX_REVIEW = 180
 _REWARD_CUE = re.compile(r"\b(?:daily|claim|collect|locked|next reward|receipt|bonus)\b", re.I)
@@ -53,7 +56,7 @@ def classify(observed, evaluation, legacy_outcome):
 
 
 def record_notice(data, site, kind, *, now, observation=None, suggestion=None, state=None,
-                  popup=None, auto_clear=False):
+                  popup=None, auto_clear=False, annotation_id=None):
     if kind not in REASONS:
         return
     observed = observation or {}
@@ -66,23 +69,30 @@ def record_notice(data, site, kind, *, now, observation=None, suggestion=None, s
     layout = sorted({
         (e["role"], e["label"], e.get("scope", "")) for e in observed.get("elements", ())
         if not e.get("unsafe") and (_REWARD_CUE.search(e["label"]) or _REWARD_CUE.search(e.get("scope", "")))
-    })[:8] if kind in {"ambiguous","untrained","wrong_page","result_difference"} else []
+    })[:8] if kind in {"ambiguous","untrained","wrong_page","result_difference","observed_popup"} else []
+    if kind == "observed_popup":
+        layout = sorted({(e["role"],e["label"],e.get("scope","")) for e in observed.get("elements",())
+                         if e["role"] == "dialog" or e.get("scope")})[:12]
     # No browser IDs, raw page data, or amounts in a dedup key.
     signature = _fingerprint([site, kind, observed.get("url"), observed.get("review_code"),
                               state, observed.get("legacy_outcome"), targets, layout, popup,
-                              suggestion.get("id") if suggestion else None])
+                              suggestion.get("id") if suggestion else None] if not annotation_id else
+                             [site, kind, annotation_id])
     queue = data.setdefault("review", {})
     if existing := queue.get(signature):
         existing["last_seen"] = now
         existing["count"] = min(99999, existing["count"] + 1)
         if observation:
             existing["observation_id"] = observation["id"]
+        if kind == "close_search":
+            existing.update(acknowledged=False,state=state)
     else:
         queue[signature] = {
             "id": uuid4().hex, "site": site, "kind": kind, "reason": REASONS[kind],
             "observation_id": observed.get("id"), "suggestion_id": suggestion.get("id") if suggestion else None,
             "state": state, "count": 1, "acknowledged": auto_clear,
             **({"popup": popup} if popup else {}),
+            **({"annotation_id": annotation_id} if annotation_id else {}),
             "created_at": now, "last_seen": now,
         }
     if len(queue) > MAX_REVIEW:

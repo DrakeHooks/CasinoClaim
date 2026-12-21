@@ -22,7 +22,8 @@
     needs_dismiss: 'Harmless popup in the way', needs_dismissal: 'Harmless popup in the way', not_ready: 'Not ready',
   };
   const stages = {popup:'Popup', before:'Before claim', after:'After claim', locked:'Locked', unknown:'Unclear', finish:'Adapter finish'};
-  const ui = {data: {}, site: '', snapshot: '', element: '', role: '', view: 'review', reviewSite: '', reviewFilter: 'open', reviewLimit: 10, popupSite: '', popupFilter: 'all', popupLimit: 10,
+  const ui = {data: {}, site: '', snapshot: '', element: '', role: '', view: 'review', reviewSite: '', reviewFilter: 'open', reviewLimit: 10, popupSite: '', popupFilter: 'all', popupLimit: 10, learnSite: '', learnFilter: 'all', learnLimit:10,
+    visualConfirm: '', annotationDraft: null, deleteAnnotation: '', learnEdit: null, evidenceReview: '', closeSearchRevoke: '',
     popupReview: '', confirmPopup: null, revokePopup: '', loaded: false, busy: false, confirmRepair: '', confirmRollback: false, confirmReset: false};
 
   const node = (tag, text = '', attrs = {}) => {
@@ -118,7 +119,8 @@
     return result;
   }
   async function submit(payload, fallback = '') {
-    if (ui.busy) return;
+    if (ui.busy) return false;
+    let saved = false;
     ui.busy = true;
     ui.loaded = true;
     const focus = document.activeElement?.id;
@@ -131,8 +133,11 @@
       if (!payload) {
         ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false;
         clearPopupInteraction();
+        ui.visualConfirm = '';
+        clearImageAsset();
       }
       notice(text(result.message) || fallback || 'Captures refreshed.');
+      saved = true;
     } catch (error) {
       notice(error.message, true);
     } finally {
@@ -143,8 +148,572 @@
         document.getElementById(focus)?.focus({preventScroll:true});
       }
     }
+    return saved;
   }
   const operation = (action, extra = {}) => ({action, site: ui.site, ...extra});
+
+  const markCategories = {
+    popup_noise:'Popup noise', useful:'Useful context', claim_control:'Collect / Claim control',
+    page_state:'Page or finish state', wrong_page:'Wrong page', blocked:'Blocked',
+    other:'Other',
+  };
+  const markCategory = value => Object.hasOwn(markCategories,value) ? markCategories[value] : text(value) || 'Uncategorized';
+  const annotationsFor = site => rows(ui.data.annotations?.[site]).filter(item => text(item.id));
+  const annotationCapture = item => text(item.observation_id || item.capture_id);
+  const clampPin = value => value && typeof value.x === 'number' && typeof value.y === 'number'
+    && Number.isFinite(value.x) && Number.isFinite(value.y)
+    && value.x >= 0 && value.x <= 1 && value.y >= 0 && value.y <= 1 ? {x:value.x,y:value.y} : null;
+  const pinPercent = value => ((value * 100).toFixed(1)).replace(/\.0$/, '');
+  const pinText = pin => pinPercent(pin.x) + '% across, ' + pinPercent(pin.y) + '% down';
+  let imageAsset = null;
+
+  function clearImageAsset() {
+    if (!imageAsset) return;
+    imageAsset.controller.abort();
+    if (imageAsset.url) URL.revokeObjectURL(imageAsset.url);
+    imageAsset = null;
+  }
+
+  function evidenceURL(id) {
+    if (imageAsset?.id === id) return imageAsset.promise;
+    clearImageAsset();
+    const asset = {id,controller:new AbortController(),url:''};
+    imageAsset = asset;
+    asset.promise = (async () => {
+      const response = await fetch('/api/teach/visual?' + new URLSearchParams({capture_id:id}), {
+        headers:{'X-Dashboard-Request':'1'}, credentials:'same-origin',
+        cache:'no-store', referrerPolicy:'same-origin', signal:asset.controller.signal,
+      });
+      if (!response.ok) throw new Error('This saved image is no longer available.');
+      const blob = await response.blob();
+      if (imageAsset !== asset) throw new Error('A different capture is selected.');
+      if (!/^image\/(?:png|jpeg|webp)$/i.test(blob.type) || !blob.size || blob.size > 8 * 1024 * 1024) {
+        throw new Error('The saved image could not be displayed.');
+      }
+      asset.url = URL.createObjectURL(blob);
+      return asset.url;
+    })();
+    return asset.promise;
+  }
+
+  function showEvidence(site, capture, mark = null, reviewId = '') {
+    clearPopupInteraction();
+    ui.site = site;
+    ui.snapshot = capture.id;
+    ui.evidenceReview = reviewId;
+    ui.view = 'evidence';
+    ui.element = '';
+    ui.role = '';
+    ui.deleteAnnotation = '';
+    ui.visualConfirm = '';
+    ui.annotationDraft = mark ? editDraft(site,capture,mark) : null;
+    render();
+    const scroll = tile.querySelector('.widget-scroll');
+    if (scroll) scroll.scrollTop = 0;
+    (mark ? $('annotation-note') : $('capture'))?.focus({preventScroll:true});
+  }
+
+  const editDraft = (site, capture, mark = null) => {
+    const pin = clampPin(mark?.pin);
+    return {
+      site,captureId:capture.id,id:text(mark?.id),category:text(mark?.category),note:text(mark?.note),
+      x:pin ? pinPercent(pin.x) : '',y:pin ? pinPercent(pin.y) : '', originalPin:pin,pinTouched:false,custom:false,searchClose:false,confirmSearchClose:false,
+    };
+  };
+
+  function markLine(item) {
+    const out = node('div','',{class:'teach-mark-text'});
+    out.append(node('strong',markCategory(item.category)));
+    if (text(item.note)) out.append(node('p',item.note,{class:'teach-mark-note'}));
+    const pin = clampPin(item.pin);
+    if (pin) out.append(note('Image pin: ' + pinText(pin)));
+    return out;
+  }
+
+  function removeMark(site, mark) {
+    const group = actionGroup();
+    if (ui.deleteAnnotation !== mark.id) {
+      group.append(button('Remove flag', () => {
+        ui.deleteAnnotation = mark.id; render(); $('confirm-remove-annotation')?.focus({preventScroll:true});
+      }));
+    } else {
+      group.append(note('Remove this flag and its learned context?'));
+      group.append(button('Confirm removal', async () => {
+        ui.deleteAnnotation = '';
+        if (ui.annotationDraft?.id === mark.id) ui.annotationDraft = null;
+        await submit({action:'delete_annotation',site,annotation_id:mark.id}, 'Flag removed.');
+      }, false, 'confirm-remove-annotation'));
+      group.append(button('Cancel', () => { ui.deleteAnnotation = ''; render(); }));
+    }
+    return group;
+  }
+
+  function visualSetting() {
+    if (typeof ui.data.visual_enabled !== 'boolean') return;
+    const enabled = ui.data.visual_enabled;
+    const box = card();
+    box.append(node('strong',enabled ? 'Saved screenshots enabled' : 'Saved screenshots are off'));
+    box.append(note('Separate from ordinary capture. If enabled, future supported captures can save a private screenshot for up to 48 hours. It may contain visible page details. Older captures aren’t updated. Turning this setting off removes retained screenshots, not your notes.'));
+    const waitingForCaptures = !enabled && ui.data.capture_enabled !== true;
+    if (waitingForCaptures) box.append(note('Enable ordinary captures first, then enable screenshots here.'));
+    const actions = actionGroup();
+    if (ui.visualConfirm) {
+      const next = ui.visualConfirm === 'enable';
+      actions.append(button(next ? 'Confirm enabling screenshots' : 'Confirm disable and delete', () => {
+        ui.visualConfirm = '';
+        if (!next) clearImageAsset();
+        submit({action:'set_visual',enabled:next}, next ? 'Screenshots enabled for future captures.' : 'Screenshots disabled and retained images removed.');
+      }, false, 'confirm-visual'));
+      actions.append(button('Cancel', () => { ui.visualConfirm = ''; render(); $('toggle-visual')?.focus({preventScroll:true}); }));
+    } else {
+      actions.append(button(enabled ? 'Disable and delete screenshots' : 'Enable screenshots', () => {
+        ui.visualConfirm = enabled ? 'disable' : 'enable'; render(); $('confirm-visual')?.focus({preventScroll:true});
+      }, waitingForCaptures, 'toggle-visual'));
+    }
+    box.append(actions);
+    panel.append(box);
+  }
+
+  function renderEvidence(row) {
+    if (!row) {
+      visualSetting();
+      panel.append(note('No capture selected. Enable ordinary capture, then use the site’s existing check. Refresh here to see any new evidence.'));
+      return;
+    }
+    if (!ui.annotationDraft || ui.annotationDraft.site !== ui.site || ui.annotationDraft.captureId !== row.id) {
+      ui.annotationDraft = editDraft(ui.site,row);
+    }
+    const draft = ui.annotationDraft;
+    const flags = rows(ui.data.review).filter(flag => flag.site === ui.site && flag.observation_id === row.id);
+    const chosenFlag = flags.find(flag => flag.id === ui.evidenceReview);
+    const futureFlag = [chosenFlag,...flags].find(flag => flag && popupMayDecide(flag));
+    const canSearchClose = row.can_search_close === true && !!text(row.dialog_title).trim();
+    const pendingSearch = rows(ui.data.close_searches).find(search => search.site === ui.site
+      && search.observation_id === row.id && ['active','reserved'].includes(search.status));
+    if (chosenFlag) {
+      const flag = card();
+      flag.append(node('strong','Review evidence: ' + reviewKind(chosenFlag.kind)));
+      flag.append(note(text(chosenFlag.reason) || 'This capture was flagged for review.'));
+      if (text(chosenFlag.state)) flag.append(note('Shadow decision: ' + caption(chosenFlag.state)));
+      if (row.stage === 'finish') flag.append(note('Adapter finish: ' + adapterFinishOutcome(row.legacy_outcome)));
+      panel.append(flag);
+    }
+    const marks = annotationsFor(ui.site).filter(item => annotationCapture(item) === row.id);
+    const formBox = card();
+    formBox.append(node('strong',draft.id ? 'Edit your flag' : 'Flag anything in this capture'));
+    formBox.append(note('Use a category, a note, or both. Add a pin if a saved screenshot is available. This is your context, not permission to click or a new claim rule.'));
+    const form = node('div','',{class:'teach-annotation-form'});
+    const categoryLabel = node('label','Category (optional)',{for:'teach-annotation-category'});
+    const category = node('select','',{id:'teach-annotation-category','aria-label':'Flag category'});
+    const isCustom = value => !!value && !Object.hasOwn(markCategories,value);
+    const customValue = '!custom';
+    selectRows(category,[...Object.entries(markCategories),[customValue,'Custom category']],
+      (draft.custom || isCustom(draft.category)) ? customValue : draft.category,'Choose a category');
+    categoryLabel.append(category);
+    const customLabel = node('label','Custom category',{for:'teach-annotation-custom'});
+    const custom = node('input','',{type:'text',id:'teach-annotation-custom',maxlength:'64','aria-label':'Custom flag category'});
+    custom.value = isCustom(draft.category) ? draft.category : '';
+    customLabel.hidden = category.value !== customValue;
+    customLabel.append(custom);
+    const noteLabel = node('label','Note (optional)',{for:'teach-annotation-note'});
+    const flagNote = node('textarea','',{id:'teach-annotation-note',maxlength:'1000',rows:'3','aria-label':'Flag note'});
+    flagNote.value = draft.note;
+    noteLabel.append(flagNote);
+    form.append(categoryLabel,customLabel,noteLabel);
+    formBox.append(form);
+    if (canSearchClose) {
+      const future = node('div','',{class:'teach-future-option'});
+      const allowLabel = node('label','Find and close this popup next run',{class:'teach-checkbox',for:'teach-next-close'});
+      const allow = node('input','',{type:'checkbox',id:'teach-next-close'});
+      allow.checked = draft.searchClose;
+      allow.disabled = ui.busy || !!pendingSearch || draft.confirmSearchClose;
+      allow.addEventListener('change',() => {
+        draft.searchClose = allow.checked;
+        if (allow.checked && !category.value && !flagNote.value.trim()) category.value = 'popup_noise';
+        syncForm();
+      });
+      allowLabel.prepend(allow);
+      future.append(node('strong','Future action (optional)'),allowLabel);
+      future.append(note('Named popup: ' + row.dialog_title + '. A later run may close it only if it finds one verified, harmless Close on the exact matching screen. No purchase, play, verification, or generic click is allowed.'));
+      if (pendingSearch) future.append(note('A future close search is already queued for this capture. Manage it in Learn.'));
+      formBox.append(future);
+    }
+    const actions = actionGroup();
+    const pinBox = node('div','',{class:'teach-pin-fields'});
+    const coords = [['x','Across (%)'],['y','Down (%)']].map(([axis,name]) => {
+      const label = node('label',name,{for:'teach-pin-' + axis});
+      const input = node('input','',{id:'teach-pin-' + axis,'aria-label':'Pin ' + name,type:'number',min:'0',max:'100',step:'0.1',inputmode:'decimal'});
+      input.value = draft[axis];
+      label.append(input); pinBox.append(label);
+      return input;
+    });
+    const [x,y] = coords;
+    let imageReady = false;
+    let placing = false;
+    let markerLayer = null;
+    let overlayImage = null;
+    let placeButton = null;
+    const position = () => {
+      if (draft.originalPin && !draft.pinTouched) return draft.originalPin;
+      if (!x.value && !y.value) return null;
+      if (!x.validity.valid || !y.validity.valid || !x.value || !y.value) return undefined;
+      return clampPin({x:x.valueAsNumber/100,y:y.valueAsNumber/100}) || undefined;
+    };
+    const selectedCategory = () => (category.value === customValue ? custom.value : category.value).trim();
+    const clearPin = button('Clear pin', () => {
+      draft.pinTouched = true; x.value = ''; y.value = ''; syncForm();
+    }, false,'clear-pin');
+    function updatePins() {
+      if (!markerLayer) return;
+      markerLayer.replaceChildren();
+      const draw = (pin,label,isDraft) => {
+        if (!pin) return;
+        const mark = node('span',label,{class:'teach-image-pin'+(isDraft ? ' draft' : '')});
+        mark.style.left = (pin.x * 100) + '%'; mark.style.top = (pin.y * 100) + '%';
+        markerLayer.append(mark);
+      };
+      for (const [index,mark] of marks.entries()) {
+        if (mark.id !== draft.id) draw(clampPin(mark.pin),String(index + 1),false);
+      }
+      draw(position(),'•',true);
+    }
+    const pinStatus = note('');
+    pinStatus.setAttribute('role','status');
+    const maySearch = () => canSearchClose && !pendingSearch && draft.searchClose;
+    const save = button(draft.confirmSearchClose ? 'Confirm next-run search' : draft.id ? 'Save flag changes' : 'Save flag', async () => {
+      const pin = position();
+      if (pin === undefined || (!selectedCategory() && !flagNote.value.trim()) || ui.busy) return;
+      if (maySearch() && !draft.confirmSearchClose) {
+        draft.confirmSearchClose = true; render(); $('save-annotation')?.focus({preventScroll:true});
+        return;
+      }
+      if (draft.confirmSearchClose && !maySearch()) {
+        draft.searchClose = false; draft.confirmSearchClose = false;
+        render(); notice('The named popup is no longer eligible. You can still save its context.',true);
+        return;
+      }
+      const payload = operation('save_annotation',{
+        capture_id:row.id,category:selectedCategory(),note:flagNote.value.trim(),
+        ...(draft.id ? {annotation_id:draft.id} : {}),pin,
+        ...(maySearch() && draft.confirmSearchClose ? {future_action:'search_close',confirm:true} : {}),
+      });
+      if (await submit(payload,draft.id ? 'Flag updated.' : 'Flag saved for this capture.')) {
+        ui.annotationDraft = null; render(); $('annotation-note')?.focus({preventScroll:true});
+      }
+    }, false,'save-annotation');
+    function syncForm() {
+      draft.category = selectedCategory(); draft.custom = category.value === customValue;
+      draft.note = flagNote.value; draft.x = x.value; draft.y = y.value;
+      const pin = position();
+      pinStatus.textContent = pin === undefined ? 'Enter two coordinates between 0 and 100, or clear the pin.'
+        : pin ? 'Pin: ' + pinText(pin) : '';
+      clearPin.disabled = ui.busy || !x.value && !y.value;
+      save.disabled = ui.busy || !!ui.data.storage_error || pin === undefined || (!selectedCategory() && !flagNote.value.trim());
+      updatePins();
+    }
+    category.addEventListener('change',() => {
+      customLabel.hidden = category.value !== customValue;
+      if (!customLabel.hidden) custom.focus();
+      syncForm();
+    });
+    custom.addEventListener('input',syncForm);
+    flagNote.addEventListener('input',syncForm);
+    const pinChanged = () => { draft.pinTouched = true; syncForm(); };
+    x.addEventListener('input',pinChanged); y.addEventListener('input',pinChanged);
+
+    const visual = card();
+    visual.append(node('strong','Saved screenshot'));
+    if (row.visual === true && ui.data.visual_enabled === true) {
+      const figure = node('figure','',{class:'teach-evidence-figure'});
+      const frame = node('div','',{class:'teach-evidence-frame',hidden:''});
+      overlayImage = node('img','',{alt:'Saved screenshot from this adapter capture',draggable:'false'});
+      markerLayer = node('div','',{class:'teach-image-pins','aria-hidden':'true'});
+      frame.append(overlayImage,markerLayer);
+      const imageState = note('Loading saved screenshot…');
+      imageState.setAttribute('role','status');
+      const visualActions = actionGroup();
+      placeButton = button('Place a pin on screenshot', () => {
+        placing = imageReady && !placing;
+        placeButton.setAttribute('aria-pressed',String(placing));
+        frame.dataset.placing = String(placing);
+        imageState.textContent = placing ? 'Select a point on the saved screenshot. This won’t click the site.' : 'Pin placement stopped.';
+      }, true,'place-image-pin');
+      placeButton.setAttribute('aria-pressed','false');
+      frame.addEventListener('click', event => {
+        if (!placing || !imageReady) return;
+        const rect = overlayImage.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const pct = (offset,size) => (Math.max(0,Math.min(1,offset / size))*100).toFixed(1);
+        draft.pinTouched = true;
+        x.value = pct(event.clientX - rect.left,rect.width);
+        y.value = pct(event.clientY - rect.top,rect.height);
+        placing = false; frame.dataset.placing = 'false'; placeButton.setAttribute('aria-pressed','false');
+        imageState.textContent = 'Pin placed. Add a category or note and save the flag.';
+        syncForm(); flagNote.focus({preventScroll:true});
+      });
+      const enlarged = node('dialog','',{class:'teach-enlarged-evidence','aria-label':'Larger saved screenshot'});
+      const closeEnlarged = button('Close screenshot',() => enlarged.close());
+      const enlargedImage = node('img','',{alt:'Larger view of the saved screenshot',draggable:'false'});
+      enlarged.append(closeEnlarged,enlargedImage);
+      const enlarge = button('View larger screenshot',() => {
+        if (!imageReady || !overlayImage.src.startsWith('blob:')) return;
+        enlargedImage.src = overlayImage.src;
+        enlarged.showModal();
+      },true,'enlarge-screenshot');
+      enlarged.addEventListener('close',() => {
+        enlargedImage.removeAttribute('src');
+        if (enlarge.isConnected) enlarge.focus({preventScroll:true});
+      });
+      figure.append(frame,imageState); visualActions.append(placeButton,enlarge); visual.append(figure,visualActions,enlarged);
+      const unavailable = message => {
+        if (!figure.isConnected) return;
+        imageState.textContent = message; frame.hidden = true; imageReady = false;
+        placeButton.disabled = true; enlarge.disabled = true;
+      };
+      overlayImage.addEventListener('load', () => {
+        if (!figure.isConnected) return;
+        frame.hidden = false; imageReady = true;
+        placeButton.disabled = ui.busy; enlarge.disabled = ui.busy; x.disabled = ui.busy; y.disabled = ui.busy;
+        imageState.textContent = 'Saved screenshot. Select Place a pin or enter coordinates in the flag form.';
+        updatePins();
+      },{once:true});
+      overlayImage.addEventListener('error',() => unavailable('This saved screenshot could not be displayed.'),{once:true});
+      evidenceURL(row.id).then(url => {
+        if (figure.isConnected) overlayImage.src = url;
+      }).catch(error => {
+        if (error.name !== 'AbortError') unavailable('No saved screenshot is available for this capture. It may have expired or been removed.');
+      });
+    } else {
+      visual.append(note(ui.data.visual_enabled === false
+        ? 'Screenshots are disabled for future captures. You can still flag the evidence below.'
+        : 'No saved image for this capture. Images can expire, and some screens aren’t eligible. You can still add notes.'));
+    }
+    x.disabled = true; y.disabled = true;
+    if (row.visual === true || draft.x || draft.y) {
+      formBox.append(note('A pin is measured from the top-left corner of this screenshot.'),pinBox,pinStatus);
+      actions.append(clearPin);
+    }
+    if (draft.confirmSearchClose) {
+      formBox.append(note('Confirm one future search for “' + text(row.dialog_title) + '”. It does not run or click now. If the exact popup returns and no unique verified Close is found, it is held for review.'));
+    }
+    actions.append(save);
+    if (draft.confirmSearchClose) actions.append(button('Back to flag',() => {
+      draft.confirmSearchClose = false; render(); $('next-close')?.focus({preventScroll:true});
+    }));
+    if (draft.id) actions.append(button('Cancel edit',() => {
+      ui.annotationDraft = null; render(); $('annotation-note')?.focus({preventScroll:true});
+    }));
+    formBox.append(actions);
+    panel.append(visual);
+    const detected = elements();
+    if (detected.length) {
+      const details = node('details','',{class:'teach-detected-elements'});
+      details.append(node('summary','Detected page elements (' + detected.length + ')'));
+      details.append(note('These are observations, not instructions to click. Use an element as context, then add or edit your own note.'));
+      const list = node('ul','',{class:'teach-review-list','aria-label':'Detected page elements'});
+      const primary = new Set([row.decision?.claim_id,...(row.decision?.dismiss_ids || []),...(row.decision?.wallet_ids || [])]);
+      const ordered = [...detected].sort((a,b) => Number(primary.has(b.id)) - Number(primary.has(a.id)));
+      for (const el of ordered.slice(0,24)) {
+        const item = node('li','',{class:'teach-card'});
+        item.append(node('strong',elementName(el)));
+        if (primary.has(el.id)) item.append(note('Flagged by the shadow engine for inspection.'));
+        item.append(button('Use as flag context',() => {
+          if (!category.value) {
+            category.value = /^(?:collect|claim)(?:\b|$)/i.test(el.label) ? 'claim_control'
+              : /\b(?:close|dismiss|skip)\b/i.test(el.label) ? 'popup_noise' : 'page_state';
+            customLabel.hidden = true;
+          }
+          const headline = 'Detected element: ' + elementName(el);
+          if (!flagNote.value.includes(headline)) {
+            flagNote.value = [headline,flagNote.value].filter(Boolean).join('\n').slice(0,1000);
+          }
+          syncForm(); flagNote.focus({preventScroll:true});
+        }));
+        list.append(item);
+      }
+      if (detected.length > ordered.slice(0,24).length) details.append(note('Showing the first 24 elements, with flagged candidates first. You can still write a note about any other detail.'));
+      details.append(list);
+      panel.append(details);
+    }
+    panel.append(formBox);
+    syncForm();
+    if (futureFlag && !canSearchClose) {
+      const future = card();
+      future.append(node('strong','Future action (optional)'));
+      future.append(note('Saving context only leaves a note; it does not approve a click. A future popup action has a separate confirmation and applies only during a later existing run.'));
+      future.append(popupFlagControls(futureFlag));
+      panel.append(future);
+    } else if (chosenFlag && !canSearchClose) {
+      panel.append(note('No automatic action is available for this flag. You can still save context about what to inspect next time.'));
+    }
+    visualSetting();
+
+    if (marks.length) {
+      const list = node('ul','',{class:'teach-review-list','aria-label':'Flags on this capture'});
+      for (const [index,item] of marks.entries()) {
+        const li = node('li','',{class:'teach-card'});
+        if (clampPin(item.pin)) li.append(note('Pin ' + (index + 1)));
+        li.append(markLine(item),button('Edit flag',() => {
+          ui.annotationDraft = editDraft(ui.site,row,item); ui.deleteAnnotation = '';
+          render(); $('annotation-note')?.focus({preventScroll:true});
+        }),removeMark(ui.site,item));
+        list.append(li);
+      }
+      panel.append(list);
+    }
+    const matched = new Set(Array.isArray(row.matched_annotations) ? row.matched_annotations : []);
+    const memories = annotationsFor(ui.site).filter(item => matched.has(item.id) && annotationCapture(item) !== row.id);
+    if (memories.length) {
+      const memory = card();
+      memory.append(node('strong','Learned context from earlier matching captures'));
+      for (const item of memories) memory.append(markLine({...item,pin:null}));
+      panel.append(memory);
+    }
+  }
+
+  function renderLearnEdit(mark) {
+    const edit = ui.learnEdit;
+    const box = node('div','',{class:'teach-learn-edit'});
+    const form = node('div','',{class:'teach-annotation-form'});
+    const categoryLabel = node('label','Category (optional)',{for:'teach-learn-edit-category'});
+    const category = node('input','',{id:'teach-learn-edit-category','aria-label':'Saved flag category',maxlength:'64'});
+    category.value = edit.category;
+    categoryLabel.append(category);
+    const noteLabel = node('label','Note (optional)',{for:'teach-learn-edit-note'});
+    const flagNote = node('textarea','',{id:'teach-learn-edit-note','aria-label':'Saved flag note',maxlength:'1000',rows:'3'});
+    flagNote.value = edit.note;
+    noteLabel.append(flagNote); form.append(categoryLabel,noteLabel); box.append(form);
+    if (clampPin(mark.pin)) {
+      const label = node('label','Remove original image pin',{class:'teach-checkbox',for:'teach-learn-remove-pin'});
+      const input = node('input','',{type:'checkbox',id:'teach-learn-remove-pin'});
+      input.checked = edit.removePin;
+      input.addEventListener('change',()=> { edit.removePin = input.checked; });
+      label.prepend(input); box.append(label);
+    }
+    box.append(note('You can keep or remove the original pin, but adding a new pin requires the original image.'));
+    const actions = actionGroup();
+    const save = button('Save context changes',async () => {
+      if (!category.value.trim() && !flagNote.value.trim()) return;
+      if (await submit({action:'save_annotation',site:mark.site,annotation_id:mark.id,
+        category:category.value.trim(),note:flagNote.value.trim(),
+        ...(edit.removePin ? {pin:null} : {}),
+      }, 'Saved flag updated.')) {
+        ui.learnEdit = null; render(); $('learn-filter')?.focus({preventScroll:true});
+      }
+    }, false, 'save-learn-edit');
+    const sync = () => {
+      edit.category = category.value; edit.note = flagNote.value;
+      save.disabled = ui.busy || (!category.value.trim() && !flagNote.value.trim());
+    };
+    category.addEventListener('input',sync); flagNote.addEventListener('input',sync); sync();
+    actions.append(save,button('Cancel edit',() => { ui.learnEdit = null; render(); $('learn-filter')?.focus({preventScroll:true}); }));
+    box.append(actions);
+    return box;
+  }
+
+  function renderCloseSearches(sites) {
+    const searches = rows(ui.data.close_searches).filter(search => text(search.id)
+      && sites.some(site => site.id === search.site) && (!ui.learnSite || search.site === ui.learnSite));
+    if (!searches.length) return;
+    const box = card();
+    box.append(node('strong','Future popup searches'));
+    box.append(note('A search never starts a run. It may close only the exact named popup during a later existing run, or return a new Review flag.'));
+    const list = node('ul','',{class:'teach-review-list','aria-label':'Future popup searches'});
+    for (const search of searches.slice(0,20)) {
+      const item = node('li','',{class:'teach-card'});
+      const current = sites.find(site => site.id === search.site);
+      const label = popupStatus[search.status] || displayKey(search.status);
+      item.append(node('strong',text(search.title) || 'Named popup'));
+      item.append(note(siteName(current) + (label ? ' · ' + label : '')));
+      if (search.last_result) {
+        item.append(note('Last result: ' + (search.last_result === 'no_verified_close'
+          ? 'No unique verified Close found. Nothing was clicked.' : popupResults[search.last_result] || displayKey(search.last_result))));
+      }
+      if (search.status === 'active' || search.status === 'held') {
+        const actions = actionGroup();
+        if (ui.closeSearchRevoke === search.id) {
+          actions.append(button('Confirm cancel search', async () => {
+            ui.closeSearchRevoke = '';
+            await submit({action:'revoke_close_search',site:search.site,decision_id:search.id}, 'Future popup search cancelled.');
+          },false,'search-revoke-confirm'));
+          actions.append(button('Back',() => { ui.closeSearchRevoke = ''; render(); }));
+        } else {
+          actions.append(button('Cancel close search',() => {
+            ui.closeSearchRevoke = search.id; render(); $('search-revoke-confirm')?.focus({preventScroll:true});
+          }));
+        }
+        item.append(actions);
+      }
+      list.append(item);
+    }
+    box.append(list); panel.append(box);
+  }
+
+  function renderLearn(sites) {
+    panel.append(note('Learn keeps your flags as context. When a supported run returns to an exact safe screen, a matching flag can recur. Nothing here can cause a click or change an existing adapter.'));
+    if (!sites.some(site => site.id === ui.learnSite)) ui.learnSite = '';
+    const controls = node('div','',{class:'teach-selects'});
+    const siteLabel = node('label','Learn site',{for:'teach-learn-site'});
+    const site = node('select','',{id:'teach-learn-site','aria-label':'Learn site'});
+    selectRows(site,[['','All sites'],...sites.map(item => [item.id,siteName(item)])],ui.learnSite);
+    site.addEventListener('change',() => {
+      ui.learnSite = site.value; ui.learnLimit = 10; ui.deleteAnnotation = ''; ui.learnEdit = null; render(); $('learn-site')?.focus({preventScroll:true});
+    });
+    siteLabel.append(site);
+    const statusLabel = node('label','Learn filter',{for:'teach-learn-filter'});
+    const status = node('select','',{id:'teach-learn-filter','aria-label':'Learn filter'});
+    selectRows(status,[['all','All saved flags'],['seen','Seen again'],['new','Not seen again']],ui.learnFilter);
+    status.addEventListener('change',() => {
+      ui.learnFilter = status.value; ui.learnLimit = 10; ui.deleteAnnotation = ''; ui.learnEdit = null; render(); $('learn-filter')?.focus({preventScroll:true});
+    });
+    statusLabel.append(status); controls.append(siteLabel,statusLabel); panel.append(controls);
+    renderCloseSearches(sites);
+    const all = sites.flatMap(current => annotationsFor(current.id).map(mark => ({...mark,site:current.id})));
+    const visible = all.filter(mark => (!ui.learnSite || mark.site === ui.learnSite)
+      && (ui.learnFilter === 'all' || ((mark.match_count > 0) === (ui.learnFilter === 'seen'))))
+      .sort((a,b) => (b.last_seen_at || b.updated_at || b.created_at || 0) - (a.last_seen_at || a.updated_at || a.created_at || 0));
+    panel.append(node('p',all.length + ' saved flags · ' + all.filter(mark => mark.match_count > 0).length + ' seen again',{class:'teach-review-count'}));
+    if (!visible.length) {
+      panel.append(note(all.length ? 'No saved flags match these filters.' : 'No saved flags yet. Open Capture evidence and save a category, note, or both.'));
+      return;
+    }
+    const list = node('ul','',{class:'teach-review-list','aria-label':'Learned flags'});
+    for (const mark of visible.slice(0,ui.learnLimit)) {
+      const item = node('li','',{class:'teach-card'});
+      const title = node('div','',{class:'teach-review-heading'});
+      const site = sites.find(current => current.id === mark.site);
+      title.append(node('strong',siteName(site)),node('span',dateLabel(mark.updated_at ?? mark.created_at)));
+      item.append(title,markLine(mark));
+      const matches = Number.isSafeInteger(mark.match_count) && mark.match_count > 0 ? mark.match_count : 0;
+      const last = dateLabel(mark.last_seen_at);
+      item.append(note(matches ? 'Seen again in ' + matches + (matches === 1 ? ' run' : ' runs') + (last ? ' · Last seen ' + last : '')
+        : mark.learnable ? 'Waiting for another exact safe match.' : 'Saved as context for the original capture only.'));
+      const original = capturesFor(mark.site).find(row => row.id === annotationCapture(mark));
+      const recent = capturesFor(mark.site).find(row => row.id === mark.last_observation_id);
+      const actions = actionGroup();
+      if (original) actions.append(button('Open original flag',() => showEvidence(mark.site,original,mark)));
+      else {
+        actions.append(note('The original capture is no longer retained; this flag is still saved.'));
+        if (ui.learnEdit?.id !== mark.id) actions.append(button('Edit saved context',() => {
+          ui.learnEdit = {id:mark.id,category:text(mark.category),note:text(mark.note),removePin:false};
+          render(); $('learn-edit-note')?.focus({preventScroll:true});
+        }));
+      }
+      if (recent && recent !== original) actions.append(button('Open latest match',() => showEvidence(mark.site,recent)));
+      item.append(actions);
+      if (ui.learnEdit?.id === mark.id) item.append(renderLearnEdit(mark));
+      item.append(removeMark(mark.site,mark));
+      list.append(item);
+    }
+    panel.append(list);
+    if (visible.length > ui.learnLimit) {
+      const limit = Math.min(visible.length,ui.learnLimit + 10);
+      panel.append(button('Show ' + limit + ' of ' + visible.length,() => {
+        ui.learnLimit = limit; render(); $('learn-more')?.focus({preventScroll:true});
+      },false,'learn-more'));
+    }
+  }
+
   const trainingBlocked = row => !row || row.blocked || !sanitizedURL(row.url);
 
   function rulesList(current) {
@@ -412,7 +981,7 @@
     'new_popup': 'Popup needs review', 'preview': 'Check this capture',
     'paid_or_play':'Purchase or play detected', 'protected':'Protected page — no action',
     'action_candidate':'Action candidate needs review', 'repair':'Shadow repair suggestion',
-    'no_capture':'No page capture available', 'popup_candidate':'Verified popup needs your decision',
+    'no_capture':'No page capture available', 'owner_flag':'Your saved flag', 'observed_popup':'Popup observed (review only)', 'popup_candidate':'Verified popup needs your decision',
     'popup_action':'Popup decision result',
   };
   const displayKey = value => text(value).replace(/[_-]+/g,' ').replace(/^./, c => c.toUpperCase());
@@ -450,10 +1019,14 @@
     }
     return details;
   }
-  function popupFlagControls(review) {
+  function popupMayDecide(review) {
     // Historical results and all unverified flags remain review-only, even if
     // another field from the server happens to describe a popup.
-    if (review.kind !== 'popup_candidate' || !validPopup(review.popup)) return null;
+    return review.kind === 'popup_candidate' && validPopup(review.popup);
+  }
+
+  function popupFlagControls(review) {
+    if (!popupMayDecide(review)) return null;
     const section = node('div','',{class:'teach-popup-choice'});
     section.append(popupDetails(review.popup));
     const choose = actionGroup();
@@ -597,6 +1170,13 @@
     const count = Number.isSafeInteger(ui.data.review_count) && ui.data.review_count >= 0
       ? ui.data.review_count : openCount;
     panel.append(node('p', count + ' need review', {class:'teach-review-count'}));
+    const visuals = sites.flatMap(site => capturesFor(site.id).filter(row => row.visual === true).map(capture => ({site,capture})));
+    visuals.sort((a,b) => (b.capture.observed_at || 0) - (a.capture.observed_at || 0));
+    if (ui.data.visual_enabled === false) panel.append(note('Screenshots are off. Use Capture evidence to enable them for future runs.'));
+    if (visuals.length && ui.data.visual_enabled === true) {
+      const {site,capture} = visuals[0];
+      panel.append(button('View latest screenshot',() => showEvidence(site.id,capture)));
+    }
 
     if (!sites.some(site => site.id === ui.reviewSite)) ui.reviewSite = '';
     const filter = node('div','',{class:'teach-selects teach-review-filters'});
@@ -643,6 +1223,7 @@
         if (review.acknowledged) item.append(note('Acknowledged'));
         const actions = actionGroup();
         if (capture) {
+          actions.append(button('Review evidence', () => showEvidence(review.site,capture,null,review.id)));
           actions.append(button('Open capture', () => {
             ui.site = review.site; ui.snapshot = capture.id; ui.element = ''; ui.role = '';
             ui.view = 'label'; ui.confirmReset = false; render(); $('capture')?.focus({preventScroll:true});
@@ -750,11 +1331,14 @@
     $('refresh').disabled = ui.busy;
     selectRows($('site'), sites.map(site => [site.id, text(site.label ?? site.name) || site.id]), ui.site, sites.length ? '' : 'No training sites');
     selectRows($('capture'), snapshots.map(snap => [snap.id, captureName(snap) || 'Page capture']), ui.snapshot, snapshots.length ? '' : 'No captures');
-    const browsingRules = ui.view === 'review' || ui.view === 'popup';
+    const browsingRules = ['review','popup','learn'].includes(ui.view);
+    const advanced = $('advanced');
+    if (advanced && ['popup','label','replay','repair'].includes(ui.view)) advanced.open = true;
+    if (ui.view !== 'evidence' || !row?.visual || ui.data.visual_enabled !== true || imageAsset && imageAsset.id !== row.id) clearImageAsset();
     $('training-selects').hidden = browsingRules;
     $('page').textContent = browsingRules ? '' : route;
     for (const view of tile.querySelectorAll('[data-teach-view]')) {
-      view.disabled = ui.busy || (!['review','popup'].includes(view.dataset.teachView) && !ui.site);
+      view.disabled = ui.busy || (!['review','popup','learn','evidence'].includes(view.dataset.teachView) && !ui.site);
       view.setAttribute('aria-pressed', String(view.dataset.teachView === ui.view));
     }
     panel.replaceChildren();
@@ -769,6 +1353,8 @@
       panel.append(controls);
     }
     if (ui.view === 'review') { renderReviews(sites); return; }
+    if (ui.view === 'learn') { renderLearn(sites); return; }
+    if (ui.view === 'evidence') { renderEvidence(row); return; }
     if (ui.view === 'popup') { renderPopupDecisions(sites); return; }
     const currentSite = sites.find(site => site.id === ui.site);
     if (currentSite?.note) panel.append(note(currentSite.note));
@@ -780,6 +1366,7 @@
       ? 'No captures yet. Enable capture, run the selected site’s existing check as usual, then select Refresh. This widget never starts a check.'
       : 'No training sites are available. Refresh after the dashboard finishes starting.'));
     if (!ui.site) return;
+    if (row && ['label','replay'].includes(ui.view)) panel.append(button('View & flag capture evidence',() => showEvidence(ui.site,row)));
     if (ui.view === 'label') renderLabels(row);
     if (ui.view === 'replay') renderReplay(row);
     if (ui.view === 'repair') renderRepairs();
@@ -793,11 +1380,24 @@
     render();
   });
   for (const view of tile.querySelectorAll('[data-teach-view]')) view.addEventListener('click', () => {
+    ui.visualConfirm = ''; ui.deleteAnnotation = ''; ui.learnEdit = null; ui.closeSearchRevoke = '';
     ui.view = view.dataset.teachView; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false; clearPopupInteraction(); render();
   });
   $('refresh').addEventListener('click', () => submit());
+  let evidenceWasHidden = tile.hidden;
   document.querySelector('#workbench')?.addEventListener('cc:layout', () => {
-    if (!tile.hidden && !ui.loaded) submit();
+    if (tile.hidden) {
+      clearImageAsset();
+    } else if (!ui.loaded) {
+      submit();
+    } else if (evidenceWasHidden && ui.view === 'evidence' && !imageAsset) {
+      render();
+    }
+    evidenceWasHidden = tile.hidden;
+  });
+  window.addEventListener('pagehide',clearImageAsset);
+  window.addEventListener('pageshow',event => {
+    if (event.persisted && !tile.hidden && ui.view === 'evidence') submit();
   });
   if (!tile.hidden) submit();
 })();

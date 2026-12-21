@@ -27,7 +27,9 @@ _TITLE_CUE = re.compile(r"\b(?:offer|promo(?:tion)?s?|event|sale|bonus|wheel|dea
 def _title_key(title):
     if not isinstance(title, str) or len(title) > 75:
         raise ValueError("Expected a bounded generic promotional title.")
-    normalized = " ".join(title.lower().strip().rstrip("!").split())
+    normalized = " ".join(title.lower().replace("’","'").strip().rstrip("!").split())
+    if normalized in {"santa's gift trail","gift trail"}:
+        return normalized
     if (not re.fullmatch(r"[a-z '-]+", normalized) or not _TITLE_CUE.search(normalized)
             or not all(word in _TITLE_WORDS for word in re.findall(r"[a-z]+", normalized))
             or len(re.findall(r"[a-z]+", normalized)) > 9):
@@ -97,18 +99,20 @@ if (!surface || surface.length > 1000 ||
     protect.test(surface) || transaction.test(surface) || activeGame.test(surface)) return null;
 const fields = first(panel,'input,select,textarea,iframe,canvas,video',36);
 if (fields.length > 35 || fields.some(visibility)) return null;
-if (!ad.test(surface)) return null;
 const panelHeadings = first(panel,heading,21);
 if (panelHeadings.length > 20) return null;
 const titled = panelHeadings.filter(visibility).map(copy).filter(Boolean);
 const attrTitle = text(panel.getAttribute('aria-label'),76);
 const title = attrTitle || (titled.length === 1 ? titled[0] : '');
-const normalizedTitle = title.toLowerCase().replace(/!+$/,'').trim();
+const normalizedTitle = title.toLowerCase().replace(/’/g,"'").replace(/!+$/,'').trim();
+const giftPromo = /^(?:santa's )?gift trail$/.test(normalizedTitle) &&
+    /\b(?:unwrap|gift tier|for)\b/i.test(surface) && price.test(surface);
+if (!ad.test(surface) && !giftPromo) return null;
 const titleWords = new Set(TITLE_WORDS);
 const words = normalizedTitle.match(/[a-z]+/g) || [];
 if (!title || title.length > 75 || !/^[a-z '-]+$/.test(normalizedTitle) || !words.length ||
-    words.length > 9 || !words.every(t=>titleWords.has(t)) ||
-    !/\b(?:offer|promo(?:tion)?s?|event|sale|bonus|wheel|deal|news|update)\b/.test(normalizedTitle)) return null;
+    words.length > 9 || (!giftPromo && (!words.every(t=>titleWords.has(t)) ||
+    !/\b(?:offer|promo(?:tion)?s?|event|sale|bonus|wheel|deal|news|update)\b/.test(normalizedTitle)))) return null;
 const isWheel = wheel.test(surface);
 const pricedWheel = isWheel && price.test(surface);
 // A wheel promotion with spin/play controls must have an explicit priced

@@ -51,6 +51,7 @@ config/*
 dashboard-secrets/
 dashboard-state.json
 teach-mode.json
+teach-screenshots/
 modo_auth_state.json
 .casinoclaim-update-request.json
 .casinoclaim-update-status.json

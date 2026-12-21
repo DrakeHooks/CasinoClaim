@@ -271,7 +271,8 @@ still stores the original `interval_minutes` values in TOML, so an existing
 install doesn't need a configuration rewrite or profile migration.
 
 Back up the bot's mounted config directory, including dashboard-state.json and
-the scheduler TOML, to separate storage. Keep the runtime .env backup separate
+the scheduler TOML, to separate storage. Exclude the temporary Teach & Learn
+`teach-screenshots/` directory from backup. Keep the runtime .env backup separate
 and encrypted, and don't include it in support logs. Appearance and dashboard
 behavior live in browser storage; saved widget layouts live in dashboard state.
 Customize the dashboard from **Settings → Appearance**. Presets are a starting

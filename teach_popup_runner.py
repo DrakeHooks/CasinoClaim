@@ -73,9 +73,10 @@ def _notify(store, method, *args):
         pass
 
 
-def _finish(store, site, decision_id, token, result):
+def _finish(store, site, decision_id, token, result, *, search=False):
     try:
-        return store.finish_popup_action(site, decision_id, token, result) is not False
+        fn = store.finish_close_search if search else store.finish_popup_action
+        return fn(site, decision_id, token, result) is not False
     except Exception:
         return False
 
@@ -97,7 +98,7 @@ def _prove_closed(browser, site, candidate):
         return False
 
 
-def inspect_popup(browser, site, run, store, *, allow_close=True):
+def inspect_popup(browser, site, run, store, *, allow_close=True, search_observation=None):
     """Inspect an already-open approved adapter window, with optional exact replay.
 
     Returns `none`, `candidate`, `keep`, `review`, `stale`, `held`,
@@ -112,6 +113,8 @@ def inspect_popup(browser, site, run, store, *, allow_close=True):
     except Exception:
         return "none"
     if first is None:
+        if search_observation:
+            _notify(store,"match_close_search",site,search_observation,None,run)
         return "none"
 
     _notify(store, "note_popup", site, dict(first.sample), run)
@@ -119,6 +122,15 @@ def inspect_popup(browser, site, run, store, *, allow_close=True):
         rule = store.get_popup_rule(site, first.key)
     except Exception:
         return "held"
+    search = False
+    if search_observation:
+        try:
+            matched = store.match_close_search(site,search_observation,first.sample,run,superseded=rule is not None)
+            if rule is None and matched:
+                rule = {**matched,"decision":"close_once"}
+                search = True
+        except Exception:
+            pass
     if rule is None:
         return "candidate"
     if not isinstance(rule, dict):
@@ -143,7 +155,8 @@ def inspect_popup(browser, site, run, store, *, allow_close=True):
         _notify(store, "note_popup_outcome", site, dict(first.sample), "stale")
         return "stale"
     try:
-        token = store.reserve_popup_action(site, first.key, decision_id, run)
+        fn = store.reserve_close_search if search else store.reserve_popup_action
+        token = fn(site, first.key, decision_id, run)
     except Exception:
         return "held"
     if not _identifier(token):
@@ -154,7 +167,7 @@ def inspect_popup(browser, site, run, store, *, allow_close=True):
     except Exception:
         final = None
     if not first.matches(final):
-        finished = _finish(store, site, decision_id, token, "not_sent")
+        finished = _finish(store, site, decision_id, token, "not_sent", search=search)
         _notify(store, "note_popup_outcome", site, dict(first.sample), "stale")
         return "not_sent" if finished else "held"
 
@@ -163,12 +176,12 @@ def inspect_popup(browser, site, run, store, *, allow_close=True):
         # selector, script click, keyboard shortcut, or substitute element.
         final.target.click()
     except Exception:
-        finished = _finish(store, site, decision_id, token, "unverified")
+        finished = _finish(store, site, decision_id, token, "unverified", search=search)
         _notify(store, "note_popup_outcome", site, dict(first.sample), "unverified")
         return "unverified" if finished else "held"
 
     result = "closed" if _prove_closed(browser, site, final) else "unverified"
-    finished = _finish(store, site, decision_id, token, result)
+    finished = _finish(store, site, decision_id, token, result, search=search)
     if result == "unverified":
         _notify(store, "note_popup_outcome", site, dict(first.sample), result)
     return result if finished else "held"

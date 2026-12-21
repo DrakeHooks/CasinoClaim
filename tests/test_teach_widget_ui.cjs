@@ -15,7 +15,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
   try { await fs.access(chromiumExecutable); } catch (_) { return t.skip('Chromium is not available'); }
   const root = path.resolve(__dirname, '../dashboard/static');
   const teach = {
-    capture_enabled: false,
+    capture_enabled: false, visual_enabled:false, annotations:{reelzappy:[]}, close_searches:[],
     sites:[{id:'reelzappy', label:'Reel Zappy', capture_mode:'passive'},
       {id:'testmanual', label:'Manual test site', capture_mode:'manual_only', note:'No automatic capture for this test.'}],
     review:[], review_count:0, popup_decisions:[],
@@ -40,6 +40,8 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     workspace:{home:[{id:'summary',width:4,height:3}]},
   };
   const writes = [];
+  const imageReads = [];
+  const jpg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwQFBQkGBQUFBQoICAcJDQoLCwwKCwwMDhIQDA0RDgsLEBYQERMUFRUVDA8XGBYUBxARExT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQL/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/AX//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/AX//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAY/An//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/IX//2Q==','base64');
   let injectionRequests = 0;
   const server = createServer(async (req,res) => {
     const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
@@ -47,6 +49,13 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
       res.writeHead(status, {'content-type':'application/json'});
       res.end(JSON.stringify(value));
     };
+    if (pathname === '/api/teach/visual') {
+      const id = new URL(req.url, 'http://127.0.0.1').searchParams.get('capture_id');
+      imageReads.push({id,guard:req.headers['x-dashboard-request']});
+      if (req.headers['x-dashboard-request'] !== '1') return json({},403);
+      if (!teach.visual_enabled || !['visual-new','observed-1'].includes(id)) return json({},404);
+      res.writeHead(200,{'content-type':'image/jpeg','cache-control':'no-store'}); res.end(jpg); return;
+    }
     if (pathname === '/api/teach') {
       if (req.headers['x-dashboard-request'] !== '1') return json({error:'Missing request guard'},403);
       if (req.method === 'GET') return json(teach);
@@ -56,6 +65,33 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
       writes.push(payload);
       switch (payload.action) {
         case 'capture': teach.capture_enabled = payload.enabled; break;
+        case 'set_visual':
+          teach.visual_enabled = payload.enabled;
+          if (!payload.enabled) for (const captures of Object.values(teach.observations)) {
+            for (const capture of captures) capture.visual = false;
+          }
+          break;
+        case 'save_annotation': {
+          const records = teach.annotations[payload.site] ?? (teach.annotations[payload.site] = []);
+          const row = records.find(mark => mark.id === payload.annotation_id);
+          if (row) Object.assign(row,{category:payload.category,note:payload.note,
+            ...(Object.hasOwn(payload,'pin') ? {pin:payload.pin} : {})});
+          else records.push({id:'mark-'+(records.length+1),site:payload.site,observation_id:payload.capture_id,
+            category:payload.category,note:payload.note,pin:payload.pin,match_count:0,learnable:true});
+          if (payload.future_action === 'search_close') {
+            const capture = teach.observations[payload.site].find(row => row.id === payload.capture_id);
+            if (!payload.confirm || !capture?.can_search_close) return json({error:'Missing exact future action confirmation'},400);
+            teach.close_searches.push({id:'close-search-id',site:payload.site,observation_id:capture.id,
+              title:capture.dialog_title,annotation_id:(row || records.at(-1)).id,status:'active'});
+          }
+          break;
+        }
+        case 'revoke_close_search':
+          teach.close_searches.find(search => search.id===payload.decision_id && search.site===payload.site).status = 'revoked';
+          break;
+        case 'delete_annotation':
+          teach.annotations[payload.site] = teach.annotations[payload.site].filter(mark => mark.id !== payload.annotation_id);
+          break;
         case 'ack_review': {
           const row = teach.review.find(row => row.site === payload.site && row.id === payload.review_id);
           if (!row) return json({error:'Missing review flag'},400);
@@ -149,7 +185,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
       {id:'queue-manual',site:'testmanual',reason:unsafeLabel,kind:'no_capture',created_at:1776000000},
     ];
     teach.review_count = 2;
-    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     await widget.getByText('2 need review').waitFor();
     await widget.getByLabel('Review site',{exact:true}).selectOption('testmanual');
     await widget.getByText(unsafeLabel,{exact:true}).waitFor();
@@ -198,7 +234,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     assert.deepEqual(writes.find(row=>row.action==='fixture').expected,{state:'ready',claim_id:'collect',wallet_ids:['wallet']});
 
     teach.observations.reelzappy.push({...observation,id:'blocked-2',blocked:true});
-    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     await widget.getByLabel('Capture', {exact:true}).selectOption('blocked-2');
     await widget.getByRole('button',{name:'Label elements'}).click();
     await widget.getByText('Access was blocked.', {exact:false}).waitFor();
@@ -206,7 +242,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     assert.equal(injectionRequests,0);
 
     teach.observations.reelzappy.push({...observation,id:'moved',url:'https://example.test/new-rewards'});
-    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     await widget.getByLabel('Capture', {exact:true}).selectOption('moved');
     await widget.getByRole('button',{name:'Review route reset'}).click();
     assert.equal(writes.some(r=>r.action==='reset_profile'),false);
@@ -219,7 +255,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     }));
     teach.review_count = 13;
     await widget.getByRole('button',{name:'Review queue'}).click();
-    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     await widget.getByText('13 need review').waitFor();
     const list = widget.getByRole('list',{name:'Review flags'});
     assert.equal(await list.getByRole('listitem').count(),10);
@@ -239,7 +275,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
       {id:'incomplete-popup',site:'reelzappy',kind:'popup_candidate',reason:'No verified close button.',popup:{...promo,close_label:''}},
     ];
     teach.review_count = teach.review.length;
-    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     await widget.getByText('7 need review').waitFor();
     const withReason = value => list.getByRole('listitem').filter({hasText:value});
     const paidFlag = withReason('Exact verified wheel upsell.');
@@ -281,6 +317,9 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await recurringFlag.waitFor({state:'hidden'});
     assert.deepEqual(writes.at(-1),{action:'judge_popup',site:'reelzappy',review_id:'popup-always',decision:'close_always'});
 
+    if (!await widget.locator('#teach-advanced').evaluate(el=>el.open)) {
+      await widget.getByText('Advanced training & popup decisions',{exact:true}).click();
+    }
     await widget.getByRole('button',{name:'Popup decisions'}).click();
     const decisions = widget.getByRole('list',{name:'Saved popup decisions'});
     const once = decisions.getByRole('listitem').filter({hasText:'Close once'});
@@ -296,7 +335,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
       decision:'close_once',status:'closed',last_result:'closed'});
     teach.popup_decisions.push({id:'reserved-popup',site:'reelzappy',popup:{...promo,title:'Reserved promotion'},
       decision:'close_once',status:'reserved'});
-    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     const reserved = decisions.getByRole('listitem').filter({hasText:'Reserved promotion'});
     await reserved.getByText('Status: Matching run in progress').waitFor();
     assert.equal(await reserved.getByRole('button',{name:'Cancel decision'}).count(),0);
@@ -314,7 +353,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
       ...observation,id:'finish-blocked',stage:'finish',blocked:true,review_code:'protected',
       legacy_outcome:'unknown',decision:{state:'blocked'},elements:[],
     });
-    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     await widget.getByRole('button',{name:'Label elements'}).click();
     await widget.getByLabel('Capture',{exact:true}).selectOption('finish-ready');
     await widget.getByText('Adapter finish',{exact:true}).waitFor();
@@ -348,12 +387,115 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
       observation_id:'finish-ready',state:'unavailable'});
     teach.review_count = teach.review.filter(item => !item.acknowledged).length;
     await widget.getByRole('button',{name:'Review queue'}).click();
-    await widget.getByRole('button',{name:'Refresh Teach Mode captures'}).click();
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     const finishReview = withReason('Finish comparison differs.');
     await finishReview.getByText('Adapter finish: Unverified',{exact:true}).waitFor();
     await finishReview.getByText('Your finish label: Claimed',{exact:true}).waitFor();
     await finishReview.getByRole('button',{name:'Open capture'}).click();
     assert.equal(await widget.getByLabel('Capture',{exact:true}).inputValue(),'finish-ready');
+
+    await widget.getByRole('button',{name:'Capture evidence',exact:true}).click();
+    await widget.getByText('Screenshots are disabled for future captures.',{exact:false}).waitFor();
+    await widget.getByRole('button',{name:'Enable screenshots',exact:true}).click();
+    assert.equal(writes.some(row=>row.action==='set_visual'),false);
+    await widget.getByRole('button',{name:'Confirm enabling screenshots'}).click();
+    await widget.getByText('Saved screenshots enabled',{exact:true}).waitFor();
+    teach.observations.reelzappy.unshift({...observation,id:'visual-new',visual:true,observed_at:Date.now()/1000});
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await widget.getByLabel('Capture',{exact:true}).selectOption('visual-new');
+    await widget.getByText('Saved screenshot. Select Place a pin',{exact:false}).waitFor();
+    assert.deepEqual(imageReads.at(-1),{id:'visual-new',guard:'1'});
+    const shot = widget.getByRole('img',{name:'Saved screenshot from this adapter capture'});
+    const shotSource = await shot.getAttribute('src');
+    assert.ok(shotSource.startsWith('blob:'));
+    await widget.getByRole('button',{name:'View larger screenshot'}).click();
+    const largeShot = widget.getByRole('dialog',{name:'Larger saved screenshot'});
+    await largeShot.waitFor();
+    assert.equal(await largeShot.getByRole('img').getAttribute('src'),shotSource);
+    await largeShot.getByRole('button',{name:'Close screenshot'}).click();
+    await widget.getByRole('button',{name:'Place a pin on screenshot'}).click();
+    await shot.click({position:{x:35,y:40}});
+    await widget.getByText('Pin placed.',{exact:false}).waitFor();
+    await widget.getByLabel('Pin Across (%)',{exact:true}).fill('25');
+    await widget.getByLabel('Pin Down (%)',{exact:true}).fill('50');
+    await widget.getByLabel('Flag category',{exact:true}).selectOption('!custom');
+    await widget.getByLabel('Custom flag category',{exact:true}).fill('Lobby decoration');
+    await widget.getByLabel('Flag note',{exact:true}).fill('Compare this visual: '+unsafeLabel);
+    await widget.getByRole('button',{name:'Save flag',exact:true}).click();
+    const mark = widget.getByRole('list',{name:'Flags on this capture'}).getByRole('listitem');
+    await mark.getByText('Lobby decoration',{exact:true}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'save_annotation',site:'reelzappy',capture_id:'visual-new',
+      category:'Lobby decoration',note:'Compare this visual: '+unsafeLabel,pin:{x:0.25,y:0.5}});
+    assert.equal(injectionRequests,0);
+    assert.equal(await widget.locator('.teach-image-pin:not(.draft)').count(),1);
+
+    const savedFlag = teach.annotations.reelzappy[0];
+    Object.assign(savedFlag,{match_count:2,last_seen_at:Date.now()/1000,last_observation_id:'recurred'});
+    teach.observations.reelzappy.unshift({...observation,id:'recurred',matched_annotations:['mark-1']});
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await widget.getByRole('button',{name:'Learn',exact:true}).click();
+    await widget.getByText('Seen again in 2 runs',{exact:false}).waitFor();
+    await widget.getByRole('button',{name:'Open latest match'}).click();
+    assert.equal(await widget.getByLabel('Capture',{exact:true}).inputValue(),'recurred');
+    await widget.getByText('Learned context from earlier matching captures',{exact:true}).waitFor();
+    assert.equal(await widget.locator('.teach-image-pin').count(),0);
+
+    teach.observations.reelzappy = teach.observations.reelzappy.filter(row=>row.id!=='visual-new');
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await widget.getByRole('button',{name:'Learn',exact:true}).click();
+    await widget.getByRole('button',{name:'Edit saved context'}).click();
+    await widget.getByLabel('Saved flag note',{exact:true}).fill('Edited after the original expired.');
+    await widget.getByRole('button',{name:'Save context changes'}).click();
+    await widget.getByText('Edited after the original expired.',{exact:true}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'save_annotation',site:'reelzappy',annotation_id:'mark-1',
+      category:'Lobby decoration',note:'Edited after the original expired.'});
+    await widget.getByRole('button',{name:'Remove flag',exact:true}).click();
+    assert.equal(writes.some(row=>row.action==='delete_annotation'),false);
+    await widget.getByRole('button',{name:'Confirm removal'}).click();
+    await widget.getByText('No saved flags yet.',{exact:false}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'delete_annotation',site:'reelzappy',annotation_id:'mark-1'});
+
+    teach.observations.reelzappy.unshift({...observation,id:'observed-1',stage:'popup',visual:true,
+      can_search_close:true,dialog_title:'Welcome weekend offer'});
+    teach.review.push({id:'observed-popup-review',site:'reelzappy',kind:'observed_popup',
+      reason:'Saw a named popup with no verified close.',observation_id:'observed-1'});
+    teach.review_count = teach.review.filter(item => !item.acknowledged).length;
+    await widget.getByRole('button',{name:'Review queue'}).click();
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await withReason('Saw a named popup with no verified close.').getByRole('button',{name:'Review evidence'}).click();
+    await widget.getByText('Review evidence: Popup observed (review only)',{exact:true}).waitFor();
+    await widget.getByText('Saved screenshot. Select Place a pin',{exact:false}).waitFor();
+    await widget.getByText(/^Detected page elements/).click();
+    await widget.getByRole('list',{name:'Detected page elements'}).getByRole('listitem')
+      .filter({hasText:'Collect · button'}).getByRole('button',{name:'Use as flag context'}).click();
+    assert.match(await widget.getByLabel('Flag note',{exact:true}).inputValue(),/Detected element: Collect/);
+    await widget.getByRole('checkbox',{name:'Find and close this popup next run'}).check();
+    await widget.getByRole('button',{name:'Save flag',exact:true}).click();
+    assert.equal(writes.some(row=>row.future_action==='search_close'),false);
+    await widget.getByRole('button',{name:'Confirm next-run search'}).click();
+    await widget.getByText('A future close search is already queued',{exact:false}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'save_annotation',site:'reelzappy',capture_id:'observed-1',
+      category:'claim_control',note:'Detected element: Collect · button · in Daily Bonus',pin:null,
+      future_action:'search_close',confirm:true});
+    await widget.getByRole('button',{name:'Learn',exact:true}).click();
+    const searches = widget.getByRole('list',{name:'Future popup searches'});
+    await searches.getByText('Welcome weekend offer',{exact:true}).waitFor();
+    teach.close_searches[0].status = 'held';
+    teach.close_searches[0].last_result = 'no_verified_close';
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await searches.getByText('Last result: No unique verified Close found. Nothing was clicked.',{exact:true}).waitFor();
+    await searches.getByRole('button',{name:'Cancel close search',exact:true}).click();
+    assert.equal(writes.some(row=>row.action==='revoke_close_search'),false);
+    await searches.getByRole('button',{name:'Confirm cancel search',exact:true}).click();
+    await searches.getByText('Reel Zappy · Cancelled',{exact:true}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'revoke_close_search',site:'reelzappy',decision_id:'close-search-id'});
+
+    await widget.getByRole('button',{name:'Capture evidence',exact:true}).click();
+    await widget.getByRole('button',{name:'Disable and delete screenshots',exact:true}).click();
+    assert.equal(teach.visual_enabled,true);
+    await widget.getByRole('button',{name:'Confirm disable and delete'}).click();
+    await widget.getByText('Saved screenshots are off',{exact:true}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'set_visual',enabled:false});
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));

@@ -1,4 +1,4 @@
-# Teach Mode
+# Teach & Learn
 
 Teach Mode compares a new, reusable reward recognizer with the existing adapters. Reward training is **read-only**. The only optional live Teach Mode action is an expressly approved Close on an exact match for a verified promotional overlay. Teach Mode cannot navigate, start a run, log in, press Spin or Collect, spend anything, or update an adapter. The existing site adapter still owns live claims. Use the bot only where the site permits it.
 
@@ -9,7 +9,18 @@ Teach Mode compares a new, reusable reward recognizer with the existing adapters
 3. Let the site's usual scheduled check run or use its existing manual command. Teach Mode does not start checks or add retries. Select the site, click **Refresh**, and pick a capture. Check the timestamp and route. Depending on what the adapter saw, captures show the lobby/popup, the card before a claim, the result afterward, a locked reward, or an unverified surface. The widget shows the legacy outcome when available.
 4. Start with a capture showing the actual **daily reward**, not the lobby or a purchase page. Select **Train this page**. The engine learns the exact HTTPS host and page path, not a whole domain. Query strings and fragments are not stored. Training another route requires a confirmed reset, which clears the old rules and replay cases but keeps recent captures.
 
+## See a capture, flag anything visible, and check what the bot learned
+
+1. In **Teach & Learn**, enable **captures** and then opt in to **Enable screenshots**. Let the existing site check run. In **Review**, open a flagged capture, or use the capture dropdown for any recent sample, popup, or adapter finish. Past text-only captures do not gain screenshots.
+2. On the capture, open **Flag this capture**. Pick a category such as **Popup noise**, **Claim control** or **Wrong page**, or write your own. Add context such as “Santa’s Gift Trail is an upsell, not my daily reward.” Optionally place a pin on the screenshot. You can flag any part of a capture, even where the bot couldn't extract a clickable element. A text-only or protected capture can still have a note.
+3. For a clearly named promo, choose **Find and close this popup next run** in the same flag editor and confirm it. The bot checks during its usual eligible run. It will wait for that same site, page and named popup, then close only if it can independently verify exactly one harmless Close button. If the popup appears without a verified Close, the search returns to Review without retrying a press. If the popup never appears, the request expires after seven days. Existing popup decisions take priority; recharge, checkout, gameplay, login and verification screens are never eligible.
+4. Go to **Learn** for the saved flags. A mark stays with its original sample; the bot checks later runs for the same exact safe page and sanitized elements. Match counts are per run, and you can open the last available match. Changed or unclear screens may not match. Thin, paid or protected observations remain notes only. Screenshots, pins and free-form notes never become selectors, script, or approval to click. For a popup the bot has already verified, you can still set the existing exact-match Close once, Always close, or Keep decision. Claim training remains shadow-only.
+
+Screenshots are off by default. When enabled, JPEGs are served only from the authenticated, same-origin dashboard; they aren't sent to Discord or included in the Teach API state. Visual capture is best-effort and avoids known sign-in, protected, checkout, active-play and visible iframe/input surfaces. Eligible lobby screenshots can still contain visible account details, balances or offers, so enable them only on a dashboard you control and avoid sharing the images. The bot keeps up to 48 images for at most 48 hours and also removes images when their captures leave recent history. Turning screenshots off removes the retained images; flags and notes stay. A paused capture stops new images but doesn't erase images already saved. Exclude the local screenshot directory from backups and never commit or share it.
+
 ## Teach elements
+
+Open **Advanced training & popup decisions** for the original labels, replay, and repair tools.
 
 In **Label elements**, select a captured element and choose what it means:
 
@@ -23,7 +34,7 @@ In **Label elements**, select a captured element and choose what it means:
 | Locked / already claimed marker | Text on the reward card indicating it is not available, such as a **Next reward** label. |
 | SC wallet label | The wallet marker. This is independent of reward availability and does not replace the existing balance recorder. |
 
-Save each label. If a control has no reliable name, is obscured, or has an uncertain scope, leave it untrained. The engine reports **Unclear** rather than choosing between two controls. Access, security, and payment screens are not training opportunities. No screenshots, raw HTML, form values, wallet amounts, or private URLs are stored by Teach Mode. Third-party labels are rendered as plain text.
+Save each label. If a control has no reliable name, is obscured, or has an uncertain scope, leave it untrained. The engine reports **Unclear** rather than choosing between two controls. Access, security, and payment screens are not training opportunities. Structured observations do not store screenshots, raw HTML, form values, wallet amounts, or private URLs. Optional screenshots are governed by the separate setting below. Third-party labels are rendered as plain text.
 
 ## Replay, repair and roll back
 

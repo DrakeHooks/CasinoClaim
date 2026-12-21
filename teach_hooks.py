@@ -22,6 +22,12 @@ class _Pass:
     popup_remaining: int = 6
     popup_at: float = float("-inf")
     popup_busy: bool = False
+    dialog_observations: int = 0
+    visual_popups: int = 0
+    priority_dialog: bool = False
+    search_checked: bool = False
+    visual_other: int = 0
+    visual_finish: bool = False
     legacy_outcome: str | None = None
     reports_conflict: bool = False
 
@@ -52,6 +58,9 @@ def passive_teach_run(site, browser, *, shared=False):
                 teach_boundary(site, browser, final=True)
             if not active.seen:
                 note_gap(site, active.id)
+            store = _capture_store(site)
+            if store is not None and active.search_checked:
+                store.finish_close_search_run(site,active.id)
         except Exception:
             pass
         finally:
@@ -111,14 +120,50 @@ def dedicated_driver_boundary(site, driver):
         pass
 
 
-def apply_popup_boundary(site, browser, *, allow_close=True):
+def visual_budget(site, browser, stage):
+    """Bound image work within an existing run; no browser is started for it."""
+    active = _active.get()
+    if active is None or active.site != site or active.browser is not browser:
+        return False
+    if stage == "finish":
+        if active.visual_finish:
+            return False
+        active.visual_finish = True
+    elif stage == "popup":
+        if active.visual_popups >= (3 if active.priority_dialog else 2):
+            return False
+        active.visual_popups += 1
+    else:
+        if active.visual_other >= 2:
+            return False
+        active.visual_other += 1
+    return True
+
+
+def capture_dialog_now(site, browser, *, priority=False):
+    """Capture before an existing adapter would dismiss a visible dialog."""
+    active = _active.get()
+    limit = 4 if priority else 3
+    if active is None or active.site != site or active.browser is not browser or active.dialog_observations >= limit:
+        return False
+    active.priority_dialog = priority
+    try:
+        if observe(browser, site, "popup", run=active.id, dialog_only=True):
+            active.dialog_observations += 1
+            return True
+        return False
+    finally:
+        active.priority_dialog = False
+
+
+def apply_popup_boundary(site, browser, *, allow_close=True, priority=False):
     """Use only a new live scan and a pre-existing exact owner decision."""
     active = _active.get()
     if active is None or active.site != site or active.browser is not browser or active.popup_busy:
         return
     try:
         now = monotonic()
-        if active.popup_remaining <= 0 or now - active.popup_at < 1.5:
+        if not priority and (active.popup_remaining <= 0 or now - active.popup_at < 1.5):
             return
         store = _capture_store(site)
         if store is None:
@@ -126,8 +171,18 @@ def apply_popup_boundary(site, browser, *, allow_close=True):
         active.popup_remaining -= 1
         active.popup_at = now
         active.popup_busy = True
+        # Capture any recognizable dialog at the observation checkpoint, before
+        # a legacy or taught Close can remove it. This is not close evidence.
+        if allow_close:
+            capture_dialog_now(site, browser, priority=priority)
         from teach_popup_runner import inspect_popup
-        result = inspect_popup(browser, site, active.id, store, allow_close=allow_close)
+        extra = {}
+        pending = getattr(store,"has_close_search",None)
+        if callable(pending) and pending(site,active.id) is True:
+            active.search_checked = True
+            from teach_capture import read_dialog
+            extra["search_observation"] = read_dialog(browser,site)
+        result = inspect_popup(browser, site, active.id, store, allow_close=allow_close, **extra)
         if result and result != "none":
             active.seen = True
     except Exception:
@@ -135,6 +190,11 @@ def apply_popup_boundary(site, browser, *, allow_close=True):
         return
     finally:
         active.popup_busy = False
+
+
+def priority_popup_checkpoint(site, browser):
+    """One explicit pre-dismiss checkpoint in an existing adapter flow."""
+    apply_popup_boundary(site,browser,priority=True)
 
 
 def shared_popup_checkpoint(driver, command, *, completed=False):

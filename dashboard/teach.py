@@ -13,7 +13,10 @@ from uuid import uuid4
 
 from claim_engine import KINDS, STATES, propose_alias, replay, validate_profile, validate_rule
 from claim_worker import AttemptLedger, run_evaluation
-from teach_capture import SITES, catalog_rows, safe_page
+import teach_annotations
+import teach_visual
+import teach_search
+from teach_capture import SITES, _label, catalog_rows, safe_page
 from teach_popup_rules import (decide as decide_popup, finish as finish_popup,
                                recover_interrupted, reserve as reserve_popup,
                                revoke as revoke_popup, rules_list, summary as popup_summary)
@@ -65,7 +68,7 @@ def store_for(state_path):
 
 
 def _blank():
-    return {"version": 1, "capture_enabled": False, "profiles": {},
+    return {"version": 1, "capture_enabled": False, "visual_enabled": False, "annotations": {}, "close_searches": {}, "profiles": {},
             "observations": {}, "fixtures": {}, "suggestions": {}, "reports": {}, "history": {}, "review": {}, "popup_rules": {}}
 
 
@@ -83,11 +86,14 @@ def _load(path):
         baseline = _blank()
         if isinstance(data, dict):
             data.setdefault("popup_rules", {})
+            data.setdefault("visual_enabled", False)
+            data.setdefault("annotations", {})
+            data.setdefault("close_searches", {})
         migrate_review = isinstance(data, dict) and "review" not in data
         if migrate_review:
             data["review"] = {}
         if (not isinstance(data, dict) or data.get("version") != 1 or
-                type(data.get("capture_enabled")) is not bool or
+                type(data.get("capture_enabled")) is not bool or type(data.get("visual_enabled")) is not bool or
                 any(not isinstance(data.get(k), dict) for k,v in baseline.items() if isinstance(v,dict))):
             raise ValueError
         if migrate_review:
@@ -106,6 +112,7 @@ def _load(path):
                     record_notice(data,site,kind,now=snapshot.get("observed_at",0),observation=snapshot,
                                   state=(snapshot.get("decision") or {}).get("state"))
         recover_interrupted(data)
+        teach_search.recover(data)
         return data, None
     except (ValueError, OSError, RecursionError, TypeError, KeyError, AttributeError):
         return _blank(), "Teach Mode data could not be read. Existing claims are unaffected."
@@ -128,6 +135,37 @@ class TeachStore:
         self._thread = None
         self._health = None
         self._transient_popup_holds = set()
+        self._search_seen = {}
+        self._visual_dir = self.path.with_name("teach-screenshots")
+        self._visual_epoch = 0
+        if not self._error:
+            self._visual_ids(self._data)
+            if self._data["visual_enabled"]:
+                self._start_consumer()
+
+    def _start_consumer(self):
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._consume, name="teach-shadow", daemon=True)
+            self._thread.start()
+
+    def _visual_ids(self, data):
+        if self._error:
+            return set()
+        return teach_visual.prune(self._visual_dir, clear=not data["visual_enabled"], live_ids={
+            obs["id"] for rows in data["observations"].values() for obs in rows
+        })
+
+    def visual_ticket(self):
+        # No lock or I/O on the browser thread. Writes validate this
+        # generation again after the job gets to the head of the queue.
+        return self._visual_epoch if self.capture_enabled and self._data["visual_enabled"] else None
+
+    def visual(self, capture_id):
+        with self._lock:
+            if (self._error or not self._data["visual_enabled"] or not any(
+                    obs["id"] == capture_id for rows in self._data["observations"].values() for obs in rows)):
+                return None
+            return teach_visual.get(self._visual_dir, capture_id)
 
     @property
     def capture_enabled(self):
@@ -139,16 +177,26 @@ class TeachStore:
         with self._lock:
             data = self._data
             review = snapshot_notices(data)
+            visuals = self._visual_ids(data)
+            notes = teach_annotations.snapshot(data)
+            active_note_ids = {note["id"] for rows in notes.values() for note in rows}
             return copy.deepcopy({
                 "mode": "shadow",
                 "capture_enabled": self.capture_enabled,
+                "visual_enabled": data["visual_enabled"],
+                "annotations": notes,
                 "storage_error": self._error,
                 "sites": catalog_rows(),
                 "review": review,
                 "review_count": sum(not item["acknowledged"] for item in review),
                 "popup_decisions": rules_list(data),
+                "close_searches": teach_search.public(data),
                 "profiles": data["profiles"],
-                "observations": {site: [{k:v for k,v in capture.items() if k not in {"sample","previous","run"}} | {"has_previous":"previous" in capture}
+                "observations": {site: [{k:v for k,v in capture.items() if k not in {"sample","previous","run","matched_annotations"}}
+                                         | {"has_previous":"previous" in capture, "visual": capture["id"] in visuals,
+                                            "can_search_close": teach_search.identity(site,capture) is not None,
+                                            "dialog_title": (teach_search.identity(site,capture) or (None,None))[1],
+                                            "matched_annotations":[i for i in capture.get("matched_annotations",[]) if i in active_note_ids]}
                                         for capture in captures] for site,captures in data["observations"].items()},
                 "fixture_counts": {site: len(v) for site, v in data["fixtures"].items()},
                 "suggestions": {site: [{k:v for k,v in repair.items() if k not in {"profile","base"}}
@@ -161,18 +209,16 @@ class TeachStore:
         _private_write(self.path, data)
         self._data = data
 
-    def enqueue(self, site, stage, observed, legacy_outcome=None, run=None):
+    def enqueue(self, site, stage, observed, legacy_outcome=None, run=None, visual=None):
         # Browser hooks must not block behind a disk write or manual replay.
         if not self._lock.acquire(blocking=False):
             return False
         try:
             if not self.capture_enabled:
                 return False
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._consume, name="teach-shadow", daemon=True)
-                self._thread.start()
+            self._start_consumer()
             try:
-                self._jobs.put_nowait((site, stage, observed, legacy_outcome, run))
+                self._jobs.put_nowait((site, stage, observed, legacy_outcome, run, visual))
                 return True
             except queue.Full:
                 # Observation is optional. Never queue up legacy browser work.
@@ -233,9 +279,81 @@ class TeachStore:
                 self._commit(data)
             return done
 
+    def has_close_search(self, site, run):
+        return self.capture_enabled and teach_search.pending(self._data,site,run)
+
+    def match_close_search(self, site, observed, popup, run, *, superseded=False):
+        with self._lock:
+            if not self.capture_enabled:
+                return None
+            row,key = teach_search.match(self._data,site,observed,popup,run)
+            if not row:
+                return None
+            self._search_seen[(site,run,row["id"])] = (key, superseded)
+            return dict(row) if key and not superseded else None
+
+    def reserve_close_search(self, site, key, decision_id, run):
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            if not self.capture_enabled or self._search_seen.get((site,run,decision_id)) != (key,False):
+                return None
+            # A previously explicit popup decision, including Keep, wins.
+            if self._data["popup_rules"].get(site,{}).get(key):
+                return None
+            data = copy.deepcopy(self._data)
+            token = teach_search.reserve(data,site,decision_id,run,key)
+            if token:
+                self._commit(data)
+            return token
+        finally:
+            self._lock.release()
+
+    def _close_search_notice(self, data, site, row):
+        captures = data["observations"].get(site,[])
+        evidence = next((o for o in captures if teach_search.identity(site,o)==(row["url"],row["title"])),None)
+        record_notice(data,site,"close_search",now=int(time.time()),observation=evidence,
+                      state=row["last_result"],annotation_id=row["annotation_id"])
+
+    def finish_close_search(self, site, decision_id, token, result):
+        with self._lock:
+            data = copy.deepcopy(self._data)
+            row = teach_search.finish(data,site,decision_id,token,result)
+            if row:
+                if result != "closed":
+                    self._close_search_notice(data,site,row)
+                self._commit(data)
+            return bool(row)
+
+    def finish_close_search_run(self, site, run):
+        with self._lock:
+            entries = [(ident, key, superseded) for (owner,r,ident),(key,superseded) in self._search_seen.items()
+                       if (owner,r) == (site,run)]
+            if not entries:
+                return
+            data = copy.deepcopy(self._data)
+            changed = False
+            for ident,key,superseded in entries:
+                del self._search_seen[(site,run,ident)]
+                if not self.capture_enabled:
+                    continue
+                reason = "existing_decision" if superseded else (
+                    "close_not_sent" if key else "no_verified_close")
+                row = teach_search.hold(data,site,ident,run,reason)
+                if row:
+                    self._close_search_notice(data,site,row)
+                    changed = True
+            if changed:
+                self._commit(data)
+
     def _consume(self):
         while True:
-            item = self._jobs.get()
+            try:
+                item = self._jobs.get(timeout=300)
+            except queue.Empty:
+                with self._lock:
+                    self._visual_ids(self._data)
+                continue
             try:
                 self.record(*item)
             except Exception:
@@ -244,7 +362,7 @@ class TeachStore:
             finally:
                 self._jobs.task_done()
 
-    def record(self, site, stage, observed, legacy_outcome=None, run=None):
+    def record(self, site, stage, observed, legacy_outcome=None, run=None, visual=None):
         if stage in {"popup_candidate", "popup_action"}:
             popup, key = popup_summary(site, observed)
             with self._lock:
@@ -263,7 +381,10 @@ class TeachStore:
                             existing["acknowledged"] = False
                 if stage == "popup_action" and legacy_outcome == "stale" and rule and rule["status"] == "active" and rule["decision"].startswith("close_"):
                     rule.update(status="held",last_result="stale",updated_at=int(time.time()))
-                record_notice(data, site, stage, now=int(time.time()), popup=popup, state=legacy_outcome)
+                scope = (popup["url"],_label(popup["title"].strip().rstrip("!")))
+                evidence = next((obs for obs in data["observations"].get(site,[]) if run and obs.get("run")==run
+                                 and obs["stage"]=="popup" and teach_search.identity(site,obs)==scope),None)
+                record_notice(data, site, stage, now=int(time.time()), popup=popup, state=legacy_outcome, observation=evidence)
                 self._commit(data)
             return
         if stage == "gap" and observed is None:
@@ -309,16 +430,29 @@ class TeachStore:
             data = copy.deepcopy(self._data)
             trail = data["observations"].setdefault(site, [])
             # Keep one popup capture per distinct visible layout in a run.
-            if stage == "popup" and any(x.get("run") == run and x["stage"] == stage and
-                                       x["sample"] == observed for x in trail):
+            duplicate = next((x for x in trail if stage == "popup" and run and not observed.get("blocked") and x.get("run") == run and
+                              x["stage"] == stage and x["sample"] == observed), None)
+            visual_ok = (visual and data["visual_enabled"] and self._visual_epoch == visual[0] and
+                         (not observed.get("blocked") or (stage=="popup" and observed.get("review_code")=="paid")))
+            if duplicate:
+                if visual_ok and teach_visual.get(self._visual_dir, duplicate["id"]) is None:
+                    teach_visual.save(self._visual_dir, duplicate["id"], visual[1])
+                    self._visual_ids(data)
                 return
+            result["matched_annotations"] = [row["id"] for row in teach_annotations.learn(data, site, result)]
             trail.insert(0, result)
             del trail[MAX_SNAPSHOTS:]
             resolve_covered_gap(data, site)
             kind = classify(observed, evaluation, legacy_outcome)
+            if stage == "popup" and not observed.get("blocked"):
+                kind = "observed_popup"
             record_notice(data, site, kind, now=result["observed_at"], observation=result,
                           state=(evaluation.get("decision") or {}).get("state"))
             self._commit(data)
+            if visual_ok:
+                teach_visual.save(self._visual_dir, result["id"], visual[1])
+            if data["visual_enabled"]:
+                self._visual_ids(data)
 
     def _evaluate(self, site, profile, observed, previous):
         try:
@@ -350,7 +484,23 @@ class TeachStore:
                     raise ValueError("Choose whether to capture read-only observations.")
                 data["capture_enabled"] = body["enabled"]
                 self._commit(data)
+                self._visual_epoch += 1
+                self._search_seen.clear()
                 return {"message": "Observation capture enabled." if body["enabled"] else "Observation capture paused.",
+                        "state": self.snapshot()}
+            if action == "set_visual":
+                if set(body) != {"action","enabled"} or type(body["enabled"]) is not bool:
+                    raise ValueError("Choose whether to keep private screenshots.")
+                if body["enabled"] and not self.capture_enabled:
+                    raise ValueError("Enable read-only captures before enabling screenshots.")
+                data["visual_enabled"] = body["enabled"]
+                self._commit(data)
+                self._visual_epoch += 1
+                if body["enabled"]:
+                    self._start_consumer()
+                self._visual_ids(data)
+                return {"message": ("Private screenshots enabled for new eligible captures."
+                                    if body["enabled"] else "Screenshots disabled and retained images cleared."),
                         "state": self.snapshot()}
             site = body.get("site")
             if not isinstance(site,str) or site not in SITES:
@@ -365,7 +515,55 @@ class TeachStore:
                     raise ValueError("Choose a recent observation from this site.")
                 if action not in {"fixture","preview","label_finish"} and sample["blocked"]:
                     raise ValueError("Access or verification screens can only be negative replay cases.")
-            if action == "ack_review":
+            if action == "save_annotation":
+                if set(body) - {"action","site","capture_id","category","note","pin","annotation_id","future_action","confirm"}:
+                    raise ValueError("Choose a captured screen and an owner label or note.")
+                note_id = body.get("annotation_id")
+                capture_id = body.get("capture_id")
+                existing = next((row for row in teach_annotations.snapshot(data).get(site, [])
+                                 if row["id"] == note_id), None)
+                if note_id is not None and existing is None:
+                    raise ValueError("This owner flag is no longer available.")
+                if existing:
+                    if capture_id is not None and capture_id != existing["observation_id"]:
+                        raise ValueError("Edit this flag on its original capture.")
+                    capture_id = existing["observation_id"]
+                source = next((obs for obs in observations if obs["id"] == capture_id), None)
+                if source is None and not existing:
+                    raise ValueError("Choose a recent observation from this site.")
+                pin = body.get("pin", existing["pin"] if existing else None)
+                if pin is not None and (not existing or pin != existing["pin"]) and self.visual(capture_id) is None:
+                    raise ValueError("A new pin requires the original screenshot.")
+                mark = teach_annotations.save(data, site, source, category=body.get("category"),
+                              note=body.get("note"), pin=pin, annotation_id=note_id)
+                record_notice(data,site,"owner_flag",now=int(time.time()),observation=source,
+                              annotation_id=mark["id"])
+                if "future_action" in body or "confirm" in body:
+                    if (body.get("future_action") != "search_close" or body.get("confirm") is not True
+                            or source is None or not self.capture_enabled):
+                        raise ValueError("Confirm the one-time Close search on a recent named popup while captures are enabled.")
+                    teach_search.plan(data,site,source,mark["id"])
+                    message = "Flag saved. A verified Close will be searched for on a later matching run."
+                else:
+                    message = "Flag saved to Learn. The note itself never authorizes a click."
+            elif action == "revoke_close_search":
+                if set(body) != {"action","site","decision_id"}:
+                    raise ValueError("Choose a pending Close search.")
+                teach_search.revoke(data,site,body["decision_id"])
+                message = "Close search revoked."
+            elif action == "delete_annotation":
+                if set(body) != {"action","site","annotation_id"}:
+                    raise ValueError("Choose a saved owner flag.")
+                note_id = body["annotation_id"]
+                for row in teach_search.public(data):
+                    if row["site"]==site and row["annotation_id"]==note_id and row["status"] in {"active","reserved"}:
+                        teach_search.revoke(data,site,row["id"])
+                teach_annotations.delete(data,site,note_id)
+                for key,row in list(data["review"].items()):
+                    if row.get("annotation_id") == note_id:
+                        del data["review"][key]
+                message = "Owner flag removed."
+            elif action == "ack_review":
                 if set(body) != {"action","site","review_id"} or not isinstance(body["review_id"],str):
                     raise ValueError("Choose a review flag.")
                 ack_notice(data,site,body["review_id"])

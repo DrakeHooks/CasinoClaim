@@ -85,7 +85,7 @@ ROLE = frozenset(("button", "heading", "dialog", "status", "region", "text"))
 SAFE_COPY = re.compile(
     r"\b(?:daily|bonus|reward|collect|claim|close|skip|dismiss|later|continue|ready|"
     r"congratulations|claimed|received|locked|available|promotion|offer|store|"
-    r"balance|wallet|coins?|sweeps|next|remove|cancel|event|sale|pack|no thanks|not now|maybe later)\b", re.I,
+    r"balance|wallet|coins?|sweeps|next|deal|news|wheel|remove|cancel|event|sale|pack|no thanks|not now|maybe later)\b", re.I,
 )
 PAID_CONTROL = re.compile(
     r"\b(?:buy|pay|purchase|deposit|wager|bet|checkout|redeem|cash out|withdraw)\b", re.I,
@@ -161,6 +161,8 @@ def _label(value):
     if not isinstance(value, str) or len(value) > 140:
         return ""
     value = " ".join(value.split())
+    if re.fullmatch(r"(?:santa['’]s )?gift trail", value, re.I):
+        return "Gift Trail"
     if value in {"×", "✕", "✖", "X", "x"}:
         return "Close"
     if SECRET_COPY.search(value) or PAID_CONTROL.search(value):
@@ -218,11 +220,15 @@ def sanitize(site, page, raw):
         if unsafe:
             row["unsafe"] = True
         result.append(row)
-    return {"url": page, "blocked": False, "elements": result}
+    capture = {"url": page, "blocked": False, "elements": result}
+    if type(raw.get("dialog_count")) is int and 0 <= raw["dialog_count"] <= 80:
+        capture["dialog_count"] = raw["dialog_count"]
+    return capture
 
 
 READ_VISIBLE = r"""
 const expected = arguments[0];
+const dialogOnly = arguments[1] === true;
 const onExpectedPage = () => location.origin + location.pathname === expected;
 if (!onExpectedPage()) return null;
 const first = (root, selector, limit) => Array.prototype.slice.call(root.querySelectorAll(selector),0,limit);
@@ -245,7 +251,9 @@ const wagerCue = /(?:\b(?:wager|bet|price|cost)\b|[$€£]\s*\d|\d[\d., ]*\s+(?:
 const playCue = /\b(?:wheel|spin(?:ner)?|scratch card|slots?|table game|manual play|game in progress)\b/i;
 const paidControl = /\b(?:buy|pay|purchase|deposit|wager|bet|checkout|redeem|cash out|withdraw)\b/i;
 const playControl = /\b(?:spin|play|deal|stake)(?: now| again)?\b/i;
-const layers = first(document,dialogs,80).filter(visible);
+const nodes = first(document,dialogs,81);
+const layers = nodes.filter(visible);
+if (dialogOnly && !layers.length) return null;
 const prominent = first(document,headings,40).filter(visible).map(cleanLabel);
 const layerCopy = layers.slice(0,12).map(e => limited(e.innerText,600));
 if (first(document,protectedFields,80).some(visible) ||
@@ -313,7 +321,7 @@ for (const el of first(document,'[role=status],[role=alert], [class*="countdown"
         add('status','Sweeps wallet',scopeFor(el,false),el);
     else if (/\b(congratulations|received|claimed)\b/i.test(label)) add('status',label,scopeFor(el,false),el);
 }
-return onExpectedPage() ? {blocked:false,elements:result} : null;
+return onExpectedPage() ? {blocked:false,elements:result,dialog_count:nodes.length > 80 ? null : layers.length} : null;
 """
 
 
@@ -341,7 +349,16 @@ def _browser_url(browser):
     return getter() if callable(getter) else getattr(browser, "current_url", None)
 
 
-def observe(browser, site, stage, legacy_outcome=None, run=None):
+def read_dialog(browser, site):
+    """Fresh passive dialog evidence, not a source of native click targets."""
+    try:
+        current = safe_page(site, _browser_url(browser))
+        return sanitize(site,current,browser.execute_script(READ_VISIBLE,current,True)) if current else None
+    except Exception:
+        return None
+
+
+def observe(browser, site, stage, legacy_outcome=None, run=None, *, dialog_only=False):
     """Return whether a bounded observation from an existing run was enqueued."""
     try:
         if stage not in STAGES or browser is None:
@@ -352,10 +369,35 @@ def observe(browser, site, stage, legacy_outcome=None, run=None):
         location = _browser_url(browser)
         current = safe_page(site, location)
         if current:
-            observation = sanitize(site, current, browser.execute_script(READ_VISIBLE, current))
+            raw = (browser.execute_script(READ_VISIBLE, current, True) if dialog_only else
+                   browser.execute_script(READ_VISIBLE, current))
+            observation = sanitize(site, current, raw)
         else:
-            observation = _route_stop(site, location)
-        accepted = bool(observation and store.enqueue(site, stage, observation, legacy_outcome, run))
+            observation = None if dialog_only else _route_stop(site, location)
+        if not observation:
+            return False
+        capture_args = {}
+        # Allow an image of a lobby paid advertisement only when it is inside
+        # a visible dialog; the separate image guard rejects checkout and live games.
+        can_visual = current and location == current and (not observation.get("blocked") or
+                     (dialog_only and observation.get("review_code") == "paid"))
+        ticket = getattr(store, "visual_ticket", None)
+        if can_visual and ticket is not None:
+            from teach_hooks import visual_budget
+            epoch = ticket()
+            if epoch is not None and visual_budget(site, browser, stage):
+                from teach_visual import screen
+                try:
+                    if payload := screen(browser, current, popup_only=dialog_only,
+                                         paid_ad=observation.get("review_code") == "paid"):
+                        repeated = (browser.execute_script(READ_VISIBLE,current,True) if dialog_only else
+                                    browser.execute_script(READ_VISIBLE,current))
+                        if sanitize(site,current,repeated) == observation:
+                            capture_args["visual"] = (epoch, payload)
+                except Exception:
+                    # Image failure cannot discard already-collected text evidence.
+                    pass
+        accepted = bool(store.enqueue(site, stage, observation, legacy_outcome, run, **capture_args))
         if accepted:
             from teach_hooks import seen_capture
             seen_capture(site, browser)

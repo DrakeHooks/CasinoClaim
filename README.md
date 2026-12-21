@@ -14,7 +14,7 @@ A self-hosted Discord bot and private web dashboard for checking and collecting 
 - **Bot controls:** Start, pause, or stop scheduled checks, restart the bot, review recent logs, and edit its schedule from Settings. Discord commands still work.
 - **Your workspace:** Move, resize, and pin panels, choose a theme, and log purchases and redemptions in a separate manual ledger. The dashboard does not submit transactions. In **Settings → Appearance → Typography**, set interface, balance, and timer fonts independently.
 
-The dashboard is optional and designed for private access. [Teach Mode](docs/teach-mode.md) is an optional widget for training reward-page recognition, replaying repairs, and teaching exact promotional popup closes.
+The dashboard is optional and designed for private access. [Teach & Learn](docs/teach-mode.md) is an optional widget for reviewing private screenshots, flagging screens with your own notes, tracking what reappears, and testing reward and popup rules.
 
 <p>
 <img src="https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54"/>

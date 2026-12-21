@@ -129,7 +129,7 @@ NATIVE_FC_SITE = "fortunewheelz"
 WHEELZ_FC_MOVEMENT_BASELINE = "_wheelz_fc_movement_baseline"
 BALANCE_FIELDS = {"recorded_balance": "balance", "recorded_redeemable": "redeemable"}
 CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
     "connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
 
@@ -1331,6 +1331,18 @@ class Dashboard:
                             self._json(403, {"error": "Request did not originate from this dashboard."})
                         else:
                             self._json(200, teach_store_for(dashboard._state_path).snapshot())
+                    elif self.path.startswith("/api/teach/visual?"):
+                        if not _live_view_from_dashboard(self.headers, dashboard._origin):
+                            self._json(403, {"error": "Request did not originate from this dashboard."})
+                        elif self.command != "GET":
+                            self._json(405, {"error": "Teach screenshots require GET."})
+                        else:
+                            match = re.fullmatch(r"/api/teach/visual\?capture_id=([a-f0-9]{32})", self.path)
+                            image = (teach_store_for(dashboard._state_path).visual(match[1]) if match else None)
+                            if image is None:
+                                self._json(404, {"error": "This screenshot is not available."})
+                            else:
+                                self._reply(200, image, "image/jpeg")
                     elif self.path == "/api/font-library":
                         self._json(200, catalog_payload())
                     elif font_slug := parse_font_path(self.path):

@@ -30,6 +30,9 @@
 !teach_popup.py
 !teach_popup_rules.py
 !teach_popup_runner.py
+!teach_annotations.py
+!teach_visual.py
+!teach_search.py
 !site_access.py
 !wallet_*.py
 
