@@ -23,7 +23,7 @@
   };
   const stages = {popup:'Popup', before:'Before claim', after:'After claim', locked:'Locked', unknown:'Unclear', finish:'Adapter finish'};
   const ui = {data: {}, site: '', snapshot: '', element: '', role: '', view: 'review', reviewSite: '', reviewFilter: 'open', reviewLimit: 10, popupSite: '', popupFilter: 'all', popupLimit: 10, learnSite: '', learnFilter: 'all', learnLimit:10,
-    visualConfirm: '', annotationDraft: null, deleteAnnotation: '', learnEdit: null, evidenceReview: '', closeSearchRevoke: '', confirmClaimSite: '',
+    visualConfirm: '', annotationDraft: null, deleteAnnotation: '', learnEdit: null, evidenceReview: '', closeSearchRevoke: '', confirmClaimSite: '', policySite:'', policyConfirm:null,
     popupReview: '', confirmPopup: null, revokePopup: '', loaded: false, busy: false, confirmRepair: '', confirmRollback: false, confirmReset: false};
 
   const node = (tag, text = '', attrs = {}) => {
@@ -131,7 +131,7 @@
       const result = await request(payload);
       ui.data = result.state || (Array.isArray(result.sites) ? result : await request());
       if (!payload) {
-        ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false; ui.confirmClaimSite = '';
+        ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false; ui.confirmClaimSite = ''; ui.policyConfirm = null;
         clearPopupInteraction();
         ui.visualConfirm = '';
         clearImageAsset();
@@ -151,6 +151,142 @@
     return saved;
   }
   const operation = (action, extra = {}) => ({action, site: ui.site, ...extra});
+  const adapterModes = {
+    adapter_only:'Adapter only',
+    adapter_with_teach:'Adapter + approved Teach actions',
+    inherit:'Inherit global policy',
+  };
+  const fallbackCoverageModes = {
+    live:'Live fallback supported', preview:'Preview only', manual_only:'Manual review only',
+    unavailable:'No verified automatic adapter',
+  };
+  const getAdapterPolicy = () => ui.data.adapter_policy;
+  const storedAdapterMode = site => {
+    const mode = getAdapterPolicy()?.sites?.[site];
+    return Object.hasOwn(adapterModes,mode) ? mode : 'inherit';
+  };
+  const canUseTeach = site => {
+    const policy = getAdapterPolicy();
+    return !policy || policy.default === 'adapter_with_teach' && storedAdapterMode(site) !== 'adapter_only';
+  };
+  const adapterOnlyExplanation = site => {
+    const policy = getAdapterPolicy();
+    if (!policy) return '';
+    return policy.default !== 'adapter_with_teach'
+      ? 'Global Adapter only blocks all taught Collect and popup actions, even when a site allows them.'
+      : storedAdapterMode(site) === 'adapter_only'
+        ? 'This site uses Adapter only. Taught Collect and popup actions are blocked here.'
+        : '';
+  };
+
+  const canApproveTeach = site => canUseTeach(site) && ui.data.capture_enabled !== false;
+  const newActionBlock = site => adapterOnlyExplanation(site) || 'Enable captures before authorizing a new Teach action.';
+
+  function renderAdapterPolicy(sites) {
+    const policy = getAdapterPolicy();
+    if (!policy) return;
+    const box = card();
+    box.classList.add('teach-policy-card');
+    box.setAttribute('role','group');
+    box.setAttribute('aria-label','Adapter policy');
+    box.append(node('strong','Adapter policy'));
+    box.append(note('Use Adapter only to keep normal adapter behavior and block all taught Collect and popup actions. Captures, labels, replay, and Review still work in both modes.'));
+    const defaultMode = policy.default === 'adapter_with_teach' ? 'adapter_with_teach' : 'adapter_only';
+    const pending = ui.policyConfirm;
+    const options = [['adapter_only',adapterModes.adapter_only],['adapter_with_teach',adapterModes.adapter_with_teach]];
+    const form = node('div','',{class:'teach-selects'});
+    const globalLabel = node('label','Global adapter policy',{for:'teach-policy-global'});
+    const global = node('select','',{id:'teach-policy-global','aria-label':'Global adapter policy'});
+    selectRows(global,options,pending?.scope === 'global' ? pending.mode : defaultMode);
+    if (pending) global.disabled = true;
+    globalLabel.append(global); form.append(globalLabel);
+    const globalActions = actionGroup();
+    const globalSave = button('Save global adapter policy',() => {
+      if (global.value === defaultMode || !Object.hasOwn(adapterModes,global.value) || ui.busy || pending) return;
+      if (global.value === 'adapter_with_teach') {
+        ui.policyConfirm = {action:'set_adapter_policy',scope:'global',mode:global.value};
+        render(); $('policy-confirm')?.focus({preventScroll:true});
+      } else {
+        submit({action:'set_adapter_policy',scope:'global',mode:global.value}, 'Adapter only is now the master policy.');
+      }
+    },true,'policy-save-global');
+    global.addEventListener('change',() => { globalSave.disabled = ui.busy || !!pending || global.value === defaultMode; });
+    globalActions.append(globalSave);
+    box.append(form,note('Current global policy: ' + adapterModes[defaultMode] + '.'
+      + (defaultMode === 'adapter_only' ? ' This is a master veto, regardless of site settings.' : ' Individual sites can still choose Adapter only.')),globalActions);
+
+    if (sites.length) {
+      const savedSite = sites.some(site => site.id === ui.policySite) ? ui.policySite : '';
+      const selected = sites.some(site => site.id === ui.site) ? ui.site : '';
+      const siteId = savedSite || selected || sites[0].id;
+      const current = sites.find(site => site.id === siteId);
+      const stored = storedAdapterMode(siteId);
+      const siteForm = node('div','',{class:'teach-selects teach-site-policy'});
+      const siteLabel = node('label','Policy site',{for:'teach-policy-site'});
+      const site = node('select','',{id:'teach-policy-site','aria-label':'Policy site'});
+      selectRows(site,sites.map(entry => [entry.id,siteName(entry)]),siteId);
+      if (pending) site.disabled = true;
+      site.addEventListener('change',() => {
+        ui.policySite = site.value; ui.policyConfirm = null; render(); $('policy-site')?.focus({preventScroll:true});
+      });
+      siteLabel.append(site);
+      const modeLabel = node('label','This site’s adapter policy',{for:'teach-policy-mode'});
+      const mode = node('select','',{id:'teach-policy-mode','aria-label':'Site adapter policy'});
+      selectRows(mode,[['inherit',adapterModes.inherit],...options],pending?.scope === 'site' ? pending.mode : stored);
+      if (pending) mode.disabled = true;
+      modeLabel.append(mode);
+      siteForm.append(siteLabel,modeLabel);
+      const siteActions = actionGroup();
+      const siteSave = button('Save site adapter policy',() => {
+        if (mode.value === stored || !Object.hasOwn(adapterModes,mode.value) || ui.busy || pending) return;
+        const payload = {action:'set_adapter_policy',scope:'site',site:siteId,mode:mode.value};
+        ui.policySite = siteId;
+        if (mode.value === 'adapter_with_teach' || mode.value === 'inherit' && defaultMode === 'adapter_with_teach' && stored === 'adapter_only') {
+          ui.policyConfirm = payload; render(); $('policy-confirm')?.focus({preventScroll:true});
+        } else {
+          submit(payload, 'Site adapter policy saved.');
+        }
+      },true,'policy-save-site');
+      mode.addEventListener('change',() => { siteSave.disabled = ui.busy || !!pending || mode.value === stored; });
+      siteActions.append(siteSave);
+      box.append(siteForm,note('Effective for ' + siteName(current) + ': '
+        + (canUseTeach(siteId) ? adapterModes.adapter_with_teach : adapterModes.adapter_only) + '.'));
+      const coverage = ui.data.live_claim_fallback?.coverage?.[siteId];
+      if (coverage?.mode) {
+        box.append(note((fallbackCoverageModes[coverage.mode] || displayKey(coverage.mode)) + (text(coverage.reason) ? ' · ' + coverage.reason : '')));
+      } else if (Array.isArray(ui.data.live_claim_fallback?.eligible_sites)) {
+        box.append(note(ui.data.live_claim_fallback.eligible_sites.includes(siteId)
+          ? 'Live Collect fallback supported when its separate safety checks and approval pass.'
+          : 'No live Collect fallback is available for this site right now.'));
+      }
+      box.append(siteActions);
+    }
+    if (pending) {
+      const change = actionGroup();
+      const heldByMaster = pending.scope === 'site' && defaultMode === 'adapter_only';
+      box.append(note(heldByMaster
+        ? 'This saves the site preference only. Global Adapter only will still block every taught action for this site.'
+        : 'This policy lets separately approved Teach actions run when their own safety checks pass. It does not approve a Collect click, popup dismissal, or new live run.'));
+      change.append(button('Confirm adapter policy change', () => {
+        ui.policyConfirm = null;
+        submit(pending,'Adapter policy saved.');
+      },false,'policy-confirm'));
+      change.append(button('Cancel policy change',() => {
+        ui.policyConfirm = null; render(); $(pending.scope === 'global' ? 'policy-global' : 'policy-mode')?.focus({preventScroll:true});
+      }));
+      box.append(change);
+    }
+    panel.append(box);
+  }
+
+  function showAdapterPolicy(site) {
+    ui.policySite = site;
+    ui.policyConfirm = null;
+    ui.view = 'review';
+    render();
+    $('policy-global')?.focus();
+  }
+
 
   const markCategories = {
     popup_noise:'Popup noise', useful:'Useful context', claim_control:'Collect / Claim control',
@@ -288,6 +424,8 @@
     const chosenFlag = flags.find(flag => flag.id === ui.evidenceReview);
     const futureFlag = [chosenFlag,...flags].find(flag => flag && popupMayDecide(flag));
     const canSearchClose = row.can_search_close === true && !!text(row.dialog_title).trim();
+    const actionAllowed = canApproveTeach(ui.site);
+    if (!actionAllowed) { draft.searchClose = false; draft.confirmSearchClose = false; }
     const pendingSearch = rows(ui.data.close_searches).find(search => search.site === ui.site
       && search.observation_id === row.id && ['active','reserved'].includes(search.status));
     if (chosenFlag) {
@@ -326,7 +464,7 @@
       const allowLabel = node('label','Find and close this popup next run',{class:'teach-checkbox',for:'teach-next-close'});
       const allow = node('input','',{type:'checkbox',id:'teach-next-close'});
       allow.checked = draft.searchClose;
-      allow.disabled = ui.busy || !!pendingSearch || draft.confirmSearchClose;
+      allow.disabled = ui.busy || !actionAllowed || !!pendingSearch || draft.confirmSearchClose;
       allow.addEventListener('change',() => {
         draft.searchClose = allow.checked;
         if (allow.checked && !category.value && !flagNote.value.trim()) category.value = 'popup_noise';
@@ -335,6 +473,7 @@
       allowLabel.prepend(allow);
       future.append(node('strong','Future action (optional)'),allowLabel);
       future.append(note('Named popup: ' + row.dialog_title + '. A later run may close it only if it finds one verified, harmless Close on the exact matching screen. No purchase, play, verification, or generic click is allowed.'));
+      if (!actionAllowed) future.append(note(newActionBlock(ui.site)));
       if (pendingSearch) future.append(note('A future close search is already queued for this capture. Manage it in Learn.'));
       formBox.append(future);
     }
@@ -379,7 +518,7 @@
     }
     const pinStatus = note('');
     pinStatus.setAttribute('role','status');
-    const maySearch = () => canSearchClose && !pendingSearch && draft.searchClose;
+    const maySearch = () => actionAllowed && canSearchClose && !pendingSearch && draft.searchClose;
     const save = button(draft.confirmSearchClose ? 'Confirm next-run search' : draft.id ? 'Save flag changes' : 'Save flag', async () => {
       const pin = position();
       if (pin === undefined || (!selectedCategory() && !flagNote.value.trim()) || ui.busy) return;
@@ -625,6 +764,7 @@
       const label = popupStatus[search.status] || displayKey(search.status);
       item.append(node('strong',text(search.title) || 'Named popup'));
       item.append(note(siteName(current) + (label ? ' · ' + label : '')));
+      if (!canUseTeach(search.site) && ['active','reserved'].includes(search.status)) item.append(note(adapterOnlyExplanation(search.site)));
       if (search.last_result) {
         item.append(note('Last result: ' + (search.last_result === 'no_verified_close'
           ? 'No unique verified Close found. Nothing was clicked.' : popupResults[search.last_result] || displayKey(search.last_result))));
@@ -860,7 +1000,7 @@
 
   const claimFallbackStatuses = {
     active:'Enabled for one attempt', held:'Held for review', stale:'Needs fresh replay and approval',
-    used:'Used — claim verified', paused:'Paused while capture is off', disabled:'Disabled', reserved:'Attempt in progress',
+    used:'Used — claim verified', paused:'Paused', disabled:'Disabled', reserved:'Attempt in progress',
   };
   const claimFallbackResults = {
     claimed:'The fallback claim was verified.', unverified:'A click may have been sent, but the claim was not verified.',
@@ -883,7 +1023,17 @@
     const readiness = settings.readiness?.[ui.site];
     const status = Object.hasOwn(claimFallbackStatuses,enrollment?.status) ? enrollment.status : '';
     const label = siteName(currentSite);
+    const modeAllows = canUseTeach(ui.site);
     box.append(node('p',(label ? label + ' · ' : '') + (claimFallbackStatuses[status] || 'Not enabled'),{class:'teach-fallback-status'}));
+    if (getAdapterPolicy()) {
+      box.append(note('Effective policy: ' + (modeAllows ? adapterModes.adapter_with_teach : adapterModes.adapter_only) + '.'));
+      if (!modeAllows) box.append(note(adapterOnlyExplanation(ui.site)));
+      box.append(button('Manage adapter policy',() => showAdapterPolicy(ui.site)));
+    }
+    const coverage = settings.coverage?.[ui.site];
+    if (coverage?.mode) {
+      box.append(note((fallbackCoverageModes[coverage.mode] || displayKey(coverage.mode)) + (text(coverage.reason) ? ' · ' + coverage.reason : '')));
+    }
     if (!eligible && !status) {
       const choices = siteRows().filter(site => settings.eligible_sites.includes(site.id)).map(siteName);
       box.append(note(choices.length ? 'This site is not supported. Available for: ' + choices.join(', ') + '.' : 'No sites currently support this live fallback.'));
@@ -895,13 +1045,13 @@
     if (text(readiness?.reason)) box.append(note(readiness.reason));
     if (status === 'held') box.append(note('Check the site yourself. A held attempt will not click again or re-arm itself.'));
     if (status === 'reserved') box.append(note('One attempt is already in progress. No second click or new approval is available while the outcome is unknown.'));
-    if (status === 'paused') box.append(note('The fallback cannot act while capture is off. Disable it to cancel the existing one-use approval.'));
+    if (status === 'paused') box.append(note((modeAllows ? 'The fallback cannot act while capture is off.' : 'The fallback cannot act while Adapter only is effective.') + ' Disable it to cancel the existing one-use approval.'));
     if (status === 'stale') box.append(note('The trained profile changed or the approval expired. Replay the current examples and approve again before it can run.'));
     if (status === 'used') box.append(note('That one-use approval is spent. To allow a future fallback, confirm a new one-use approval.'));
     const lastResult = text(enrollment?.last_result) || text(enrollment?.last_result?.status);
     if (lastResult) box.append(note('Last result: ' + (claimFallbackResults[lastResult] || displayKey(lastResult))));
     const actions = actionGroup();
-    const canEnable = eligible && readiness?.ready === true && ['', 'used', 'disabled', 'stale'].includes(status);
+    const canEnable = canApproveTeach(ui.site) && eligible && readiness?.ready === true && ['', 'used', 'disabled', 'stale'].includes(status);
     const site = ui.site;
     if (['active','paused','stale'].includes(status)) {
       actions.append(button('Disable fallback', () => {
@@ -1101,7 +1251,9 @@
   function popupFlagControls(review) {
     if (!popupMayDecide(review)) return null;
     const section = node('div','',{class:'teach-popup-choice'});
+    const actionAllowed = canApproveTeach(review.site);
     section.append(popupDetails(review.popup));
+    if (!actionAllowed) section.append(note(newActionBlock(review.site)));
     const choose = actionGroup();
     if (ui.popupReview !== review.id) {
       choose.append(button('Choose popup action', () => {
@@ -1110,7 +1262,7 @@
         render();
         $('popup-choice-close_once')?.focus({preventScroll:true});
       }));
-    } else if (ui.confirmPopup?.reviewId === review.id) {
+    } else if (actionAllowed && ui.confirmPopup?.reviewId === review.id) {
       const {decision} = ui.confirmPopup;
       const choice = popupChoices[decision];
       section.append(note(choice.guidance + ' Capture must be enabled. This permits only the close button, never buying, spinning, playing, or bypassing a protected screen.'));
@@ -1129,6 +1281,7 @@
       for (const [decision, choice] of Object.entries(popupChoices)) {
         const option = button(choice.label, async () => {
           if (decision === 'close_once' || decision === 'close_always') {
+            if (!canApproveTeach(review.site)) return;
             ui.confirmPopup = {reviewId:review.id,decision};
             render();
             $('popup-confirm')?.focus({preventScroll:true});
@@ -1137,7 +1290,7 @@
           clearPopupInteraction();
           await submit({action:'judge_popup',site:review.site,review_id:review.id,decision}, choice.guidance);
           if (document.activeElement === document.body) $('review-status')?.focus({preventScroll:true});
-        }, false, 'popup-choice-' + decision);
+        }, !actionAllowed && (decision === 'close_once' || decision === 'close_always'), 'popup-choice-' + decision);
         option.title = choice.guidance;
         choose.append(option);
       }
@@ -1183,6 +1336,7 @@
       item.append(heading);
       if (validPopup(rule.popup)) item.append(popupDetails(rule.popup));
       item.append(node('p','Status: ' + (popupStatus[rule.status] || displayKey(rule.status) || 'Unknown')));
+      if (!canUseTeach(rule.site) && (rule.decision === 'close_once' || rule.decision === 'close_always') && ['active','reserved'].includes(rule.status)) item.append(note(adapterOnlyExplanation(rule.site)));
       const result = text(rule.last_result) || text(rule.last_result?.message) || text(rule.last_result?.status);
       if (result) item.append(note('Last result: ' + (popupResults[result] || result)));
       if (rule.status === 'held') item.append(note('This rule won’t run again without a fresh verified popup and a new decision.'));
@@ -1237,6 +1391,7 @@
   }
 
   function renderReviews(sites) {
+    renderAdapterPolicy(sites);
     panel.append(note('Unclear or unexpected results are flagged here. Acknowledging a flag marks it reviewed; it does not approve a rule, retry a claim, or authorize a click.'));
     const records = rows(ui.data.review).filter(row => text(row.id) && text(row.site) && sites.some(site => site.id === row.site));
     const openCount = records.filter(row => !row.acknowledged).length;
@@ -1459,7 +1614,7 @@
     render();
   });
   for (const view of tile.querySelectorAll('[data-teach-view]')) view.addEventListener('click', () => {
-    ui.visualConfirm = ''; ui.deleteAnnotation = ''; ui.learnEdit = null; ui.closeSearchRevoke = '';
+    ui.visualConfirm = ''; ui.deleteAnnotation = ''; ui.learnEdit = null; ui.closeSearchRevoke = ''; ui.policyConfirm = null;
     ui.view = view.dataset.teachView; ui.confirmClaimSite = ''; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false; clearPopupInteraction(); render();
   });
   $('refresh').addEventListener('click', () => submit());

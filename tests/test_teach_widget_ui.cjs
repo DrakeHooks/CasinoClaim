@@ -67,6 +67,13 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
       writes.push(payload);
       switch (payload.action) {
         case 'capture': teach.capture_enabled = payload.enabled; break;
+        case 'set_adapter_policy': {
+          if (payload.scope === 'global') teach.adapter_policy.default = payload.mode;
+          else if (payload.scope === 'site' && payload.mode === 'inherit') delete teach.adapter_policy.sites[payload.site];
+          else if (payload.scope === 'site') teach.adapter_policy.sites[payload.site] = payload.mode;
+          else return json({error:'Unexpected adapter policy scope'},400);
+          break;
+        }
         case 'set_claim_fallback': {
           const settings = teach.live_claim_fallback;
           if (!settings.eligible_sites.includes(payload.site)
@@ -552,6 +559,71 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await fallback.getByText('Reel Zappy · Needs fresh replay and approval',{exact:true}).waitFor();
     assert.equal(await enableFallback.isEnabled(),false);
     assert.equal(writes.filter(row=>row.action==='set_claim_fallback').length,2);
+
+    teach.adapter_policy = {default:'adapter_only',sites:{reelzappy:'adapter_with_teach'}};
+    teach.live_claim_fallback.readiness.reelzappy = {ready:true,reason:'Exact eligible replay verified.'};
+    teach.live_claim_fallback.coverage = {reelzappy:{mode:'live',reason:'Guarded live fallback.'},
+      testmanual:{mode:'manual_only',reason:'No verified automatic action.'}};
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await fallback.getByText('Effective policy: Adapter only.',{exact:true}).waitFor();
+    assert.equal(await enableFallback.isEnabled(),false);
+    teach.live_claim_fallback.enrollments.reelzappy = {status:'paused'};
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await fallback.getByText('The fallback cannot act while Adapter only is effective.',{exact:false}).waitFor();
+    assert.equal(await fallback.getByRole('button',{name:'Disable fallback'}).isEnabled(),true);
+    await fallback.getByRole('button',{name:'Manage adapter policy'}).click();
+    const policy = widget.getByRole('group',{name:'Adapter policy',exact:true});
+    await policy.getByText('Effective for Reel Zappy: Adapter only.',{exact:true}).waitFor();
+    assert.equal(await policy.getByLabel('Site adapter policy',{exact:true}).inputValue(),'adapter_with_teach');
+    await policy.getByLabel('Policy site',{exact:true}).selectOption('testmanual');
+    await policy.getByText('Manual review only · No verified automatic action.',{exact:true}).waitFor();
+    await policy.getByLabel('Policy site',{exact:true}).selectOption('reelzappy');
+
+    await policy.getByLabel('Global adapter policy',{exact:true}).selectOption('adapter_with_teach');
+    await policy.getByRole('button',{name:'Save global adapter policy'}).click();
+    assert.equal(writes.some(row=>row.action==='set_adapter_policy'),false);
+    await policy.getByText(/does not approve a Collect click/).waitFor();
+    await policy.getByRole('button',{name:'Confirm adapter policy change'}).click();
+    await policy.getByText('Effective for Reel Zappy: Adapter + approved Teach actions.',{exact:true}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'set_adapter_policy',scope:'global',mode:'adapter_with_teach'});
+    assert.equal(writes.filter(row=>row.action==='set_claim_fallback').length,2);
+
+    await policy.getByLabel('Site adapter policy',{exact:true}).selectOption('adapter_only');
+    await policy.getByRole('button',{name:'Save site adapter policy'}).click();
+    await policy.getByText('Effective for Reel Zappy: Adapter only.',{exact:true}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'set_adapter_policy',scope:'site',site:'reelzappy',mode:'adapter_only'});
+    await policy.getByLabel('Site adapter policy',{exact:true}).selectOption('inherit');
+    await policy.getByRole('button',{name:'Save site adapter policy'}).click();
+    assert.equal(writes.at(-1).mode,'adapter_only');
+    await policy.getByRole('button',{name:'Confirm adapter policy change'}).click();
+    await policy.getByText('Effective for Reel Zappy: Adapter + approved Teach actions.',{exact:true}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'set_adapter_policy',scope:'site',site:'reelzappy',mode:'inherit'});
+
+    await policy.getByLabel('Global adapter policy',{exact:true}).selectOption('adapter_only');
+    await policy.getByRole('button',{name:'Save global adapter policy'}).click();
+    await policy.getByText(/This is a master veto/).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'set_adapter_policy',scope:'global',mode:'adapter_only'});
+    await policy.getByLabel('Site adapter policy',{exact:true}).selectOption('adapter_with_teach');
+    await policy.getByRole('button',{name:'Save site adapter policy'}).click();
+    await policy.getByText(/This saves the site preference only/).waitFor();
+    await policy.getByRole('button',{name:'Confirm adapter policy change'}).click();
+    await policy.getByText('Effective for Reel Zappy: Adapter only.',{exact:true}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'set_adapter_policy',scope:'site',site:'reelzappy',mode:'adapter_with_teach'});
+
+    const pinnedModal = withReason('Verified but not decided.');
+    await pinnedModal.getByRole('button',{name:'Choose popup action'}).click();
+    assert.equal(await pinnedModal.getByRole('button',{name:'Close once',exact:true}).isEnabled(),false);
+    assert.equal(await pinnedModal.getByRole('button',{name:'Always close exact match',exact:true}).isEnabled(),false);
+    assert.equal(await pinnedModal.getByRole('button',{name:'Leave for review',exact:true}).isEnabled(),true);
+
+    await widget.getByRole('button',{name:'Capture evidence',exact:true}).click();
+    await widget.getByLabel('Capture',{exact:true}).selectOption('observed-1');
+    assert.equal(await widget.getByRole('checkbox',{name:'Find and close this popup next run'}).isEnabled(),false);
+    await widget.getByLabel('Flag note',{exact:true}).fill('Passive note while using the adapter alone.');
+    await widget.getByRole('button',{name:'Save flag',exact:true}).click();
+    await widget.getByText('Passive note while using the adapter alone.',{exact:true}).waitFor();
+    assert.equal(writes.at(-1).action,'save_annotation');
+    assert.equal(Object.hasOwn(writes.at(-1),'future_action'),false);
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));

@@ -180,6 +180,83 @@ async def _report_daily_outcome(channel, driver, status, view):
         await channel.send(f"Next Cashoomo Bonus Available in: {countdown}")
 
 
+# Live Teach fallback requires both legacy sign-in indicators, visibly on
+# the exact reward-capable route. No account values or input values are read.
+_TEACH_SIGNED_IN = r"""
+if(location.protocol!=='https:' || (location.port && location.port!=='443') ||
+   !['cashoomo.com','www.cashoomo.com'].includes(location.hostname) ||
+   !/^\/(?:(?:en|es)(?:-[a-z]{2})?\/)?(?:main\/?)?$/i.test(location.pathname)) return false;
+const shown=e=>e.getClientRects().length && !e.closest('[hidden],[inert],[aria-hidden="true"]') &&
+   getComputedStyle(e).visibility==='visible' &&
+   (!e.checkVisibility || e.checkVisibility({opacityProperty:true,visibilityProperty:true}));
+const seen=s=>[...document.querySelectorAll(s)].slice(0,40).some(shown);
+return seen('.coins__toggler') && seen('button.btn-deposit') &&
+    !seen('input[type=password],input[autocomplete="one-time-code"],[data-event_name="Submit Login"]');
+"""
+
+
+# Recheck the scanner's receipt contract rather than treating a new string
+# (including a generic confirmation toast or wallet status) as a claim.
+_TEACH_EXPLICIT_RECEIPT = re.compile(
+    r"(?:(?:you(?: have|['’]ve)? |successfully )?(?:claimed|collected) (?:your |the )?daily (?:bonus|reward)"
+    r"|(?:your )?daily (?:bonus|reward)(?: has been| was)? (?:claimed|collected)(?: successfully)?"
+    r"|(?:bono|recompensa) diari[oa] reclam(o|ad[oa])(?: con éxito)?)[.!]?",
+    re.I,
+)
+
+
+def _teach_receipt_probe(driver):
+    """Only a uniquely recognized, explicit daily receipt may confirm Collect."""
+    try:
+        if driver.execute_script(_TEACH_SIGNED_IN) is not True:
+            return None
+        view = _daily_view(driver)
+        if view.get("state") in {"blocked", "login", "unknown", "ambiguous"}:
+            return None
+        receipts = view.get("receipts")
+        if not isinstance(receipts, list):
+            return None
+        if not receipts:
+            return False
+        # `_daily_view` accepts only exact Cashoomo daily-receipt text here,
+        # not an already-claimed indicator, countdown, generic toast or wallet.
+        if len(receipts) != 1 or not isinstance(receipts[0], str):
+            return None
+        return True if _TEACH_EXPLICIT_RECEIPT.fullmatch(receipts[0]) else None
+    except Exception:
+        return None
+
+
+def _teach_missing_collect(view):
+    return (
+        view.get("state") == "pending" and view.get("dailyPanel") is True
+        and view.get("receipts") == [] and not view.get("countdown")
+        and not view.get("claimConfirmed") and view.get("element") is None
+    )
+
+
+def _teach_after_no_dispatch(driver):
+    """Called only after an existing daily panel, never after a widget or Collect click."""
+    try:
+        from teach_capture import _capture_store
+        from teach_hooks import current_adapter_run
+        run = current_adapter_run("cashoomo", driver)
+        store = _capture_store("cashoomo") if run else None
+        if store is None or store.claim_fallback_profile("cashoomo", run) is None:
+            return None
+        fresh = _daily_view(driver)
+        if not _teach_missing_collect(fresh) or _teach_receipt_probe(driver) is not False:
+            return None
+        from teach_claim_fallback import fallback_collect
+    except Exception:
+        return None
+    try:
+        result = fallback_collect(driver, "cashoomo", verify_receipt=lambda: _teach_receipt_probe(driver))
+    except Exception:
+        return "unverified"  # Never let an unclear outcome fall through to another action.
+    return result if result in (None, "claimed") else "unverified"
+
+
 async def claim_cashoomo_bonus(ctx, driver, channel):
     # Preserve an already-open or hydrating daily panel, including the
     # role-less calendar that can appear on the lobby immediately after login.
@@ -251,5 +328,13 @@ async def claim_cashoomo_bonus(ctx, driver, channel):
             await _report_daily_outcome(channel, driver, "unverified", after)
             return  # At most one native Claim Reward click per run.
         await asyncio.sleep(0.35)
+    # A Cashoomo widget usually opens a panel, but its behavior can change.
+    # If it was clicked, do not assume that no reward action was dispatched.
+    # The legacy Collect branch above always returns, even on ambiguity.
+    if not opened and _teach_missing_collect(view):
+        result = _teach_after_no_dispatch(driver)
+        if result is not None:
+            await _report_daily_outcome(channel, driver, result, view)
+            return
     status = "unavailable" if view.get("state") == "widget" and _daily_countdown(view) else "unverified"
     await _report_daily_outcome(channel, driver, status, view)

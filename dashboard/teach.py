@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from claim_engine import KINDS, STATES, propose_alias, replay, validate_profile, validate_rule
 from claim_worker import AttemptLedger, run_evaluation
+import teach_adapter_policy
 import teach_annotations
 import teach_claim_fallback
 import teach_visual
@@ -69,7 +70,7 @@ def store_for(state_path):
 
 
 def _blank():
-    return {"version": 1, "capture_enabled": False, "visual_enabled": False, "annotations": {}, "close_searches": {}, "claim_fallbacks": {}, "profiles": {},
+    return {"version": 1, "capture_enabled": False, "visual_enabled": False, "annotations": {}, "close_searches": {}, "claim_fallbacks": {}, "adapter_policy": teach_adapter_policy.initial(), "profiles": {},
             "observations": {}, "fixtures": {}, "suggestions": {}, "reports": {}, "history": {}, "review": {}, "popup_rules": {}}
 
 
@@ -91,10 +92,12 @@ def _load(path):
             data.setdefault("annotations", {})
             data.setdefault("close_searches", {})
             data.setdefault("claim_fallbacks", {})
+            data.setdefault("adapter_policy", teach_adapter_policy.initial(data))
         migrate_review = isinstance(data, dict) and "review" not in data
         if migrate_review:
             data["review"] = {}
         if (not isinstance(data, dict) or data.get("version") != 1 or
+                not teach_adapter_policy.valid(data.get("adapter_policy")) or
                 type(data.get("capture_enabled")) is not bool or type(data.get("visual_enabled")) is not bool or
                 any(not isinstance(data.get(k), dict) for k,v in baseline.items() if isinstance(v,dict))):
             raise ValueError
@@ -187,6 +190,7 @@ class TeachStore:
             return copy.deepcopy({
                 "mode": "shadow",
                 "capture_enabled": self.capture_enabled,
+                "adapter_policy": data["adapter_policy"],
                 "visual_enabled": data["visual_enabled"],
                 "annotations": notes,
                 "storage_error": self._error,
@@ -253,6 +257,19 @@ class TeachStore:
         except (ValueError,OSError):
             return False
 
+    def teach_actions_allowed(self,site):
+        return self.capture_enabled and teach_adapter_policy.allows(self._data,site)
+
+    def popup_dispatch_allowed(self,site,decision_id,token,*,search=False):
+        if not self.teach_actions_allowed(site):
+            return False
+        if search:
+            row=self._data["close_searches"].get(decision_id)
+        else:
+            row=next((rule for rule in self._data["popup_rules"].get(site,{}).values()
+                      if rule["id"]==decision_id),None)
+        return bool(row and row["site"]==site and row["status"]=="reserved" and row.get("token")==token)
+
     def get_popup_rule(self, site, key):
         # Reads from the atomic in-memory snapshot; never exposes the reservation token.
         row = self._data.get("popup_rules", {}).get(site, {}).get(key)
@@ -266,7 +283,7 @@ class TeachStore:
         if not self._lock.acquire(blocking=False):
             return None
         try:
-            if not self.capture_enabled or (site,key) in self._transient_popup_holds:
+            if not self.teach_actions_allowed(site) or (site,key) in self._transient_popup_holds:
                 return None
             data = copy.deepcopy(self._data)
             token = reserve_popup(data, site, key, decision_id, run)
@@ -285,11 +302,11 @@ class TeachStore:
             return done
 
     def has_close_search(self, site, run):
-        return self.capture_enabled and teach_search.pending(self._data,site,run)
+        return self.teach_actions_allowed(site) and teach_search.pending(self._data,site,run)
 
     def match_close_search(self, site, observed, popup, run, *, superseded=False):
         with self._lock:
-            if not self.capture_enabled:
+            if not self.teach_actions_allowed(site):
                 return None
             row,key = teach_search.match(self._data,site,observed,popup,run)
             if not row:
@@ -301,7 +318,7 @@ class TeachStore:
         if not self._lock.acquire(blocking=False):
             return None
         try:
-            if not self.capture_enabled or self._search_seen.get((site,run,decision_id)) != (key,False):
+            if not self.teach_actions_allowed(site) or self._search_seen.get((site,run,decision_id)) != (key,False):
                 return None
             # A previously explicit popup decision, including Keep, wins.
             if self._data["popup_rules"].get(site,{}).get(key):
@@ -340,7 +357,7 @@ class TeachStore:
             changed = False
             for ident,key,superseded in entries:
                 del self._search_seen[(site,run,ident)]
-                if not self.capture_enabled:
+                if not self.teach_actions_allowed(site):
                     continue
                 reason = "existing_decision" if superseded else (
                     "close_not_sent" if key else "no_verified_close")
@@ -360,7 +377,7 @@ class TeachStore:
         return self._fallback_ledger
 
     def claim_fallback_profile(self, site, run):
-        if not self.capture_enabled or site not in teach_claim_fallback.ELIGIBLE:
+        if not self.teach_actions_allowed(site) or site not in teach_claim_fallback.ELIGIBLE:
             return None
         return teach_claim_fallback.current(self._data,site,run)
 
@@ -389,7 +406,7 @@ class TeachStore:
             self._lock.release()
 
     def claim_fallback_dispatch_allowed(self,site,token):
-        return self.capture_enabled and teach_claim_fallback.dispatch_valid(self._data,site,token)
+        return self.teach_actions_allowed(site) and teach_claim_fallback.dispatch_valid(self._data,site,token)
 
     def finish_claim_fallback(self,site,token,result):
         with self._lock:
@@ -430,7 +447,7 @@ class TeachStore:
                     return
                 data = copy.deepcopy(self._data)
                 rule = data["popup_rules"].get(site, {}).get(key)
-                if stage == "popup_candidate" and rule:
+                if stage == "popup_candidate" and rule and self.teach_actions_allowed(site):
                     if rule.get("run") == run or (rule["status"] == "active" and rule["decision"] != "review"):
                         return
                     if rule.get("last_flag_run") == run:
@@ -562,6 +579,13 @@ class TeachStore:
                 return {"message": ("Private screenshots enabled for new eligible captures."
                                     if body["enabled"] else "Screenshots disabled and retained images cleared."),
                         "state": self.snapshot()}
+            if action == "set_adapter_policy":
+                teach_adapter_policy.update(data,body)
+                self._commit(data)
+                self._search_seen = {key:value for key,value in self._search_seen.items()
+                                     if teach_adapter_policy.allows(data,key[0])}
+                return {"message":"Adapter mode saved. It does not start a run or approve any taught action.",
+                        "state":self.snapshot()}
             site = body.get("site")
             if not isinstance(site,str) or site not in SITES:
                 raise ValueError("Choose a supported Teach Mode site.")
@@ -579,6 +603,8 @@ class TeachStore:
                 if (set(body) - {"action","site","enabled","confirm"} or type(body.get("enabled")) is not bool
                         or (body["enabled"] and body.get("confirm") is not True)):
                     raise ValueError("Confirm one fallback for this taught free daily reward.")
+                if body["enabled"] and not self.teach_actions_allowed(site):
+                    raise ValueError("Switch this site to Adapter + Teach with captures on before approving a fallback.")
                 if body["enabled"] and site in teach_claim_fallback.ELIGIBLE:
                     try:
                         if self._claim_ledger().pending(site):
@@ -613,7 +639,7 @@ class TeachStore:
                               annotation_id=mark["id"])
                 if "future_action" in body or "confirm" in body:
                     if (body.get("future_action") != "search_close" or body.get("confirm") is not True
-                            or source is None or not self.capture_enabled):
+                            or source is None or not self.teach_actions_allowed(site)):
                         raise ValueError("Confirm the one-time Close search on a recent named popup while captures are enabled.")
                     teach_search.plan(data,site,source,mark["id"])
                     message = "Flag saved. A verified Close will be searched for on a later matching run."
@@ -648,6 +674,8 @@ class TeachStore:
                              and r.get("site")==site and r.get("kind")=="popup_candidate"), None)
                 if not flag or int(time.time()) - flag.get("last_seen",0)>7*86400:
                     raise ValueError("Capture the popup again before saving a decision.")
+                if body["decision"] in ("close_once","close_always") and not self.teach_actions_allowed(site):
+                    raise ValueError("Switch this site to Adapter + Teach with captures on before approving a Close.")
                 rule = decide_popup(data,site,flag.get("popup"),body["decision"])
                 flag["acknowledged"] = rule["decision"] != "review"
                 message = ("Close rule saved for the next exact matching run."

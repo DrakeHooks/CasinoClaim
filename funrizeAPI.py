@@ -23,7 +23,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
-from balance_gatherer import checkpoint_wallet, emit_casino_event, record_claim_countdown
+from balance_gatherer import _PAGE_GUARD, checkpoint_wallet, emit_casino_event, record_claim_countdown
 from casino_credentials import read_login
 from funrize_surfaces import FUNRIZE_SURFACE, pick_funrize_timer, pick_funrize_vanish_timer
 from site_access import ACCESS_DENIED, HUMAN_VERIFICATION, observe_site_access
@@ -445,6 +445,65 @@ async def _last_lock_probe(driver, channel, *, allow_navigation=True):
     return False
 
 
+_TEACH_RECEIPT_DOM = _PAGE_GUARD + r"""
+if (!signedIn || signedOut) return null;
+const first=(selector,cap)=>nodes(document,selector).slice(0,cap);
+const scope='dialog[open],[role="dialog"],[aria-modal="true"],[role="status"],[role="alert"],[class*="toast" i]';
+const allScopes=first(scope,81);
+if(allScopes.length>80) return null;
+const safeCopy=/\b(?:already|not|unable|failed|pending|will be|try again|pay|payment|buy|purchase|checkout|spin|bet|wager|google|facebook|social)\b|[$€£]/i;
+const explicit=/^(?:your )?daily (?:login )?(?:bonus|reward) (?:(?:has been|was|is) )?(?:successfully )?(?:claimed|collected)[.!]?$/i;
+const reverse=/^(?:you (?:have )?)?(?:successfully )?(?:claimed|collected) (?:your |the )?daily (?:login )?(?:bonus|reward)[.!]?$/i;
+const hits=allScopes.filter(el=>{
+    if(!visible(el)) return false;
+    const words=text(el), r=el.getBoundingClientRect();
+    if(!words || words.length>650 || safeCopy.test(words)) return false;
+    const found=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+    if(!found || !el.contains(found)) return false;
+    const lines=[words,...nodes(el,'h1,h2,h3,[role="heading"],p,[role="status"]').slice(0,30)
+        .filter(visible).map(text)];
+    return lines.some(line=>explicit.test(line)||reverse.test(line));
+});
+const unique=hits.filter(el=>!hits.some(other=>el!==other && el.contains(other)));
+return unique.length<=1 ? unique.map(()=> 'daily-receipt') : null;
+"""
+
+
+def _teach_receipt_probe(driver):
+    try:
+        observed = driver.execute_script(_TEACH_RECEIPT_DOM, "funrize.com")
+    except Exception:
+        return None
+    if not isinstance(observed, list):
+        return None
+    if not observed:
+        return False
+    return True if observed == ["daily-receipt"] else None
+
+
+def _teach_after_no_legacy_dispatch(driver):
+    try:
+        from teach_claim_fallback import fallback_available, fallback_collect
+        if not fallback_available(driver, "funrize"):
+            return None
+        if _reward_route(driver) not in {"promotions", "lobby", "daily-rewards", "rewards", "reward"}:
+            return None
+        if _surface(driver, "popup").get("state") != "daily":
+            return None
+        view = _surface(driver, "claim")
+        if (view.get("state") != "pending" or view.get("candidates") != 0
+                or view.get("receipts") != [] or _observe_locked_streak(driver)
+                or _teach_receipt_probe(driver) is not False):
+            return None
+    except Exception:
+        return None
+    try:
+        outcome = fallback_collect(driver, "funrize", verify_receipt=lambda: _teach_receipt_probe(driver))
+    except Exception:
+        return "unverified"
+    return outcome if outcome in (None, "claimed") else "unverified"
+
+
 async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
     """Try the daily control before treating a timer as the result."""
     if await _report_access_stop(driver, channel, before_navigation=True):
@@ -454,6 +513,7 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
     visited = _reward_route(driver) == "promotions"
     dismissed = set()
     pre_dispatch_retries = 0
+    possible_dispatch = False
     for attempt in range(48):
         route = _reward_route(driver)
         if visited or route != "off-site":
@@ -552,6 +612,9 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             deadline = deadline or _open_reward_deadline(driver)
             if await _report_access_stop(driver, channel):
                 return
+            # In some layouts Claim Now itself can collect the daily gift.
+            # Set this before either native call, even if WebDriver reports an error.
+            possible_dispatch = True
             try:
                 element.click()
             except _NOT_DISPATCHED:
@@ -572,6 +635,16 @@ async def _daily_flow(ctx, driver, channel, *, _allow_login=True):
             checkpoint_wallet("funrize", driver)
         await asyncio.sleep(0.35)
 
+    # Still on the authenticated daily panel. Do not navigate to seek a
+    # fallback or risk a second request after Claim Now / Collect.
+    if not possible_dispatch:
+        fallback = _teach_after_no_legacy_dispatch(driver)
+        if fallback == "claimed":
+            await _confirmed_collect(driver, channel, vanish=vanish, prior=popup_unlock)
+            return
+        if fallback == "unverified":
+            await _send_unverified(driver, channel)
+            return
     if await _last_lock_probe(driver, channel):
         return
     checkpoint_wallet("funrize", driver)

@@ -12,6 +12,7 @@ _VERIFIED_ALIASES = {
     "sportzino": ("www.sportzino.com",),
     "zula": ("zulacasino.com",),
     "jumbo": ("www.jumbo88.com",),
+    "cashoomo": ("www.cashoomo.com",),
 }
 # A game-named route can be a catalogued lobby. Only its exact path is
 # accepted, not game detail/launch URLs under it.
@@ -239,11 +240,11 @@ const visible = e => !!e && !!e.getClientRects().length &&
 const limited = (s,n=116) => String(s||'').replace(/\s+/g,' ').trim().slice(0,n+1);
 const protectedFields = 'input[autocomplete=one-time-code], iframe[title*=captcha i], #challenge-form';
 const paymentFields = 'input[autocomplete^=cc-], iframe[title*=payment i]';
-const dialogs = 'dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true],.modal,.popup,.rag-popup,.promo-modal,.app-dialog,[class$="-dialog"]';
+const dialogs = 'dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true],.modal,.popup,.rag-popup,.promo-modal,.app-dialog,[class$="-dialog"],.modal-daily-bonus,.modal-daily-bonus-claim,#daily_prize_popup';
 const headings = 'h1,h2,h3,h4,h5,h6,[role=heading]';
 const headingsOrTitle = headings + ', [class*="title" i]';
 const controls = 'button,[role=button]';
-const dailyPanels = '.daily-bonus,.daily-bonus-card,.daily-bonus-box-wrap,.daily-bonus-container,.coin-store-serial-daily-bonus,.coin-store-progressive-daily-bonus,[data-testid="new-daily-bonus"],[data-testid="daily-bonus-card"],[data-sentry-component="DailyBonusCard"],[data-sentry-component="DailyBonusBox"]';
+const dailyPanels = '.modal-daily-bonus,.modal-daily-bonus-claim,#daily_prize_popup,.daily-prize-card,[data-testid="daily-prize"],.daily-bonus,.daily-bonus-card,.daily-bonus-box-wrap,.daily-bonus-container,.coin-store-serial-daily-bonus,.coin-store-progressive-daily-bonus,[data-testid="new-daily-bonus"],[data-testid="daily-bonus-card"],[data-sentry-component="DailyBonusCard"],[data-sentry-component="DailyBonusBox"]';
 const dailyTitle = /^(?:(?:progressive|serial) )?daily (?:login )?(?:bonus|rewards?|prize)[!.]?$/i;
 const dailyHeading = panel => first(panel,headingsOrTitle+',div,span,p,strong,b,[aria-label]',90)
     .find(h=>!h.closest(controls+',a,form') && visible(h) && dailyTitle.test(cleanLabel(h)));

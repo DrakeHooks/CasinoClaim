@@ -25,6 +25,7 @@ def run_id(char="a"):
 def setup(tmp_path):
     store=TeachStore(tmp_path/"teach-mode.json")
     store.apply({"action":"capture","enabled":True})
+    store.apply({"action":"set_adapter_policy","scope":"global","mode":"adapter_with_teach"})
     store.record(SITE,"popup",OBS,run=run_id("b"))
     state=store.snapshot()
     capture=state["observations"][SITE][0]

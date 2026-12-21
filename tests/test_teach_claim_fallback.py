@@ -43,6 +43,7 @@ def record(store, raw):
 def store(tmp_path):
     s=TeachStore(tmp_path/"teach-mode.json")
     s.apply({"action":"capture","enabled":True})
+    s.apply({"action":"set_adapter_policy","scope":"global","mode":"adapter_with_teach"})
     ready=record(s,READY)
     negative=record(s,EMPTY)
     receipt=record(s,RECEIPT)
@@ -215,3 +216,19 @@ def test_generic_taught_receipt_cannot_override_unconfirmed_native_result(store)
          patch("teach_claim_fallback.sleep"):
         assert fallback_collect(browser,SITE,verify_receipt=lambda:False)=="unverified"
         assert browser.clicks==1
+
+
+def test_approved_claim_fallback_respects_global_and_site_veto(store):
+    run=enroll(store)
+    browser=Browser(store)
+    def policy(scope,mode,**other):
+        store.apply(dict(action="set_adapter_policy",scope=scope,mode=mode,**other))
+    policy("site","adapter_with_teach",site=SITE)
+    policy("global","adapter_only")
+    assert use(store,browser,run) is None and browser.native==0
+    assert store.snapshot()["live_claim_fallback"]["enrollments"][SITE]["status"]=="paused"
+    policy("global","adapter_with_teach")
+    policy("site","adapter_only",site=SITE)
+    assert use(store,browser,run) is None and browser.native==0
+    policy("site","inherit",site=SITE)
+    assert use(store,browser,run)=="claimed" and browser.clicks==1

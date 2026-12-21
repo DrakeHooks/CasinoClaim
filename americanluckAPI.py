@@ -31,7 +31,7 @@ from americanluck_dom import AMERICANLUCK_DOM
 from americanluck_evidence import Evidence, first_party
 from casino_credentials import read_login
 from seleniumbase import SB
-from balance_gatherer import balance_browser, checkpoint_wallet
+from balance_gatherer import _PAGE_GUARD, balance_browser, checkpoint_wallet
 from claim_state import accept_cookie_banner, reward_success_signatures, wait_for_daily_confirmation
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webelement import WebElement
@@ -349,6 +349,62 @@ def _sign_in(sb, username, password, evidence):
     return False
 
 
+_TEACH_RECEIPT_DOM = _PAGE_GUARD + r"""
+if (!signedIn || signedOut) return null;
+const first=(selector,cap)=>nodes(document,selector).slice(0,cap);
+const scope='dialog[open],[role="dialog"],[aria-modal="true"],[role="status"],[role="alert"],[class*="toast" i]';
+const allScopes=first(scope,81);
+if(allScopes.length>80) return null;
+const safeCopy=/\b(?:already|not|unable|failed|pending|will be|try again|pay|payment|buy|purchase|checkout|spin|bet|wager|google|facebook|social)\b|[$€£]/i;
+const explicit=/^(?:your )?daily (?:login )?(?:bonus|reward) (?:(?:has been|was|is) )?(?:successfully )?(?:claimed|collected)[.!]?$/i;
+const reverse=/^(?:you (?:have )?)?(?:successfully )?(?:claimed|collected) (?:your |the )?daily (?:login )?(?:bonus|reward)[.!]?$/i;
+const hits=allScopes.filter(el=>{
+    if(!visible(el)) return false;
+    const words=text(el), r=el.getBoundingClientRect();
+    if(!words || words.length>650 || safeCopy.test(words)) return false;
+    const found=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+    if(!found || !el.contains(found)) return false;
+    const lines=[words,...nodes(el,'h1,h2,h3,[role="heading"],p,[role="status"]').slice(0,30)
+        .filter(visible).map(text)];
+    return lines.some(line=>explicit.test(line)||reverse.test(line));
+});
+const unique=hits.filter(el=>!hits.some(other=>el!==other && el.contains(other)));
+return unique.length<=1 ? unique.map(()=> 'daily-receipt') : null;
+"""
+
+
+def _teach_receipt_probe(sb):
+    try:
+        observed = sb.execute_script(_TEACH_RECEIPT_DOM, "americanluck.com")
+    except Exception:
+        return None
+    if not isinstance(observed, list):
+        return None
+    if not observed:
+        return False
+    return True if observed == ["daily-receipt"] else None
+
+
+def _teach_after_no_legacy_dispatch(sb):
+    try:
+        from teach_claim_fallback import fallback_available, fallback_collect
+        if not fallback_available(sb, "americanluck"):
+            return None
+        page = _probe(sb, "navigate")
+        if (not isinstance(page, dict) or page.get("store") is not True
+                or page.get("popup") is not None or _probe(sb, "signed-in") is not True
+                or _daily_bonus_card(sb) is None or _appears_already_claimed(sb)
+                or _teach_receipt_probe(sb) is not False):
+            return None
+    except Exception:
+        return None
+    try:
+        outcome = fallback_collect(sb, "americanluck", verify_receipt=lambda: _teach_receipt_probe(sb))
+    except Exception:
+        return "unverified"
+    return outcome if outcome in (None, "claimed") else "unverified"
+
+
 def _run(sb, username, password, evidence):
     if not _sign_in(sb, username, password, evidence):
         return LOGIN_FAILED, "Could not verify email sign-in or the member lobby."
@@ -362,6 +418,7 @@ def _run(sb, username, password, evidence):
         return UNVERIFIED, "Could not reach the Coin Store."
 
     _scroll_store_to_rewards(sb)
+    possible_dispatch = False
     for _ in range(12):
         state = _probe(sb, "navigate") or {}
         if state.get("popup") is not None:
@@ -375,7 +432,10 @@ def _run(sb, username, password, evidence):
                 sb.execute_script("arguments[0].scrollIntoView({block:'center'})", button)
                 evidence.checkpoint(sb)
                 before = reward_success_signatures(sb, allow_congratulations=True)
-                if _probe(sb, "collect", button) is True and _click(button):
+                can_dispatch = _probe(sb, "collect", button) is True
+                if can_dispatch:
+                    possible_dispatch = True
+                if can_dispatch and _click(button):
                     if wait_for_daily_confirmation(
                         sb, before, lambda: _appears_already_claimed(sb),
                         allow_congratulations=True,
@@ -383,6 +443,12 @@ def _run(sb, username, password, evidence):
                         return "American Luck Daily Bonus Claimed!", "Daily Bonus confirmed."
                     return UNVERIFIED, "Collect clicked once without confirmation."
         sb.wait(0.5)
+    if not possible_dispatch:
+        fallback = _teach_after_no_legacy_dispatch(sb)
+        if fallback == "claimed":
+            return "American Luck Daily Bonus Claimed!", "Teach fallback verified the free Daily Bonus receipt."
+        if fallback == "unverified":
+            return UNVERIFIED, "Teach fallback did not verify a claim. No fallback repeat attempted."
     return UNVERIFIED, "No reachable Daily Bonus Collect button."
 
 

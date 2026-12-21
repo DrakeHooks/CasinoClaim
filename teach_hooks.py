@@ -182,7 +182,9 @@ def apply_popup_boundary(site, browser, *, allow_close=True, priority=False):
             active.search_checked = True
             from teach_capture import read_dialog
             extra["search_observation"] = read_dialog(browser,site)
-        result = inspect_popup(browser, site, active.id, store, allow_close=allow_close, **extra)
+        permitted = getattr(store,"teach_actions_allowed",None)
+        live_close = allow_close and (not callable(permitted) or permitted(site) is not False)
+        result = inspect_popup(browser, site, active.id, store, allow_close=live_close, **extra)
         if result and result != "none":
             active.seen = True
     except Exception:

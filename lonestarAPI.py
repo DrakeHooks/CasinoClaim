@@ -469,6 +469,19 @@ for (const e of all('div,section,dialog,[role="status"],[role="alert"]')) {
         receipts.add(t);
     }
 }
+if (arguments[0] === "teach-receipts") {
+    if (challenge || manual || form || !loggedIn || layers.length > 1) return null;
+    const sources = all('div,section,dialog,[role="status"],[role="alert"]').filter(e => {
+        if (!overlay(e) && !candidateRoots.has(e) && !e.matches('[role="status"],[role="alert"]')) return false;
+        if (topLayer && e!==topLayer && !topLayer.contains(e)) return false;
+        const t=text(e), b=e.getBoundingClientRect();
+        const hit=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);
+        return e.contains(hit) && t.length<=500 && receiptText.test(t) && !excluded.test(t) &&
+            !rejectedReceipt.test(t) && !/[$€£]|\b(?:grand prize|pending|will be|play|spin|wager|buy|pay)\b/.test(t);
+    });
+    const exact=sources.filter(e=>!sources.some(other=>other!==e && e.contains(other)));
+    return exact.length<=1 ? exact.map(()=> 'daily-receipt') : null;
+}
 if (arguments[0] === "wallet") {
     // Only a first-party account header is wallet evidence. The daily card,
     // jackpot tiles, bonus receipts and the store all contain SC amounts too.
@@ -776,6 +789,27 @@ async def _login(driver, username=None, password=None):
 # ───────────────────────────────────────────────────────────
 # Daily Bonus Flow & Verification
 # ───────────────────────────────────────────────────────────
+def _teach_after_no_dispatch(driver):
+    from teach_claim_fallback import fallback_available, fallback_collect
+    if not fallback_available(driver,"lonestar"):
+        return None
+    if not _on_site(driver) or _site_stop_status(driver):
+        return None
+    state = _observe(driver)
+    if (state.get("loggedIn") is not True or state.get("dailyStage") != "pending" or
+            any(state.get(k) for k in ("claim","popup","challenge","manual","form","openDaily","receipts",
+                                       "followup","daySevenReceipts","unavailable"))):
+        return None
+    def verify():
+        if not _on_site(driver) or _site_stop_status(driver):
+            return None
+        result = driver.execute_script(_STATE_SCRIPT,"teach-receipts")
+        return True if result == ["daily-receipt"] else False if result == [] else None
+    if verify() is not False:
+        return None
+    return fallback_collect(driver,"lonestar",verify_receipt=verify)
+
+
 async def _claim(driver):
     opened = False
     before_receipts = set()
@@ -921,6 +955,15 @@ async def _claim(driver):
     if not clicked_phase and not opened and not saw_daily and quiet_lobby >= LOBBY_STABLE_POLLS:
         print("[LoneStar Casino] Signed-in lobby settled without a Daily Prize.")
         return UNAVAILABLE
+    if not clicked_phase and not opened and saw_daily:
+        try:
+            result = _teach_after_no_dispatch(driver)
+        except Exception:
+            result = "unverified"
+        if result == "claimed":
+            return CLAIMED
+        if result == "unverified":
+            print("[LoneStar Casino] Teach fallback did not confirm an explicit daily receipt; not retrying.")
     print("[LoneStar Casino] No fresh daily reward confirmation was observed.")
     return UNVERIFIED
 

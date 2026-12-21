@@ -83,6 +83,7 @@ class TeachPopupStoreIntegrationTest(unittest.TestCase):
         self.path = Path(tmp.name) / "teach-mode.json"
         self.store = TeachStore(self.path)
         self.store.apply({"action": "capture", "enabled": True})
+        self.store.apply({"action":"set_adapter_policy","scope":"global","mode":"adapter_with_teach"})
 
     def _inspect(self, browser=None, *, run=None, allow_close=True):
         browser = browser or _Browser(self.store)

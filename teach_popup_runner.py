@@ -172,6 +172,13 @@ def inspect_popup(browser, site, run, store, *, allow_close=True, search_observa
         return "not_sent" if finished else "held"
 
     try:
+        may_dispatch = getattr(store,"popup_dispatch_allowed",None)
+        if callable(may_dispatch) and may_dispatch(site,decision_id,token,search=search) is not True:
+            return "not_sent" if _finish(store,site,decision_id,token,"not_sent",search=search) else "held"
+    except Exception:
+        return "not_sent" if _finish(store,site,decision_id,token,"not_sent",search=search) else "held"
+
+    try:
         # Trusted native target from the final read. Never fall back to a
         # selector, script click, keyboard shortcut, or substitute element.
         final.target.click()

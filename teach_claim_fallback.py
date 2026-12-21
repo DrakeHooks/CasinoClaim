@@ -10,16 +10,25 @@ from time import monotonic, sleep, time, time_ns
 from uuid import uuid4
 
 from claim_engine import evaluate, replay, validate_profile
-from teach_capture import READ_VISIBLE, _browser_url, safe_page, sanitize
+from teach_capture import READ_VISIBLE, _browser_url, catalog_rows, safe_page, sanitize
+from teach_adapter_policy import allows
 
 
-ELIGIBLE = ("reelzappy", "sportzino")
+ELIGIBLE = ("reelzappy", "sportzino", "zula", "americanluck", "funrize", "cashoomo", "realprize", "lonestar")
 RUN_ID = re.compile(r"([0-9]{19})-[a-f0-9]{32}\Z")
 FREE = re.compile(r"^(?:collect|claim)(?: (?:my|your|the))?(?: (?:free|daily))*"
-                  r"(?: (?:bonus|reward|coins))?(?: now)?$")
-DAILY = re.compile(r"\b(?:daily (?:check[ -]?in|login|bonus|reward|gift|free coins)|"
-                   r"free daily (?:coins|bonus|reward))\b")
+                  r"(?: (?:bonus|reward|prize|coins))?(?: now)?$")
+DAILY = re.compile(r"\b(?:daily (?:check[ -]?in|login|bonus|reward|prize|gift|free coins)|"
+                   r"free daily (?:coins|bonus|reward|prize))\b")
 MAX_APPROVAL_AGE = 7 * 86400
+PREVIEW_NOTES = {
+    "dara":"The current wheel flow is not eligible as free daily Collect; Teach will never press Spin.",
+    "sweepico":"The current adapter does not independently verify a fresh daily receipt.",
+    "chipnwin":"A changed or missing button is not sufficient proof of a successful daily claim.",
+    "scarletsands":"The adapter does not isolate a verified no-click exit and a fresh daily receipt.",
+    "stormrush":"A countdown alone is not a fresh successful daily receipt.",
+    "rollingriches":"The adapter can enter alternate click paths before reporting a missed reward.",
+}
 
 
 def _config(data, site):
@@ -27,6 +36,8 @@ def _config(data, site):
         raise ValueError("This adapter does not have a verified no-click fallback checkpoint.")
     if not data.get("capture_enabled"):
         raise ValueError("Enable captures first.")
+    if not allows(data,site):
+        raise ValueError("Adapter only is active for this site.")
     try:
         profile = validate_profile(data["profiles"].get(site))
     except ValueError:
@@ -70,7 +81,7 @@ def state(data):
     for site,row in data.get("claim_fallbacks",{}).items():
         public={k:row.get(k) for k in ("status","last_result","enabled_at")}
         if row["status"]=="active":
-            if not data.get("capture_enabled"):
+            if not data.get("capture_enabled") or not allows(data,site):
                 public["status"]="paused"
             else:
                 try:
@@ -80,7 +91,19 @@ def state(data):
                 except (ValueError,TypeError,KeyError):
                     public.update(status="stale",last_result="approval_changed_or_expired")
         entries[site]=public
-    return {"eligible_sites":list(ELIGIBLE), "enrollments":entries,
+    coverage={}
+    for item in catalog_rows():
+        site=item["id"]
+        if site in ELIGIBLE:
+            mode,reason="live","The adapter has a no-click checkpoint and an explicit daily receipt verifier."
+        elif item["capture_mode"]=="passive":
+            mode,reason="preview",PREVIEW_NOTES.get(site,
+                "The adapter does not yet prove both no prior click and a fresh daily receipt.")
+        else:
+            mode=item["capture_mode"]
+            reason=item["note"]
+        coverage[site]={"mode":mode,"reason":reason}
+    return {"eligible_sites":list(ELIGIBLE), "enrollments":entries, "coverage":coverage,
             "readiness":{site:readiness(data,site) for site in ELIGIBLE}}
 
 
@@ -170,8 +193,8 @@ if (danger.length>100 || danger.some(visible)) return null;
 const headings='h1,h2,h3,h4,h5,h6,[role=heading],[class*="title" i]';
 const headingHits=[...document.querySelectorAll(headings)];
 if (headingHits.length>700) return null;
-const modal='dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true],.modal,.popup,.rag-popup,.promo-modal,.app-dialog,[class$="-dialog"]';
-const dailyPanels='.daily-bonus,.daily-bonus-card,.daily-bonus-box-wrap,.daily-bonus-container,.coin-store-serial-daily-bonus,.coin-store-progressive-daily-bonus,[data-testid="new-daily-bonus"],[data-testid="daily-bonus-card"],[data-sentry-component="DailyBonusCard"],[data-sentry-component="DailyBonusBox"]';
+const modal='dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true],.modal,.popup,.rag-popup,.promo-modal,.app-dialog,[class$="-dialog"],.modal-daily-bonus,.modal-daily-bonus-claim,#daily_prize_popup';
+const dailyPanels='.modal-daily-bonus,.modal-daily-bonus-claim,#daily_prize_popup,.daily-prize-card,[data-testid="daily-prize"],.daily-bonus,.daily-bonus-card,.daily-bonus-box-wrap,.daily-bonus-container,.coin-store-serial-daily-bonus,.coin-store-progressive-daily-bonus,[data-testid="new-daily-bonus"],[data-testid="daily-bonus-card"],[data-sentry-component="DailyBonusCard"],[data-sentry-component="DailyBonusBox"]';
 const rewards=modal+',article,section,[role=region],[class*="bonus-card" i],[class*="reward-card" i],'+dailyPanels;
 const dialogs=[...document.querySelectorAll(modal)].filter(visible);
 const leaves=dialogs.filter(d=>!dialogs.some(child=>child!==d && d.contains(child)));
@@ -252,14 +275,27 @@ def _candidate(browser,site,profile):
     return (doc,btn,panel,raw["label"]), target, prior
 
 
-def fallback_collect(browser,site,*,verify_receipt=None):
-    """Return None (no dispatch), claimed (verified), or unverified (never retry)."""
+def _bound_approval(browser,site):
     from teach_capture import _capture_store
     from teach_hooks import current_adapter_run
+    run=current_adapter_run(site,browser)
+    store=_capture_store(site) if run and site in ELIGIBLE else None
+    config=store.claim_fallback_profile(site,run) if store else None
+    return run,store,config
+
+
+def fallback_available(browser,site):
+    """Return false without touching the browser if not armed for this run."""
     try:
-        run=current_adapter_run(site,browser)
-        store=_capture_store(site) if run and site in ELIGIBLE else None
-        config=store.claim_fallback_profile(site,run) if store else None
+        return _bound_approval(browser,site)[2] is not None
+    except Exception:
+        return False
+
+
+def fallback_collect(browser,site,*,verify_receipt=None):
+    """Return None (no dispatch), claimed (verified), or unverified (never retry)."""
+    try:
+        run,store,config=_bound_approval(browser,site)
         if config is None:
             return None
         approval,profile=config

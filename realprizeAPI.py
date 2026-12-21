@@ -341,8 +341,44 @@ const lobbyReady = document.readyState === 'complete' && !foreground &&
     accountVisible(lobbyControls) && !guestEntry(lobbyControls) &&
     !all(document, 'main[aria-busy="true"], [role="main"][aria-busy="true"]').length;
 return {candidate:only(active), opener:only(openers), collected, unavailable, error, receipts, lobbyReady,
-    ambiguous:active.length > 1 || (!active.length && openers.length > 1), modal:unique.length > 0};
+    ambiguous:active.length > 1 || (!active.length && openers.length > 1), modal:unique.length > 0,
+    teachDailySurface:unique.length === 1 && accountVisible(lobbyControls) && !guestEntry(lobbyControls)};
 """
+
+_TEACH_RECEIPTS = _DOM + r"""
+if (!sameSite) return null;
+""" + _POPUP_STATE + r"""
+if (needsHuman || front.length>1 || modalRoots.length && !front.length) return null;
+const primary=front[0];
+if (primary && payment.test(text(primary))) return null;
+const explicit=/\b(?:daily (?:bonus|prize|reward) (?:has been |was |is )?(?:successfully )?(?:claimed|collected)|successfully (?:claimed|collected) (?:your |the )?daily (?:bonus|prize|reward))\b/;
+const nodes=all(document,dialogs+', [role="status"], [role="alert"]').filter(el=>{
+    const value=text(el), r=el.getBoundingClientRect();
+    const under=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+    return !unrelated.test(value) && (!primary || el===primary || primary.contains(el)) &&
+        value.length<=500 && explicit.test(value) && el.contains(under) &&
+        !/[$€£]|\b(?:already|not|failed|unable|could not|pending|will be|grand prize|buy|pay|play|spin|wager)\b/.test(value);
+});
+const receipts=nodes.filter(r=>!nodes.some(o=>o!==r && r.contains(o)));
+return receipts.length<=1 ? receipts.map(()=> 'daily-receipt') : null;
+"""
+
+
+def _teach_after_no_dispatch(driver):
+    from teach_claim_fallback import fallback_available, fallback_collect
+    if not fallback_available(driver,"realprize"):
+        return None
+    state = _observe(driver,_DAILY_SCAN)
+    if (not state or state.get("teachDailySurface") is not True or state.get("candidate") or
+            any(state.get(k) for k in ("ambiguous","unavailable","collected","error","manual","popup","followUp","receipts"))):
+        return None
+    def verify():
+        found = _observe(driver,_TEACH_RECEIPTS)
+        return True if found == ["daily-receipt"] else False if found == [] else None
+    if verify() is not False:
+        return None
+    return fallback_collect(driver,"realprize",verify_receipt=verify)
+
 
 _CONSENT_SCAN = _DOM + r"""
 if (!sameSite) return null;
@@ -504,6 +540,7 @@ async def realprize_casino(ctx, driver, channel):
 
 async def _claim(driver):
     opened = finished = False
+    possible_dispatch = False
     clicked_phase = None
     daily_confirmed = False
     quiet_after_confirmation = 0
@@ -582,6 +619,7 @@ async def _claim(driver):
         if not state.get("ambiguous"):
             if not clicked_phase and candidate.get("phase") in ("daily", "legacy"):
                 before = receipts
+                possible_dispatch = True
                 if not _click(candidate["element"], "daily prize Collect"):
                     break
                 clicked_phase = candidate["phase"]
@@ -590,6 +628,8 @@ async def _claim(driver):
                     break
                 finished = True
             elif not clicked_phase and not opened and not state.get("modal") and state.get("opener") is not None:
+                # Entry sometimes collects by itself; even an exception is uncertain.
+                possible_dispatch = True
                 opened = _click(state["opener"], "daily prize entry")
                 if not opened:
                     break
@@ -602,6 +642,15 @@ async def _claim(driver):
     if not clicked_phase and not saw_reward_surface and quiet_lobby_polls >= LOBBY_STABLE_POLLS:
         print("[Real Prize] Authenticated lobby settled with no daily prize to collect.")
         return UNAVAILABLE, "realprize_unavailable.png"
+    if not possible_dispatch and saw_reward_surface:
+        try:
+            result = _teach_after_no_dispatch(driver)
+        except Exception:
+            result = "unverified"
+        if result == "claimed":
+            return CLAIMED, "realprize_claimed.png"
+        if result == "unverified":
+            print("[Real Prize] Teach fallback could not confirm an explicit daily receipt; not retrying.")
     if last_popup:
         print(f"[Real Prize] Daily prize blocked by {last_popup}.")
     return UNVERIFIED, "realprize_unverified.png"

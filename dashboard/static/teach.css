@@ -63,3 +63,5 @@
 .teach-widget .teach-advanced-views [aria-pressed="true"] { font-weight: 650; text-decoration: underline; }
 .teach-widget .teach-claim-fallback { margin-top: .75rem; }
 .teach-widget .teach-fallback-status { font-weight: 600; }
+.teach-widget .teach-policy-card { margin-bottom: .75rem; }
+.teach-widget .teach-site-policy { margin-top: .65rem; padding-top: .55rem; border-top: 1px solid var(--theme-line,#d9e2d7); }

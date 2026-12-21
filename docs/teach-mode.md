@@ -46,7 +46,9 @@ Save each label. If a control has no reliable name, is obscured, or has an uncer
 
 ## Let a taught Collect button fill in once
 
-Reel Zappy and Sportzino have an opt-in backup for an exact taught **free daily** Collect control. Other adapters stay preview-only.
+**Review → Adapter mode** sets the global master switch and each site's override. **Adapter only** runs the original adapter without Teach & Learn clicking Collect or Close, but keeps captures, rehearsal and review. The global switch vetoes every site's live Teach action. **Adapter + Teach** only makes separate approvals possible; it never grants one. New installs start Adapter only; older installs with saved live approvals keep their prior behavior. Disabling suspends unused approvals without deleting their history. A click already in flight may still settle.
+
+Reel Zappy, Sportzino, Zula, American Luck, Funrize, Cashoomo, RealPrize and Lone Star have an opt-in backup for an exact taught **free daily** Collect control at the adapter's guarded checkpoint. Other adapters remain preview-only or unavailable depending on their catalog entry. **Site coverage** explains which ones are supported. Missing a control after any possible earlier claim is deliberately not a fallback path.
 
 1. Teach the exact daily reward card and its Collect or Claim button. A scoped success receipt is optional for preview. Live verification uses the adapter’s own explicit daily success receipt, not generic congratulations or a balance increase. Use the card’s ready capture and a same-page non-ready capture to save **Ready** and negative replay examples. Run **Test recognition → Run replay**.
 2. Under **Live Collect fallback**, choose **Enable missed Collect fallback** and confirm. This authorizes one use within seven days; it does not start a run.

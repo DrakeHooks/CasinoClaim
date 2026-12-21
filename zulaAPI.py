@@ -13,7 +13,7 @@ import discord
 from dotenv import load_dotenv
 from casino_credentials import read_login
 from seleniumbase import SB
-from balance_gatherer import balance_browser, checkpoint_wallet
+from balance_gatherer import _PAGE_GUARD, balance_browser, checkpoint_wallet
 from teach_capture import observe as observe_teach
 from teach_hooks import teach_run_id
 
@@ -141,6 +141,61 @@ def _safe_js(sb: SB, script: str, *args, default=None):
     except Exception as e:
         print(f"[Zula][JS WARN] {e}")
         return default
+
+
+_TEACH_RECEIPT_DOM = _PAGE_GUARD + r"""
+if (!signedIn || signedOut) return null;
+const first=(selector,cap)=>nodes(document,selector).slice(0,cap);
+const scope='dialog[open],[role="dialog"],[aria-modal="true"],[role="status"],[role="alert"],[class*="toast" i]';
+const allScopes=first(scope,81);
+if(allScopes.length>80) return null;
+const safeCopy=/\b(?:already|not|unable|failed|pending|will be|try again|pay|payment|buy|purchase|checkout|spin|bet|wager|google|facebook|social)\b|[$€£]/i;
+const explicit=/^(?:your )?daily (?:login )?(?:bonus|reward) (?:(?:has been|was|is) )?(?:successfully )?(?:claimed|collected)[.!]?$/i;
+const reverse=/^(?:you (?:have )?)?(?:successfully )?(?:claimed|collected) (?:your |the )?daily (?:login )?(?:bonus|reward)[.!]?$/i;
+const hits=allScopes.filter(el=>{
+    if(!visible(el)) return false;
+    const words=text(el), r=el.getBoundingClientRect();
+    if(!words || words.length>650 || safeCopy.test(words)) return false;
+    const found=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+    if(!found || !el.contains(found)) return false;
+    const lines=[words,...nodes(el,'h1,h2,h3,[role="heading"],p,[role="status"]').slice(0,30)
+        .filter(visible).map(text)];
+    return lines.some(line=>explicit.test(line)||reverse.test(line));
+});
+const unique=hits.filter(el=>!hits.some(other=>el!==other && el.contains(other)));
+return unique.length<=1 ? unique.map(()=> 'daily-receipt') : null;
+"""
+
+
+def _teach_receipt_probe(sb):
+    observed = _safe_js(sb, _TEACH_RECEIPT_DOM, "zulacasino.com")
+    if not isinstance(observed, list):
+        return None
+    if not observed:
+        return False
+    return True if observed == ["daily-receipt"] else None
+
+
+def _teach_after_no_legacy_dispatch(sb):
+    try:
+        from teach_claim_fallback import fallback_available, fallback_collect
+        if not fallback_available(sb, "zula"):
+            return None
+        if _zula_state(sb).get("status") != "rewards_modal":
+            return None
+        package = _daily_package(sb)
+        text = _up(package.get("text", "")) if isinstance(package, dict) else ""
+        if (not re.search(r"\b(?:DAILY (?:LOGIN )?BONUS|TODAY['’]?S BONUS)\b",text)
+                or _contains_any(text, BAD_CONTEXT_MARKERS + CLAIMED_MARKERS)
+                or _teach_receipt_probe(sb) is not False):
+            return None
+    except Exception:
+        return None
+    try:
+        outcome = fallback_collect(sb, "zula", verify_receipt=lambda: _teach_receipt_probe(sb))
+    except Exception:
+        return "unverified"
+    return outcome if outcome in (None, "claimed") else "unverified"
 
 
 # ───────────────────────────────────────────────────────────
@@ -1516,6 +1571,16 @@ async def zula_uc(ctx, channel: discord.abc.Messageable):
                     )
                     return
 
+                # No legacy claim candidate means no possible Collect dispatch.
+                fallback = _teach_after_no_legacy_dispatch(sb)
+                if fallback == "claimed":
+                    observe_teach(sb, "zula", "after", "claimed", teach_run)
+                    await _send_status_shot(sb, channel, "Zula Daily Bonus Claimed!", "zula_taught_claimed")
+                    return
+                if fallback == "unverified":
+                    observe_teach(sb, "zula", "after", "unverified", teach_run)
+                    await _send_status_shot(sb, channel, "Zula Daily Bonus Unverified.", "zula_taught_uncertain")
+                    return
                 observe_teach(sb, "zula", "unknown", "unverified", teach_run)
                 print("[Zula] No safe daily bonus claim candidate found.")
                 await _send_status_shot(
