@@ -14,6 +14,7 @@ from uuid import uuid4
 from claim_engine import KINDS, STATES, propose_alias, replay, validate_profile, validate_rule
 from claim_worker import AttemptLedger, run_evaluation
 import teach_annotations
+import teach_claim_fallback
 import teach_visual
 import teach_search
 from teach_capture import SITES, _label, catalog_rows, safe_page
@@ -68,7 +69,7 @@ def store_for(state_path):
 
 
 def _blank():
-    return {"version": 1, "capture_enabled": False, "visual_enabled": False, "annotations": {}, "close_searches": {}, "profiles": {},
+    return {"version": 1, "capture_enabled": False, "visual_enabled": False, "annotations": {}, "close_searches": {}, "claim_fallbacks": {}, "profiles": {},
             "observations": {}, "fixtures": {}, "suggestions": {}, "reports": {}, "history": {}, "review": {}, "popup_rules": {}}
 
 
@@ -89,6 +90,7 @@ def _load(path):
             data.setdefault("visual_enabled", False)
             data.setdefault("annotations", {})
             data.setdefault("close_searches", {})
+            data.setdefault("claim_fallbacks", {})
         migrate_review = isinstance(data, dict) and "review" not in data
         if migrate_review:
             data["review"] = {}
@@ -113,6 +115,7 @@ def _load(path):
                                   state=(snapshot.get("decision") or {}).get("state"))
         recover_interrupted(data)
         teach_search.recover(data)
+        teach_claim_fallback.recover(data)
         return data, None
     except (ValueError, OSError, RecursionError, TypeError, KeyError, AttributeError):
         return _blank(), "Teach Mode data could not be read. Existing claims are unaffected."
@@ -134,6 +137,7 @@ class TeachStore:
         self._jobs = queue.Queue(maxsize=12)
         self._thread = None
         self._health = None
+        self._fallback_ledger = None
         self._transient_popup_holds = set()
         self._search_seen = {}
         self._visual_dir = self.path.with_name("teach-screenshots")
@@ -191,6 +195,7 @@ class TeachStore:
                 "review_count": sum(not item["acknowledged"] for item in review),
                 "popup_decisions": rules_list(data),
                 "close_searches": teach_search.public(data),
+                "live_claim_fallback": teach_claim_fallback.state(data),
                 "profiles": data["profiles"],
                 "observations": {site: [{k:v for k,v in capture.items() if k not in {"sample","previous","run","matched_annotations"}}
                                          | {"has_previous":"previous" in capture, "visual": capture["id"] in visuals,
@@ -345,6 +350,61 @@ class TeachStore:
                     changed = True
             if changed:
                 self._commit(data)
+
+    def _claim_ledger(self):
+        if self._fallback_ledger is None:
+            path = self.path.with_name("teach-live-claim.sqlite3")
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise OSError("Invalid Teach fallback ledger path.")
+            self._fallback_ledger = AttemptLedger(path)
+        return self._fallback_ledger
+
+    def claim_fallback_profile(self, site, run):
+        if not self.capture_enabled or site not in teach_claim_fallback.ELIGIBLE:
+            return None
+        return teach_claim_fallback.current(self._data,site,run)
+
+    def reserve_claim_fallback(self,site,run,approval):
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            current = self.claim_fallback_profile(site,run)
+            if not current or current[0]!=approval:
+                return None
+            ledger=self._claim_ledger()
+            token=ledger.reserve(site,approval)
+            if token is None:
+                return None
+            try:
+                data=copy.deepcopy(self._data)
+                if teach_claim_fallback.reserve(data,site,run,approval,token):
+                    self._commit(data)
+                    return token
+            except Exception:
+                pass
+            # Nothing has been dispatched on this branch.
+            ledger.finish(site,token,"verified_not_sent")
+            return None
+        finally:
+            self._lock.release()
+
+    def claim_fallback_dispatch_allowed(self,site,token):
+        return self.capture_enabled and teach_claim_fallback.dispatch_valid(self._data,site,token)
+
+    def finish_claim_fallback(self,site,token,result):
+        with self._lock:
+            data=copy.deepcopy(self._data)
+            if not teach_claim_fallback.finish(data,site,token,result):
+                return False
+            status={"claimed":"verified_claimed","unverified":"uncertain",
+                    "changed_before_click":"verified_not_sent"}[result]
+            if not self._claim_ledger().finish(site,token,status):
+                return False
+            if result!="claimed":
+                evidence=next(iter(data["observations"].get(site,[])),None)
+                record_notice(data,site,"live_fallback",now=int(time.time()),observation=evidence,state=result)
+            self._commit(data)
+            return True
 
     def _consume(self):
         while True:
@@ -515,7 +575,20 @@ class TeachStore:
                     raise ValueError("Choose a recent observation from this site.")
                 if action not in {"fixture","preview","label_finish"} and sample["blocked"]:
                     raise ValueError("Access or verification screens can only be negative replay cases.")
-            if action == "save_annotation":
+            if action == "set_claim_fallback":
+                if (set(body) - {"action","site","enabled","confirm"} or type(body.get("enabled")) is not bool
+                        or (body["enabled"] and body.get("confirm") is not True)):
+                    raise ValueError("Confirm one fallback for this taught free daily reward.")
+                if body["enabled"] and site in teach_claim_fallback.ELIGIBLE:
+                    try:
+                        if self._claim_ledger().pending(site):
+                            raise ValueError("A fallback may already have been sent. No new attempt is authorized.")
+                    except (OSError,sqlite3.Error) as error:
+                        raise ValueError("The durable fallback ledger could not be checked.") from error
+                teach_claim_fallback.set_enabled(data,site,body["enabled"])
+                message = ("One fallback is enabled for a later run that misses Collect without clicking."
+                           if body["enabled"] else "Collect fallback disabled.")
+            elif action == "save_annotation":
                 if set(body) - {"action","site","capture_id","category","note","pin","annotation_id","future_action","confirm"}:
                     raise ValueError("Choose a captured screen and an owner label or note.")
                 note_id = body.get("annotation_id")

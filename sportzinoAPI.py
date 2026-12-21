@@ -1305,7 +1305,7 @@ def _visible_checkout_detected(sb: SB) -> bool:
     )
 
 
-def _click_daily_collect(sb: SB) -> bool:
+def _click_daily_collect(sb: SB, *, on_no_dispatch=None) -> bool:
     open_now = _rewards_dialog_open(sb)
     if _visible_checkout_detected(sb):
         print("[Sportzino] Claim canceled: checkout is open.")
@@ -1341,6 +1341,10 @@ def _click_daily_collect(sb: SB) -> bool:
         emit_casino_event("sport_rewards_clicked", "sportzino")
         return True
     print("[Sportzino] No unique, unobstructed Progressive Daily Bonus control.")
+    # Only true exhaustion reaches this boundary. An attempted native click,
+    # checkout, or protected state has already returned above.
+    if on_no_dispatch is not None:
+        on_no_dispatch()
     return False
 
 
@@ -1401,6 +1405,44 @@ def _current_state(sb: SB) -> Dict[str, str]:
             return {"status":"unavailable", "reason":"Coin Store Daily Bonus card is explicitly locked"}
         return {"status":"rewards", "reason":"Coin Store rewards view is open"}
     return {"status":stage, "reason":"No recognizable rewards interface open"}
+
+
+def _teach_receipt_probe(sb):
+    """True only for one explicit daily receipt; False only for a valid empty read."""
+    try:
+        observed = _safe_js(sb, REWARDS_DOM, "teach-explicit-receipts")
+    except Exception:
+        return None
+    if not isinstance(observed, list):
+        return None
+    if not observed:
+        return False
+    return True if observed == ["daily-receipt"] else None
+
+
+def _teach_after_no_legacy_dispatch(sb):
+    try:
+        if _current_state(sb).get("status") != "rewards":
+            return None
+        daily = _daily_claim_observation(sb)
+        if (daily.get("dailyRootCount") != 1 or daily.get("busy") or daily.get("empty")
+                or _daily_unavailable(daily) or _claim_lock_cues(daily)
+                or daily.get("enabledCollectCount", 0) > 1
+                or (not daily.get("enabledCollectCount") and daily.get("disabledCollectCount"))):
+            return None
+        # Preserve the distinction between an empty receipt list and a failed
+        # DOM read. Neither a wallet change nor an unrelated toast is proof.
+        baseline = _safe_js(sb, REWARDS_DOM, "receipts")
+        if not isinstance(baseline, list) or baseline or _teach_receipt_probe(sb) is not False:
+            return None
+        from teach_claim_fallback import fallback_collect
+    except Exception:
+        return None
+    try:
+        result = fallback_collect(sb, "sportzino", verify_receipt=lambda: _teach_receipt_probe(sb))
+    except Exception:
+        return "unverified"
+    return result if result in (None, "claimed") else "unverified"
 
 
 def _wait_for_claim_result(
@@ -1648,7 +1690,29 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             # ── Step 4: scoped daily card and guarded click ──
 
             observe_teach(sb, "sportzino", "before", run=teach_run)
-            if not _click_daily_collect(sb):
+            fallback_result = None
+
+            def after_no_dispatch():
+                nonlocal fallback_result
+                fallback_result = _teach_after_no_legacy_dispatch(sb)
+
+            if not _click_daily_collect(sb, on_no_dispatch=after_no_dispatch):
+                if fallback_result == "claimed":
+                    # The fallback verified its taught result independently.
+                    # Only use the native receipt as evidence for a screenshot.
+                    try:
+                        evidence.record_confirmation(lambda: _teach_receipt_probe(sb) is True)
+                    except Exception:
+                        pass
+                    observe_teach(sb, "sportzino", "after", "claimed", teach_run)
+                    await evidence.send("[Sportzino] Teach fallback verified the free Daily Bonus claim.",
+                        "sportzino_claimed", discord_message="Sportzino Daily Bonus Claimed!", capture_current=False)
+                    return
+                if fallback_result == "unverified":
+                    observe_teach(sb, "sportzino", "after", "unverified", teach_run)
+                    await evidence.send("[Sportzino] Teach fallback did not verify a claim. No repeat was attempted.",
+                        "sportzino_unverified", discord_message="Sportzino Daily Bonus Unverified.", capture_current=False)
+                    return
                 after_scan = _daily_claim_observation(sb)
 
                 print(

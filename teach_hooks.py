@@ -236,6 +236,12 @@ def _dedicated_observation(active):
             pass
 
 
+def current_adapter_run(site, browser):
+    """Only the ordinary, bound adapter lifecycle can dispatch a fallback."""
+    active = _active.get()
+    return active.id if active and active.site==site and active.browser is browser and not active.final else None
+
+
 def teach_run_id(site, browser):
     """Keep detailed adapter captures and the generic finish in the same run."""
     active = _active.get()

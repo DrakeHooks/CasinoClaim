@@ -23,7 +23,7 @@
   };
   const stages = {popup:'Popup', before:'Before claim', after:'After claim', locked:'Locked', unknown:'Unclear', finish:'Adapter finish'};
   const ui = {data: {}, site: '', snapshot: '', element: '', role: '', view: 'review', reviewSite: '', reviewFilter: 'open', reviewLimit: 10, popupSite: '', popupFilter: 'all', popupLimit: 10, learnSite: '', learnFilter: 'all', learnLimit:10,
-    visualConfirm: '', annotationDraft: null, deleteAnnotation: '', learnEdit: null, evidenceReview: '', closeSearchRevoke: '',
+    visualConfirm: '', annotationDraft: null, deleteAnnotation: '', learnEdit: null, evidenceReview: '', closeSearchRevoke: '', confirmClaimSite: '',
     popupReview: '', confirmPopup: null, revokePopup: '', loaded: false, busy: false, confirmRepair: '', confirmRollback: false, confirmReset: false};
 
   const node = (tag, text = '', attrs = {}) => {
@@ -131,7 +131,7 @@
       const result = await request(payload);
       ui.data = result.state || (Array.isArray(result.sites) ? result : await request());
       if (!payload) {
-        ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false;
+        ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false; ui.confirmClaimSite = '';
         clearPopupInteraction();
         ui.visualConfirm = '';
         clearImageAsset();
@@ -858,6 +858,78 @@
     panel.append(box);
   }
 
+  const claimFallbackStatuses = {
+    active:'Enabled for one attempt', held:'Held for review', stale:'Needs fresh replay and approval',
+    used:'Used — claim verified', paused:'Paused while capture is off', disabled:'Disabled', reserved:'Attempt in progress',
+  };
+  const claimFallbackResults = {
+    claimed:'The fallback claim was verified.', unverified:'A click may have been sent, but the claim was not verified.',
+    uncertain:'A click may have been sent, but the claim was not verified.', blocked:'Access was blocked. No new click was authorized.',
+    not_sent:'No fallback click was sent.', stale:'The current page or profile no longer matched.',
+    changed_before_click:'The page changed before clicking. No fallback click was sent.',
+    approval_changed_or_expired:'The approval changed or expired. No click is authorized.',
+  };
+  function renderClaimFallback() {
+    const settings = ui.data.live_claim_fallback;
+    if (!settings || !Array.isArray(settings.eligible_sites)) return;
+    const box = card();
+    box.classList.add('teach-claim-fallback');
+    box.setAttribute('role','group');
+    box.setAttribute('aria-label','Live Collect fallback');
+    const currentSite = siteRows().find(site => site.id === ui.site);
+    box.append(node('strong','Live Collect fallback · one use'));
+    const enrollment = settings.enrollments?.[ui.site];
+    const eligible = settings.eligible_sites.includes(ui.site);
+    const readiness = settings.readiness?.[ui.site];
+    const status = Object.hasOwn(claimFallbackStatuses,enrollment?.status) ? enrollment.status : '';
+    const label = siteName(currentSite);
+    box.append(node('p',(label ? label + ' · ' : '') + (claimFallbackStatuses[status] || 'Not enabled'),{class:'teach-fallback-status'}));
+    if (!eligible && !status) {
+      const choices = siteRows().filter(site => settings.eligible_sites.includes(site.id)).map(siteName);
+      box.append(note(choices.length ? 'This site is not supported. Available for: ' + choices.join(', ') + '.' : 'No sites currently support this live fallback.'));
+      panel.append(box);
+      return;
+    }
+    box.append(note('During an existing run, use the exact taught free Collect button only if the normal selector misses before any Collect click was attempted. A change in the coin balance or a click alone is not confirmation.'));
+    box.append(note('Teach the free daily reward card and exact Collect control, then pass a Ready and a non-ready replay on the same page. A taught receipt is optional: the adapter can verify a fresh daily-success receipt itself.'));
+    if (text(readiness?.reason)) box.append(note(readiness.reason));
+    if (status === 'held') box.append(note('Check the site yourself. A held attempt will not click again or re-arm itself.'));
+    if (status === 'reserved') box.append(note('One attempt is already in progress. No second click or new approval is available while the outcome is unknown.'));
+    if (status === 'paused') box.append(note('The fallback cannot act while capture is off. Disable it to cancel the existing one-use approval.'));
+    if (status === 'stale') box.append(note('The trained profile changed or the approval expired. Replay the current examples and approve again before it can run.'));
+    if (status === 'used') box.append(note('That one-use approval is spent. To allow a future fallback, confirm a new one-use approval.'));
+    const lastResult = text(enrollment?.last_result) || text(enrollment?.last_result?.status);
+    if (lastResult) box.append(note('Last result: ' + (claimFallbackResults[lastResult] || displayKey(lastResult))));
+    const actions = actionGroup();
+    const canEnable = eligible && readiness?.ready === true && ['', 'used', 'disabled', 'stale'].includes(status);
+    const site = ui.site;
+    if (['active','paused','stale'].includes(status)) {
+      actions.append(button('Disable fallback', () => {
+        ui.confirmClaimSite = '';
+        submit({action:'set_claim_fallback',site,enabled:false}, 'Live Collect fallback disabled.');
+      },false,'disable-claim-fallback'));
+    }
+    if (!['active','paused','reserved','held'].includes(status)) {
+      if (ui.confirmClaimSite === site && canEnable) {
+        box.append(note('Confirm one live fallback attempt for ' + label + '. This does not start a run, and the approval expires after 7 days if unused. It may click only a single verified free Collect button if the normal selector missed without attempting a click. It will never retry after an uncertain attempt or authorize a purchase, game, or access bypass.'));
+        actions.append(button('Confirm one-use Collect fallback', () => {
+          ui.confirmClaimSite = '';
+          submit({action:'set_claim_fallback',site,enabled:true,confirm:true}, 'One-use Collect fallback enabled.');
+        },false,'confirm-claim-fallback'));
+        actions.append(button('Cancel', () => {
+          ui.confirmClaimSite = ''; render(); $('enable-claim-fallback')?.focus({preventScroll:true});
+        }));
+      } else {
+        actions.append(button('Enable missed Collect fallback', () => {
+          if (!canEnable) return;
+          ui.confirmClaimSite = site; render(); $('confirm-claim-fallback')?.focus({preventScroll:true});
+        },!canEnable,'enable-claim-fallback'));
+      }
+    }
+    box.append(actions);
+    panel.append(box);
+  }
+
   function renderReplay(row) {
     panel.append(note('Compare what the shared engine saw with the existing integration’s outcome. Replay reads saved training examples; it does not navigate, click, or retry a live claim.'));
     renderFinish(row);
@@ -909,6 +981,7 @@
     const count = ui.data.fixture_counts?.[ui.site];
     if (Number.isInteger(count)) panel.append(note(count + (count === 1 ? ' saved replay example.' : ' saved replay examples.')));
     panel.append(button('Run replay', () => submit(operation('replay'), 'Replay finished.'), !ui.site || !profile() || !count, 'replay'));
+    renderClaimFallback();
     // Explicitly accept a snapshot as a test using the expected output fields,
     // never by blindly copying the engine's prediction.
     if (!row || !profile()) return;
@@ -1367,21 +1440,27 @@
       : 'No training sites are available. Refresh after the dashboard finishes starting.'));
     if (!ui.site) return;
     if (row && ['label','replay'].includes(ui.view)) panel.append(button('View & flag capture evidence',() => showEvidence(ui.site,row)));
+    if (ui.view === 'label' && Array.isArray(ui.data.live_claim_fallback?.eligible_sites) && ui.data.live_claim_fallback.eligible_sites.includes(ui.site)) {
+      panel.append(button('Review live fallback readiness',() => {
+        ui.view = 'replay'; ui.confirmClaimSite = ''; render();
+        tile.querySelector('[data-teach-view="replay"]')?.focus({preventScroll:true});
+      }));
+    }
     if (ui.view === 'label') renderLabels(row);
     if (ui.view === 'replay') renderReplay(row);
     if (ui.view === 'repair') renderRepairs();
   }
   $('site').addEventListener('change', () => {
-    ui.site = $('site').value; ui.snapshot = ''; ui.element = ''; ui.role = ''; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false;
+    ui.site = $('site').value; ui.confirmClaimSite = ''; ui.snapshot = ''; ui.element = ''; ui.role = ''; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false;
     render();
   });
   $('capture').addEventListener('change', () => {
-    ui.snapshot = $('capture').value; ui.element = ''; ui.role = ''; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false;
+    ui.snapshot = $('capture').value; ui.confirmClaimSite = ''; ui.element = ''; ui.role = ''; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false;
     render();
   });
   for (const view of tile.querySelectorAll('[data-teach-view]')) view.addEventListener('click', () => {
     ui.visualConfirm = ''; ui.deleteAnnotation = ''; ui.learnEdit = null; ui.closeSearchRevoke = '';
-    ui.view = view.dataset.teachView; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false; clearPopupInteraction(); render();
+    ui.view = view.dataset.teachView; ui.confirmClaimSite = ''; ui.confirmRepair = ''; ui.confirmRollback = false; ui.confirmReset = false; clearPopupInteraction(); render();
   });
   $('refresh').addEventListener('click', () => submit());
   let evidenceWasHidden = tile.hidden;

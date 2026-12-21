@@ -61,3 +61,5 @@
 .teach-widget .teach-advanced summary { cursor: pointer; }
 .teach-widget .teach-advanced-views { display: flex; flex-wrap: wrap; gap: .4rem; padding-top: .5rem; }
 .teach-widget .teach-advanced-views [aria-pressed="true"] { font-weight: 650; text-decoration: underline; }
+.teach-widget .teach-claim-fallback { margin-top: .75rem; }
+.teach-widget .teach-fallback-status { font-weight: 600; }

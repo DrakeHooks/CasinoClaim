@@ -243,6 +243,11 @@ const dialogs = 'dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]
 const headings = 'h1,h2,h3,h4,h5,h6,[role=heading]';
 const headingsOrTitle = headings + ', [class*="title" i]';
 const controls = 'button,[role=button]';
+const dailyPanels = '.daily-bonus,.daily-bonus-card,.daily-bonus-box-wrap,.daily-bonus-container,.coin-store-serial-daily-bonus,.coin-store-progressive-daily-bonus,[data-testid="new-daily-bonus"],[data-testid="daily-bonus-card"],[data-sentry-component="DailyBonusCard"],[data-sentry-component="DailyBonusBox"]';
+const dailyTitle = /^(?:(?:progressive|serial) )?daily (?:login )?(?:bonus|rewards?|prize)[!.]?$/i;
+const dailyHeading = panel => first(panel,headingsOrTitle+',div,span,p,strong,b,[aria-label]',90)
+    .find(h=>!h.closest(controls+',a,form') && visible(h) && dailyTitle.test(cleanLabel(h)));
+
 const cleanLabel = e => limited(e.getAttribute('aria-label') || e.getAttribute('title') || e.innerText);
 const stop = code => onExpectedPage() ? {blocked:true,review_code:code,elements:[]} : null;
 const protectedCue = /\b(?:access denied|captcha|checking your browser|unusual traffic|human verification|verify (?:that )?you are human|verification code|identity verification|age verification|location verification|verify (?:your )?(?:identity|age|location|account)|responsible (?:gaming|play)|self.exclusion|security (?:challenge|check)|terms (?:have changed|of use have changed))\b/i;
@@ -276,9 +281,9 @@ if (manualLayer || manualSurface) {
 }
 const scopeFor = (e, include) => {
     for (let a = include ? e : e.parentElement, i=0; a && i<7 && a!==document.body; a=a.parentElement,i++) {
-        if (!a.matches(dialogs+',article,section,[role=region],[class*="bonus-card" i],[class*="reward-card" i]')) continue;
+        if (!a.matches(dialogs+',article,section,[role=region],[class*="bonus-card" i],[class*="reward-card" i],'+dailyPanels)) continue;
         if (!visible(a)) continue;
-        const title = [...a.querySelectorAll(headingsOrTitle)].slice(0,24)
+        const title = (a.matches(dailyPanels) && dailyHeading(a)) || [...a.querySelectorAll(headingsOrTitle)].slice(0,24)
             .find(h=>h!==e && !h.closest(controls) && visible(h));
         const label = limited(a.getAttribute('aria-label') || (title && cleanLabel(title)));
         if (label) return label;
@@ -301,8 +306,20 @@ for (const panel of layers.slice(0,12)) {
     const name=scopeFor(panel,true);
     add('dialog',name,'',panel);
 }
+const dailyHeads = new Set();
+for (const card of first(document,dailyPanels,50)) {
+    if (!visible(card)) continue;
+    const title = dailyHeading(card);
+    if (title) dailyHeads.add(title);
+}
+for (const el of dailyHeads) {
+    if ([...dailyHeads].some(h=>h!==el && el.contains(h) && cleanLabel(h)===cleanLabel(el))) continue;
+    add('heading',cleanLabel(el),scopeFor(el,false),el);
+}
 for (const el of first(document,headingsOrTitle,240)) {
-    if (!el.closest(controls + ',form')) add('heading',cleanLabel(el),scopeFor(el,false),el);
+    if (el.closest(controls + ',form') ||
+        [...dailyHeads].some(h=>cleanLabel(h)===cleanLabel(el) && (h.contains(el) || el.contains(h)))) continue;
+    add('heading',cleanLabel(el),scopeFor(el,false),el);
 }
 for (const el of first(document,controls,200)) {
     if (el.closest('form')) continue;

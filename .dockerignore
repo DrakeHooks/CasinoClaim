@@ -33,6 +33,7 @@
 !teach_annotations.py
 !teach_visual.py
 !teach_search.py
+!teach_claim_fallback.py
 !site_access.py
 !wallet_*.py
 

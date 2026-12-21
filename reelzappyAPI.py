@@ -147,6 +147,47 @@ def _result_snapshot(sb, previous):
     return bool(isinstance(receipts, list) and set(receipts) - previous), None
 
 
+def _teach_receipt_probe(sb):
+    """True only for one explicit daily receipt; False only for a valid empty read."""
+    try:
+        observed = _probe(sb, "teach-explicit-receipts")
+    except Exception:
+        return None
+    if not isinstance(observed, list):
+        return None
+    if not observed:
+        return False
+    return True if observed == ["daily-receipt"] else None
+
+
+def _teach_after_no_legacy_dispatch(sb):
+    """Only loop exhaustion can reach this independently verified fallback."""
+    try:
+        fresh = _probe(sb, "daily")
+        if (not isinstance(fresh, dict) or _blocked(fresh) or fresh.get("store") is not True
+                or fresh.get("notice") or fresh.get("locked")
+                or fresh.get("cards", 0) != 0 or fresh.get("candidates", 0) > 1
+                or (fresh.get("candidates") == 1 and fresh.get("enabled") is False)):
+            return None
+        # The legacy scanner deliberately cannot choose a control when an
+        # unfamiliar label appears. Independently prove the named free card.
+        if _probe(sb, "teach-free-surface") is not True:
+            return None
+        # Ask for an explicit receipt baseline; a failed read is not empty.
+        baseline = _probe(sb, "receipts")
+        if not isinstance(baseline, list) or baseline or _teach_receipt_probe(sb) is not False:
+            return None
+        from teach_claim_fallback import fallback_collect
+    except Exception:
+        return None
+    try:
+        result = fallback_collect(sb, "reelzappy", verify_receipt=lambda: _teach_receipt_probe(sb))
+    except Exception:
+        # Dispatch may have occurred before the optional callback failed.
+        return "unverified"
+    return result if result in (None, "claimed") else "unverified"
+
+
 def _run(sb, username, password, evidence):
     issue = _login(sb, username, password, evidence) or _wait_signed_in(sb)
     if issue:
@@ -241,6 +282,20 @@ def _run(sb, username, password, evidence):
                     quiet = 0
         sb.wait(0.4)
     else:
+        # Legacy Collect always breaks the loop or exits the run, including
+        # uncertain dispatch errors. No native Collect was issued here.
+        fallback = _teach_after_no_legacy_dispatch(sb)
+        if fallback == "claimed":
+            observe_teach(sb, "reelzappy", "after", "claimed", teach_run)
+            try:
+                ending = _probe(sb, "daily")
+                timer = _timer(ending.get("timer")) if isinstance(ending, dict) and ending.get("locked") else None
+            except Exception:
+                timer = None
+            return CLAIMED, "Teach fallback verified the free Daily Bonus claim.", timer
+        if fallback == "unverified":
+            observe_teach(sb, "reelzappy", "after", "unverified", teach_run)
+            return UNVERIFIED, "Teach fallback did not verify a claim. No repeat was attempted.", None
         observe_teach(sb, "reelzappy", "unknown", "unverified", teach_run)
         return UNVERIFIED, reason, None
 

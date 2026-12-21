@@ -372,7 +372,8 @@ const covered=layers.some(layer=>!inStore(layer) && atPoint(layer)) ||
 const receiptSelector=dialogs+',[role="status"],[role="alert"],[class*="toast" i],[class*="notification" i],[class*="receipt" i]';
 const dailyReceipt=/\b(?:daily (?:bonus|reward) (?:has been |was |is )?(?:successfully )?(?:claimed|collected)|successfully (?:claimed|collected) (?:your |the )?daily (?:bonus|reward))\b/i;
 const coinReceipt=/\bcongratulations[!.,:]? (?:you(?: have|['’]ve)? (?:received|earned)) free (?:gc (?:and|\+) sc|sc (?:and|\+) gc|gc|sc)\b/i;
-if(act==='receipts'){
+if(act==='receipts' || act==='teach-explicit-receipts'){
+    const explicitOnly=act==='teach-explicit-receipts';
     const candidates=new Set(query(document,receiptSelector));
     const heading=/^congratulations[!.,:]?$/i;
     const receiptCTA=el=>query(el,controls).some(btn=>visible(btn) &&
@@ -397,11 +398,15 @@ if(act==='receipts'){
             !unrelatedReward.test(copy+' '+assetCopy(el)) && !stopCopy.test(copy) &&
             !/\b(?:already (?:claimed|collected)|not (?:claimed|collected)|unable to claim|try again)\b/i.test(copy);
         if(!compact) return false;
+        if(explicitOnly) return atPoint(el) && dailyReceipt.test(copy) &&
+            !/[$€£]|\b(?:price|payment|buy|spin|wager|bet|pending|will be|cannot|unsuccessful|error)\b/i.test(copy);
         // A generic all-currencies receipt needs its CTA as evidence; this
         // code only reads it and never clicks Start Playing.
         return dailyReceipt.test(copy) || receiptCTA(el);
     });
-    return [...new Set(receipts.filter(el=>!receipts.some(other=>other!==el && el.contains(other))).map(words))];
+    const unique=receipts.filter(el=>!receipts.some(other=>other!==el && el.contains(other)));
+    if(explicitOnly) return unique.length<=1 ? unique.map(()=> 'daily-receipt') : null;
+    return [...new Set(unique.map(words))];
 }
 if(stores.length){
     // An unrelated overlay must not promote an underlying Coin Store to active.

@@ -161,13 +161,21 @@ if(signIn && !(wallet && storeButton.length && authenticated))
 const social=/\b(?:facebook|google|social (?:connect|reward)|extra coins|connect (?:with|account)|purchase|checkout|buy now)\b/i;
 // Match one visible receipt, never combine a store card and an unrelated toast.
 // Compare stable identifiers across Collect so animated numbers cannot renew a receipt.
-const receiptKey=el=>{
+const receiptKey=(el, explicitOnly=false)=>{
     const t=text(el);
     if(!visible(el) || t.length>700 || !/\bdaily\s*(?:login\s*)?(?:bonus|rewards?)\b/i.test(t) ||
         social.test(t) || danger.test(t) || noticeCopy(t) ||
         /\b(?:already|unable|failed|error|pending|not|unsuccessful|try again|will be|could be|can be|is ready|connect|sign up|deposit)\b/i.test(t) ||
         all(el,controls+',a').some(b=>visible(b) && labels(b).some(l=>/^(?:collect|claim|proceed|buy|connect)\b/i.test(l)))) return '';
     const explicit=/\bdaily (?:login )?(?:bonus|reward) (?:(?:was|has been) )?(?:successfully )?(?:claimed|collected)\b/i.test(t);
+    if (explicitOnly) {
+        const r=el.getBoundingClientRect();
+        const x1=Math.max(0,r.left), x2=Math.min(innerWidth,r.right);
+        const y1=Math.max(0,r.top), y2=Math.min(innerHeight,r.bottom);
+        const hit=x2>x1 && y2>y1 && document.elementFromPoint((x1+x2)/2,(y1+y2)/2);
+        return explicit && hit && el.contains(hit) && !/[$€£]|\b(?:price|payment|buy|spin|wager|bet)\b/i.test(t)
+            ? 'daily-receipt' : '';
+    }
     const congrats=/\bcongrat(?:ulations|s)\b/i.test(t);
     const credited=/\b(?:added|credited) to (?:your |the )?(?:account |wallet )?(?:balance|wallet|account)\b/i.test(t);
     const tomorrow=/\b(?:return|come back) tomorrow\b/i.test(t);
@@ -177,7 +185,7 @@ const receiptKey=el=>{
     return success ? 'daily-receipt' : '';
 };
 const receiptShells=dialogs+',[role="status"],[role="alert"],.daily-bonus-popup,.daily-bonus-modal,[class*="modal" i],[class*="popup" i],[data-sentry-component*="Modal"]';
-if(stage==='receipts'){
+if(stage==='receipts' || stage==='teach-explicit-receipts'){
     if(!authenticated) return {blocked:'a signed-in lobby could not be verified'};
     const scopes=new Set(all(document,receiptShells));
     for(const node of all(document,titleNodes)){
@@ -187,7 +195,12 @@ if(stage==='receipts'){
             if(['fixed','absolute'].includes(getComputedStyle(el).position)) scopes.add(el);
         }
     }
-    return [...new Set([...scopes].map(receiptKey).filter(Boolean))];
+    if(stage==='teach-explicit-receipts'){
+        const matches=[...scopes].filter(el=>receiptKey(el,true));
+        const unique=matches.filter(el=>!matches.some(other=>el!==other && el.contains(other)));
+        return unique.length<=1 ? unique.map(()=> 'daily-receipt') : null;
+    }
+    return [...new Set([...scopes].map(el=>receiptKey(el)).filter(Boolean))];
 }
 // Scan during the lobby wait as well as after opening the store. A promotion
 // is evidence for a dismissal only, never proof of login or a claim.
@@ -327,6 +340,13 @@ const isCollect=btn=>{
 const buttons=el=>[...new Set(all(el,actions).map(n=>n.closest(controls) || n))].filter(n=>el.contains(n) && isCollect(n));
 const lock=/\b(?:(?:already|successfully) (?:claimed|collected)|(?:bonus|reward) (?:has been |is |was )?(?:claimed|collected)|come back tomorrow)\b/i;
 const timer=/(?:available (?:again )?in|next (?:daily )?(?:bonus|reward) in|next in|unlocks? in|come back in|ready in)\s*[:\-]?\s*((?:\d{1,2}:\d{2}:\d{2})|(?:\d{1,2}\s*(?:h(?:ours?)?|m(?:in(?:utes?)?)?|s(?:ec(?:onds?)?)?)\b\s*){1,3})/i;
+if(stage==='teach-free-surface'){
+    const titles=all(root,titleNodes).filter(n=>heading(n,daily));
+    if(titles.length!==1) return false;
+    const card=titles[0].closest(dailyShell) || titles[0].closest('article,[role=region]');
+    return !!card && card!==root && root.contains(card) && safeCard(card) &&
+        !card.closest('[aria-busy="true"]') && !lock.test(text(card)) && !timer.test(text(card));
+}
 // Walk outwards from each daily heading, stopping at its own card. Never
 // borrow a Collect from another reward, even if it uses the same CSS class.
 const cards=new Set();

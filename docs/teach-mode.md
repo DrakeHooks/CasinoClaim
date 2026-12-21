@@ -1,6 +1,6 @@
 # Teach & Learn
 
-Teach Mode compares a new, reusable reward recognizer with the existing adapters. Reward training is **read-only**. The only optional live Teach Mode action is an expressly approved Close on an exact match for a verified promotional overlay. Teach Mode cannot navigate, start a run, log in, press Spin or Collect, spend anything, or update an adapter. The existing site adapter still owns live claims. Use the bot only where the site permits it.
+Teach Mode compares a new, reusable reward recognizer with the existing adapters. Reward training is **read-only** unless you separately enable an explicit one-use missed-Collect fallback on a supported adapter. Teach & Learn can also act on an expressly approved exact Close for a verified promotional overlay. It cannot navigate, start a run, log in, press Spin, spend anything, or update an adapter. The existing site adapter owns normal live claims. Use the bot only where the site permits it.
 
 ## Open the widget and collect examples
 
@@ -14,7 +14,7 @@ Teach Mode compares a new, reusable reward recognizer with the existing adapters
 1. In **Teach & Learn**, enable **captures** and then opt in to **Enable screenshots**. Let the existing site check run. In **Review**, open a flagged capture, or use the capture dropdown for any recent sample, popup, or adapter finish. Past text-only captures do not gain screenshots.
 2. On the capture, open **Flag this capture**. Pick a category such as **Popup noise**, **Claim control** or **Wrong page**, or write your own. Add context such as “Santa’s Gift Trail is an upsell, not my daily reward.” Optionally place a pin on the screenshot. You can flag any part of a capture, even where the bot couldn't extract a clickable element. A text-only or protected capture can still have a note.
 3. For a clearly named promo, choose **Find and close this popup next run** in the same flag editor and confirm it. The bot checks during its usual eligible run. It will wait for that same site, page and named popup, then close only if it can independently verify exactly one harmless Close button. If the popup appears without a verified Close, the search returns to Review without retrying a press. If the popup never appears, the request expires after seven days. Existing popup decisions take priority; recharge, checkout, gameplay, login and verification screens are never eligible.
-4. Go to **Learn** for the saved flags. A mark stays with its original sample; the bot checks later runs for the same exact safe page and sanitized elements. Match counts are per run, and you can open the last available match. Changed or unclear screens may not match. Thin, paid or protected observations remain notes only. Screenshots, pins and free-form notes never become selectors, script, or approval to click. For a popup the bot has already verified, you can still set the existing exact-match Close once, Always close, or Keep decision. Claim training remains shadow-only.
+4. Go to **Learn** for the saved flags. A mark stays with its original sample; the bot checks later runs for the same exact safe page and sanitized elements. Match counts are per run, and you can open the last available match. Changed or unclear screens may not match. Thin, paid or protected observations remain notes only. Screenshots, pins and free-form notes never become selectors, script, or approval to click. For a popup the bot has already verified, you can still set the existing exact-match Close once, Always close, or Keep decision. Claim training remains shadow-only unless you separately enable the one-use fallback below.
 
 Screenshots are off by default. When enabled, JPEGs are served only from the authenticated, same-origin dashboard; they aren't sent to Discord or included in the Teach API state. Visual capture is best-effort and avoids known sign-in, protected, checkout, active-play and visible iframe/input surfaces. Eligible lobby screenshots can still contain visible account details, balances or offers, so enable them only on a dashboard you control and avoid sharing the images. The bot keeps up to 48 images for at most 48 hours and also removes images when their captures leave recent history. Turning screenshots off removes the retained images; flags and notes stay. A paused capture stops new images but doesn't erase images already saved. Exclude the local screenshot directory from backups and never commit or share it.
 
@@ -44,15 +44,24 @@ Save each label. If a control has no reliable name, is obscured, or has an uncer
 - Open **Review repairs**, inspect the proposal and test count, then **Approve shadow alias**. Approval updates the shadow profile only. **Roll back last repair** restores its prior rules. A completely different reward route needs **Review route reset** from the new capture rather than weakening an exact-page rule.
 - Click **Pause captures** to stop collecting and pause taught popup closes. Training and replay of existing examples remain available.
 
+## Let a taught Collect button fill in once
+
+Reel Zappy and Sportzino have an opt-in backup for an exact taught **free daily** Collect control. Other adapters stay preview-only.
+
+1. Teach the exact daily reward card and its Collect or Claim button. A scoped success receipt is optional for preview. Live verification uses the adapter’s own explicit daily success receipt, not generic congratulations or a balance increase. Use the card’s ready capture and a same-page non-ready capture to save **Ready** and negative replay examples. Run **Test recognition → Run replay**.
+2. Under **Live Collect fallback**, choose **Enable missed Collect fallback** and confirm. This authorizes one use within seven days; it does not start a run.
+3. The normal adapter gets first choice. The fallback only runs at the adapter’s verified no-click checkpoint, and only if the current signed-in page still has the exact unique safe Collect button in the taught card. It writes a durable reservation before pressing anything and needs a new explicit daily success receipt to report success.
+4. **Used** means its single approval has been spent. **Held** means the press may have happened and no exact receipt could verify it. Check the site manually; an uncertain fallback is never automatically retried or rearmed. A changed profile needs replay and fresh approval. Pausing captures pauses the fallback. This does not override login, location, eligibility, payment, or game controls.
+
 ## Reliability and rollout
 
 Read-only evaluations run in a time-limited local subprocess. A failed worker backs off that **site's shadow checks**, and the app does not wait for it on the browser thread. The observation queue and history are bounded. If Teach Mode crashes or its storage is unreadable, the legacy adapter still owns the run. Legacy Chrome processes have **not** been moved behind this watchdog.
 
-The separate attempt ledger and live coordinator are infrastructure for a future opt-in migration. They are not connected to live site adapters or exposed through the dashboard. A future adapter must supply an authoritative, stable reward-window ID and an atomic, ordinary UI action. It must record the intent before clicking and hold a possibly sent attempt until a fresh, exact receipt confirms it; reconnecting or waiting until tomorrow is not proof. No profile is promoted automatically.
+The separate general-purpose live coordinator remains unused. The targeted fallback uses its own durable one-use authorization and attempt ledger. Future recurring or wider rollout requires each adapter to prove both no earlier dispatch and an authoritative reward window. Waiting until tomorrow is not proof. No profile is promoted automatically.
 
 For future adapters, the reusable pieces are the typed observation format in [`teach_capture.py`](../teach_capture.py), the profile evaluator and replay gate in [`claim_engine.py`](../claim_engine.py), the bounded subprocess/attempt ledger in [`claim_worker.py`](../claim_worker.py), and the dormant [single-attempt coordinator](../claim_attempt.py). A typical site should only need a permission-checked observation hook and a taught profile, not a copy of the existing popup and claim-candidate logic.
 
-When backing up the private mounted config directory, include `teach-mode.json` and `teach-worker.sqlite3` with the bot stopped or using a consistent filesystem snapshot. Do not commit or share them. Existing dashboard and credential backups are otherwise unchanged.
+When backing up the private mounted config directory, include `teach-mode.json`, `teach-worker.sqlite3` and `teach-live-claim.sqlite3` when present with the bot stopped or using a consistent filesystem snapshot. Do not commit or share them. Existing dashboard and credential backups are otherwise unchanged.
 
 ## Review first, across the catalog
 
@@ -76,7 +85,7 @@ In **Review**, a flag with a named **verified popup Close** shows the exact site
 
 For a priced **wheel advertisement**, approve its verified **Close** only. A Spin button, live game, actual checkout, permission/verification screen, or ambiguous overlay cannot be made actionable by judgment. If Teach Mode can't prove a safe Close, the flag remains informational. Close rules match the exact HTTPS page, panel name and close semantics and require fresh identity checks at dispatch. Captures must be enabled. No custom selectors, code, amounts, credentials or permission tokens are entered or shown in the dashboard.
 
-This applies when an eligible adapter presents the popup at a known checkpoint; short-lived, unnamed or unsupported overlays may not be captured. It does not rewrite old adapter actions. The popup dispatcher itself has no path to Spin or Collect, and reward-profile decisions still run in shadow mode.
+This applies when an eligible adapter presents the popup at a known checkpoint; short-lived, unnamed or unsupported overlays may not be captured. It does not rewrite old adapter actions. The popup dispatcher itself has no path to Spin or Collect, and reward profiles still run in shadow mode unless explicitly enrolled in the one-use fallback.
 
 ### Teach how the adapter finished
 

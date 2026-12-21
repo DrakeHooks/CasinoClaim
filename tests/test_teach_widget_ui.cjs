@@ -16,6 +16,8 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
   const root = path.resolve(__dirname, '../dashboard/static');
   const teach = {
     capture_enabled: false, visual_enabled:false, annotations:{reelzappy:[]}, close_searches:[],
+    live_claim_fallback:{eligible_sites:['reelzappy'],enrollments:{},
+      readiness:{reelzappy:{ready:false,reason:'Add exact positive and negative replay examples.'}}},
     sites:[{id:'reelzappy', label:'Reel Zappy', capture_mode:'passive'},
       {id:'testmanual', label:'Manual test site', capture_mode:'manual_only', note:'No automatic capture for this test.'}],
     review:[], review_count:0, popup_decisions:[],
@@ -65,6 +67,15 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
       writes.push(payload);
       switch (payload.action) {
         case 'capture': teach.capture_enabled = payload.enabled; break;
+        case 'set_claim_fallback': {
+          const settings = teach.live_claim_fallback;
+          if (!settings.eligible_sites.includes(payload.site)
+              || payload.enabled && (!payload.confirm || !settings.readiness[payload.site]?.ready)) {
+            return json({error:'Missing exact live fallback readiness or confirmation'},400);
+          }
+          settings.enrollments[payload.site] = {status:payload.enabled ? 'active' : 'disabled'};
+          break;
+        }
         case 'set_visual':
           teach.visual_enabled = payload.enabled;
           if (!payload.enabled) for (const captures of Object.values(teach.observations)) {
@@ -496,6 +507,51 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await widget.getByRole('button',{name:'Confirm disable and delete'}).click();
     await widget.getByText('Saved screenshots are off',{exact:true}).waitFor();
     assert.deepEqual(writes.at(-1),{action:'set_visual',enabled:false});
+
+    await widget.getByRole('button',{name:'Test recognition'}).click();
+    const fallback = widget.getByRole('group',{name:'Live Collect fallback',exact:true});
+    const enableFallback = fallback.getByRole('button',{name:'Enable missed Collect fallback'});
+    await fallback.getByText('Add exact positive and negative replay examples.',{exact:true}).waitFor();
+    assert.equal(await enableFallback.isEnabled(),false);
+    await widget.getByLabel('Site',{exact:true}).selectOption('testmanual');
+    await fallback.getByText('This site is not supported. Available for: Reel Zappy.',{exact:true}).waitFor();
+    assert.equal(await enableFallback.count(),0);
+    await widget.getByLabel('Site',{exact:true}).selectOption('reelzappy');
+    teach.live_claim_fallback.readiness.reelzappy = {ready:true,reason:'Exact eligible replay verified.'};
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await enableFallback.click();
+    assert.equal(writes.some(row=>row.action==='set_claim_fallback'),false);
+    await fallback.getByText(/Confirm one live fallback attempt for Reel Zappy/).waitFor();
+    await fallback.getByRole('button',{name:'Cancel',exact:true}).click();
+    assert.equal(writes.some(row=>row.action==='set_claim_fallback'),false);
+    await enableFallback.click();
+    await fallback.getByRole('button',{name:'Confirm one-use Collect fallback'}).click();
+    await fallback.getByText('Reel Zappy · Enabled for one attempt',{exact:true}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'set_claim_fallback',site:'reelzappy',enabled:true,confirm:true});
+    await fallback.getByRole('button',{name:'Disable fallback'}).click();
+    await fallback.getByText('Reel Zappy · Disabled',{exact:true}).waitFor();
+    assert.deepEqual(writes.at(-1),{action:'set_claim_fallback',site:'reelzappy',enabled:false});
+
+    teach.live_claim_fallback.enrollments.reelzappy = {status:'held',last_result:'unverified'};
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await fallback.getByText('Check the site yourself.',{exact:false}).waitFor();
+    assert.equal(await enableFallback.count(),0);
+    assert.equal(await fallback.getByRole('button',{name:'Disable fallback'}).count(),0);
+    teach.live_claim_fallback.enrollments.reelzappy = {status:'reserved'};
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await fallback.getByText('One attempt is already in progress.',{exact:false}).waitFor();
+    assert.equal(await enableFallback.count(),0);
+    assert.equal(await fallback.getByRole('button',{name:'Disable fallback'}).count(),0);
+    teach.live_claim_fallback.enrollments.reelzappy = {status:'used',last_result:'claimed'};
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await fallback.getByText('Reel Zappy · Used — claim verified',{exact:true}).waitFor();
+    assert.equal(await enableFallback.isEnabled(),true);
+    teach.live_claim_fallback.enrollments.reelzappy = {status:'stale'};
+    teach.live_claim_fallback.readiness.reelzappy = {ready:false,reason:'Train and replay the changed profile.'};
+    await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
+    await fallback.getByText('Reel Zappy · Needs fresh replay and approval',{exact:true}).waitFor();
+    assert.equal(await enableFallback.isEnabled(),false);
+    assert.equal(writes.filter(row=>row.action==='set_claim_fallback').length,2);
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));

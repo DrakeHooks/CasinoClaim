@@ -16,12 +16,13 @@ REASONS = {
     "repair": "A proposed profile change passed replay. Review it before applying it to shadow recognition.",
     "popup_candidate": "A uniquely closeable promotional popup was observed. Choose what Teach Mode should do next time.",
     "popup_action": "A taught close could not be confirmed or the popup changed. Review it before permitting another attempt.",
+    "live_fallback": "The taught Collect fallback stopped or has no confirmed receipt. Review before acting.",
     "close_search": "The one-time search did not confirm a safe Close. Review the saved evidence.",
     "observed_popup": "A visible popup was captured. Add a label or note to teach what it is.",
     "owner_flag": "You flagged this capture. Your label and match history are in Learn.",
     "no_capture": "The existing check did not reach an observable first-party reward page.",
 }
-PRIORITY = {"close_search": 2, "owner_flag": 4, "observed_popup": 5, "paid_or_play": 0, "protected": 1, "wrong_page": 2, "result_difference": 3, "repair": 4,
+PRIORITY = {"live_fallback": 2, "close_search": 2, "owner_flag": 4, "observed_popup": 5, "paid_or_play": 0, "protected": 1, "wrong_page": 2, "result_difference": 3, "repair": 4,
             "popup_action": 2, "popup_candidate": 4, "ambiguous": 5, "action_candidate": 6, "untrained": 7, "no_capture": 8}
 MAX_REVIEW = 180
 _REWARD_CUE = re.compile(r"\b(?:daily|claim|collect|locked|next reward|receipt|bonus)\b", re.I)
