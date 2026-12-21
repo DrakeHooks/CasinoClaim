@@ -179,7 +179,7 @@ def _label(value):
     return value if not PRIVATE.search(value) and SAFE_COPY.search(value) else ""
 
 
-def sanitize(site, page, raw):
+def sanitize(site, page, raw, *, boxes=None):
     """Persist only constrained labels and fresh ephemeral IDs, never selectors or DOM."""
     page = safe_page(site, page)
     if not page or not isinstance(raw, dict):
@@ -220,6 +220,13 @@ def sanitize(site, page, raw):
         }
         if unsafe:
             row["unsafe"] = True
+        # Image geometry is private viewer metadata, never matcher input.
+        bounds = item.get("bounds")
+        if (boxes is not None and not unsafe and isinstance(bounds, list) and len(bounds) == 4
+                and all(type(n) is int for n in bounds)):
+            left, top, right, bottom = bounds
+            if 0 <= left < right <= 10000 and 0 <= top < bottom <= 10000:
+                boxes[row["id"]] = bounds
         result.append(row)
     capture = {"url": page, "blocked": False, "elements": result}
     if type(raw.get("dialog_count")) is int and 0 <= raw["dialog_count"] <= 80:
@@ -301,7 +308,11 @@ const add = (role,label,scope,e,unsafe=false) => {
         enabled = !!hit && e.contains(hit) && getComputedStyle(e).pointerEvents!=='none' &&
             !e.closest(':disabled,[disabled],[aria-disabled=true],.is-disabled');
     }
-    result.push({role,label,scope,visible:true,enabled:enabled && !unsafe,unsafe});
+    const rect=e.getBoundingClientRect();
+    const fraction=n=>Math.round(Math.max(0,Math.min(n,1))*10000);
+    const bounds=[fraction(rect.left/innerWidth),fraction(rect.top/innerHeight),
+                  fraction(rect.right/innerWidth),fraction(rect.bottom/innerHeight)];
+    result.push({role,label,scope,visible:true,enabled:enabled && !unsafe,unsafe,bounds});
 };
 for (const panel of layers.slice(0,12)) {
     const name=scopeFor(panel,true);
@@ -389,7 +400,8 @@ def observe(browser, site, stage, legacy_outcome=None, run=None, *, dialog_only=
         if current:
             raw = (browser.execute_script(READ_VISIBLE, current, True) if dialog_only else
                    browser.execute_script(READ_VISIBLE, current))
-            observation = sanitize(site, current, raw)
+            boxes = {}
+            observation = sanitize(site, current, raw, boxes=boxes)
         else:
             observation = None if dialog_only else _route_stop(site, location)
         if not observation:
@@ -401,17 +413,19 @@ def observe(browser, site, stage, legacy_outcome=None, run=None, *, dialog_only=
                      (dialog_only and observation.get("review_code") == "paid"))
         ticket = getattr(store, "visual_ticket", None)
         if can_visual and ticket is not None:
-            from teach_hooks import visual_budget
             epoch = ticket()
-            if epoch is not None and visual_budget(site, browser, stage):
+            if epoch is not None:
                 from teach_visual import screen
                 try:
                     if payload := screen(browser, current, popup_only=dialog_only,
                                          paid_ad=observation.get("review_code") == "paid"):
                         repeated = (browser.execute_script(READ_VISIBLE,current,True) if dialog_only else
                                     browser.execute_script(READ_VISIBLE,current))
-                        if sanitize(site,current,repeated) == observation:
-                            capture_args["visual"] = (epoch, payload)
+                        after_boxes = {}
+                        if sanitize(site, current, repeated, boxes=after_boxes) == observation:
+                            # Omit moving markers rather than pointing at the wrong control.
+                            stable = {k:v for k,v in boxes.items() if after_boxes.get(k) == v}
+                            capture_args["visual"] = (epoch, payload, stable)
                 except Exception:
                     # Image failure cannot discard already-collected text evidence.
                     pass

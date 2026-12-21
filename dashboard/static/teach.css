@@ -94,3 +94,22 @@
 .teach-widget .teach-mark-options .teach-pin-fields { margin-top: .5rem; }
 
 .teach-widget .teach-evidence-title { margin: 0 0 .28rem; font-size: 1rem; }
+
+.teach-widget .teach-picker { margin-top: .5rem; }
+.teach-widget .teach-targets { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.teach-widget .teach-target { position: absolute; border-radius: 4px; box-shadow: inset 0 0 0 1px #85caff; }
+.teach-widget .teach-target button {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
+  pointer-events: auto; cursor: pointer; display: grid; place-items: center; padding: 0;
+  width: 24px; height: 24px; border: 2px solid white; border-radius: 50%;
+  font: 700 12px/1 var(--mono,monospace); background: #1557a6; color: white;
+  box-shadow: 0 1px 5px #0009;
+}
+.teach-widget .teach-target:has(button:is(:focus-visible,:hover,[aria-pressed=true])) {
+  z-index: 2; background: #ffb00033; box-shadow: inset 0 0 0 2px #ffc849;
+}
+.teach-widget .teach-target button[aria-pressed=true] { background: #9c4004; }
+.teach-widget .teach-evidence-frame[data-placing=true] .teach-targets { display: none; }
+.teach-widget .teach-image-pins { z-index: 3; }
+.teach-widget .teach-actions button[hidden] { display: none; }
+.teach-widget .teach-target.remembered button:not([aria-pressed=true]) { background: #106844; }

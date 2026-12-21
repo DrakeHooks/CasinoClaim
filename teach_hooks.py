@@ -23,11 +23,7 @@ class _Pass:
     popup_at: float = float("-inf")
     popup_busy: bool = False
     dialog_observations: int = 0
-    visual_popups: int = 0
-    priority_dialog: bool = False
     search_checked: bool = False
-    visual_other: int = 0
-    visual_finish: bool = False
     legacy_outcome: str | None = None
     reports_conflict: bool = False
 
@@ -120,40 +116,16 @@ def dedicated_driver_boundary(site, driver):
         pass
 
 
-def visual_budget(site, browser, stage):
-    """Bound image work within an existing run; no browser is started for it."""
-    active = _active.get()
-    if active is None or active.site != site or active.browser is not browser:
-        return False
-    if stage == "finish":
-        if active.visual_finish:
-            return False
-        active.visual_finish = True
-    elif stage == "popup":
-        if active.visual_popups >= (3 if active.priority_dialog else 2):
-            return False
-        active.visual_popups += 1
-    else:
-        if active.visual_other >= 2:
-            return False
-        active.visual_other += 1
-    return True
-
-
 def capture_dialog_now(site, browser, *, priority=False):
     """Capture before an existing adapter would dismiss a visible dialog."""
     active = _active.get()
     limit = 4 if priority else 3
     if active is None or active.site != site or active.browser is not browser or active.dialog_observations >= limit:
         return False
-    active.priority_dialog = priority
-    try:
-        if observe(browser, site, "popup", run=active.id, dialog_only=True):
-            active.dialog_observations += 1
-            return True
-        return False
-    finally:
-        active.priority_dialog = False
+    if observe(browser, site, "popup", run=active.id, dialog_only=True):
+        active.dialog_observations += 1
+        return True
+    return False
 
 
 def apply_popup_boundary(site, browser, *, allow_close=True, priority=False):

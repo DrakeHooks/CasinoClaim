@@ -14,6 +14,8 @@ from uuid import uuid4
 
 PRESETS = frozenset(("popup_noise", "useful", "claim_control", "page_state",
                      "wrong_page", "blocked", "other"))
+INTENTS = frozenset(("reward", "claim", "dismiss", "keep", "success", "locked", "wallet",
+                     "timer", "switch", "navigate", "wait", "ignore", "manual", "retry_later", "review"))
 MAX_FLAGS = 180
 MAX_SITE_FLAGS = 24
 MAX_NOTE = 1000
@@ -25,7 +27,7 @@ _PIN_DIGITS = 5
 _ROLES = frozenset(("button", "link", "heading", "dialog", "status", "region", "text", "group"))
 _ANCHORS = frozenset(("heading", "dialog", "region", "group"))
 _PUBLIC = ("id", "site", "observation_id", "category", "note", "pin", "created_at", "updated_at",
-           "match_count", "last_seen_at", "last_observation_id", "learnable")
+           "match_count", "last_seen_at", "last_observation_id", "learnable", "element_id", "element_label", "intent")
 
 
 def _known(site):
@@ -145,16 +147,42 @@ def _source(site, observation):
     return ident
 
 
-def save(data, site, observation, *, category, note, pin=None, annotation_id=None, now=None):
+def _element_key(observation, item):
+    # ID and position can change. Require the same page, panel and element state.
+    return _hash([observation["url"], item["role"], item["label"].casefold(),
+                  (item.get("scope") or "").casefold(), item["enabled"]])
+
+
+def _targets(observation):
+    return [e for e in observation["elements"] if e.get("visible") and not e.get("unsafe")]
+
+
+def save(data, site, observation, *, category, note, pin=None, annotation_id=None, now=None,
+         element_id=None, intent=None):
     """Save one owner flag. The caller must verify the original image for pins."""
     _known(site)
     category = _plain(category, MAX_CATEGORY)
     note = _plain(note, MAX_NOTE, multiline=True)
     pin = _pin(pin)
-    if not category and not any(unicodedata.category(ch)[0] in "LNS" for ch in note):
+    if intent is not None and (not isinstance(intent, str) or intent not in INTENTS):
+        raise ValueError("Choose an available action.")
+    if not intent and not category and not any(unicodedata.category(ch)[0] in "LNS" for ch in note):
         raise ValueError("Choose a category or write a meaningful note.")
     instant_ns = time.time_ns() if now is None else now * 1_000_000_000
     now = instant_ns // 1_000_000_000
+    binding = {"intent": intent, "element_id": element_id, "element_label": None, "_element_key": None}
+    if element_id is not None and observation is not None:
+        if observation.get("blocked") or not isinstance(element_id, str):
+            raise ValueError("Choose a safe element on this capture.")
+        items = _targets(observation)
+        selected = [e for e in items if e["id"] == element_id]
+        if len(selected) != 1:
+            raise ValueError("Choose a safe element on this capture.")
+        item = selected[0]
+        binding["element_label"] = item["label"]
+        key = _element_key(observation, item)
+        if sum(_element_key(observation, e) == key for e in items) == 1:
+            binding["_element_key"] = key
     if annotation_id is not None:
         entries, index, existing = _lookup(data, site, annotation_id)
         if observation is not None:
@@ -164,6 +192,20 @@ def save(data, site, observation, *, category, note, pin=None, annotation_id=Non
         elif pin is not None and pin != existing.get("pin"):
             raise ValueError("Select the original capture to move its pin.")
         row = {**existing, "category": category, "note": note, "pin": pin, "updated_at": now}
+        if observation is None:
+            if element_id != existing.get("element_id"):
+                raise ValueError("Select the original capture to change its element.")
+            row["intent"] = intent
+        else:
+            if existing.get("element_id") != element_id:
+                row.update(match_count=0, last_seen_at=None, last_observation_id=None, _recent_runs=[],
+                           _created_ns=instant_ns, created_at=now)
+                for obs in data.get("observations", {}).get(site, []):
+                    if annotation_id in obs.get("matched_annotations", []):
+                        obs["matched_annotations"].remove(annotation_id)
+                        obs.get("matched_elements", {}).pop(annotation_id, None)
+            row.update(binding)
+            row["learnable"] = bool(row.get("_signature") and (not element_id or binding["_element_key"]))
         entries[index] = row
         return _public(row)
 
@@ -175,9 +217,9 @@ def save(data, site, observation, *, category, note, pin=None, annotation_id=Non
     pattern = screen_key(observation, site=site)
     source_at = observation.get("observed_at")
     row = {
-        "id": uuid4().hex, "site": site, "observation_id": ident, "category": category,
+        **binding, "id": uuid4().hex, "site": site, "observation_id": ident, "category": category,
         "note": note, "pin": pin, "created_at": now, "updated_at": now, "match_count": 0,
-        "last_seen_at": None, "last_observation_id": None, "learnable": pattern is not None,
+        "last_seen_at": None, "last_observation_id": None, "learnable": bool(pattern and (not element_id or binding["_element_key"])),
         "_signature": pattern, "_source_run": _run(observation.get("run")),
         "_source_at": source_at if type(source_at) is int else now,
         "_created_ns": instant_ns, "_recent_runs": [],
@@ -215,8 +257,17 @@ def learn(data, site, observation, *, now=None):
     if not key:
         return []
     matches = []
+    targets = {}
+    for el in _targets(observation):
+        targets.setdefault(_element_key(observation, el), []).append(el["id"])
     for row in entries:
-        if (row["_signature"] != key or row["_source_run"] == run or row["observation_id"] == ident
+        if row.get("element_id"):
+            ids = targets.get(row.get("_element_key"), [])
+            if not row["learnable"] or len(ids) != 1:
+                continue
+        elif row["_signature"] != key:
+            continue
+        if (row["_source_run"] == run or row["observation_id"] == ident
                 or seen_at < row["_source_at"]
                 or (not row["_source_run"] and seen_at == row["_source_at"])):
             continue
@@ -231,7 +282,10 @@ def learn(data, site, observation, *, now=None):
             if row["last_seen_at"] is None or seen_at >= row["last_seen_at"]:
                 row["last_seen_at"] = seen_at
                 row["last_observation_id"] = ident
-        matches.append(_public(row))
+        match = _public(row)
+        if row.get("element_id"):
+            match["matched_element_id"] = ids[0]
+        matches.append(match)
     return matches
 
 

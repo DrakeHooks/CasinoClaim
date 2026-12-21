@@ -1,4 +1,4 @@
-"""Optional local-only screenshots. Pixels and pin positions never drive actions."""
+"""Local-only screenshots. Pixels and pin positions never drive actions."""
 import base64
 from io import BytesIO
 import os
@@ -64,15 +64,15 @@ def screen(browser, canonical_url, *, popup_only=False, paid_ad=False):
         pose = driver.execute_script(PROBE, canonical_url, popup_only, paid_ad)
         if not isinstance(pose, list) or len(pose) != 7:
             return None
-        take = getattr(driver, "get_screenshot_as_base64", None)
-        if not callable(take):
+        try:
+            encoded = driver.get_screenshot_as_base64()
+            if not isinstance(encoded, str) or len(encoded) > (MAX_SOURCE * 4 // 3) + 4:
+                return None
+            source = base64.b64decode(encoded, validate=True)
+        except Exception:
+            source = driver.get_screenshot_as_png()
+        if not isinstance(source, bytes) or driver.execute_script(PROBE, canonical_url, popup_only, paid_ad) != pose:
             return None
-        encoded = take()
-        if not isinstance(encoded, str) or len(encoded) > (MAX_SOURCE * 4 // 3) + 4:
-            return None
-        if driver.execute_script(PROBE, canonical_url, popup_only, paid_ad) != pose:
-            return None
-        source = base64.b64decode(encoded, validate=True)
         if not source.startswith(b"\x89PNG\r\n\x1a\n") or len(source) > MAX_SOURCE:
             return None
         from PIL import Image
@@ -83,10 +83,12 @@ def screen(browser, canonical_url, *, popup_only=False, paid_ad=False):
             # Allocate a fresh image so neither PNG metadata nor a profile is retained.
             clean = Image.new("RGB", raw.size)
             clean.paste(raw.convert("RGB"))
-            result = BytesIO()
-            clean.save(result, "JPEG", quality=77, optimize=True)
-            data = result.getvalue()
-            return data if len(data) <= MAX_JPEG else None
+            for quality in (77, 60, 42):
+                result = BytesIO()
+                clean.save(result, "JPEG", quality=quality, optimize=True)
+                if result.tell() <= MAX_JPEG:
+                    return result.getvalue()
+            return None
     except Exception:
         return None
 

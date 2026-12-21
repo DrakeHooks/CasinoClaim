@@ -452,12 +452,23 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await widget.getByRole('button',{name:'Confirm enabling screenshots'}).click();
     await widget.getByText('Saved screenshots enabled',{exact:true}).waitFor();
     await widget.getByRole('button',{name:'Capture evidence',exact:true}).click();
-    teach.observations.reelzappy.unshift({...observation,id:'visual-new',visual:true,observed_at:Date.now()/1000});
+    teach.observations.reelzappy.unshift({...observation,id:'visual-new',visual:true,boxes:{collect:[2000,3000,4500,4100],paid:[0,0,300,300]},observed_at:Date.now()/1000});
     await widget.getByRole('button',{name:'Refresh Teach & Learn captures'}).click();
     await widget.getByLabel('Capture',{exact:true}).selectOption('visual-new');
     await widget.getByRole('img',{name:'Saved screenshot from this adapter capture'}).waitFor();
     assert.deepEqual(imageReads.at(-1),{id:'visual-new',guard:'1'});
     const shot = widget.getByRole('img',{name:'Saved screenshot from this adapter capture'});
+    const marker = widget.locator('.teach-target button');
+    assert.equal(await marker.count(),1);
+    await marker.click();
+    const picker = widget.getByLabel('Element to flag',{exact:true});
+    const intent = widget.getByLabel('Action or context',{exact:true});
+    assert.equal(await picker.inputValue(),'collect');
+    await intent.selectOption('claim');
+    await widget.getByRole('button',{name:'Review training label'}).waitFor();
+    assert.equal(await marker.getAttribute('aria-pressed'),'true');
+    await picker.selectOption('');
+    await intent.selectOption('');
     const shotSource = await shot.getAttribute('src');
     assert.ok(shotSource.startsWith('blob:'));
     await widget.getByRole('button',{name:'View larger screenshot'}).click();
@@ -529,7 +540,7 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await widget.getByRole('button',{name:'Confirm next-run search'}).click();
     await widget.getByText('A future close search is already queued',{exact:false}).waitFor();
     assert.deepEqual(writes.at(-1),{action:'save_annotation',site:'reelzappy',capture_id:'observed-1',
-      category:'claim_control',note:'Detected element: Collect · button · in Daily Bonus',pin:null,
+      element_id:'collect',category:'claim_control',note:'Detected element: Collect · button · in Daily Bonus',pin:null,
       future_action:'search_close',confirm:true});
     await widget.getByRole('button',{name:'Learn',exact:true}).click();
     const searches = widget.getByRole('list',{name:'Future popup searches'});
@@ -658,10 +669,14 @@ test('Teach Mode uses saved captures to train, replay, and approve shadow rules 
     await widget.getByLabel('Capture',{exact:true}).selectOption('observed-1');
     await expand(widget,'Popup action');
     assert.equal(await widget.getByRole('checkbox',{name:'Find and close this popup next run'}).isEnabled(),false);
+    await widget.getByLabel('Element to flag',{exact:true}).selectOption('wallet');
+    await widget.getByLabel('Action or context',{exact:true}).selectOption('wallet');
     await widget.getByLabel('Flag note',{exact:true}).fill('Passive note while using the adapter alone.');
     await widget.getByRole('button',{name:'Save flag',exact:true}).click();
     await widget.getByText('Passive note while using the adapter alone.',{exact:true}).waitFor();
     assert.equal(writes.at(-1).action,'save_annotation');
+    assert.equal(writes.at(-1).element_id,'wallet');
+    assert.equal(writes.at(-1).intent,'wallet');
     assert.equal(Object.hasOwn(writes.at(-1),'future_action'),false);
   } finally {
     await browser?.close();
@@ -695,6 +710,7 @@ test('Read-only observer extracts scoped controls from rendered DOM and stops at
     const buttons = out.elements.filter(e=>e.role==='button' && e.label==='Collect');
     assert.deepEqual(buttons.map(e=>e.scope), ['Progressive Daily Bonus','Weekly Reward']);
     assert.ok(buttons.every(e=>e.enabled));
+    assert.ok(buttons.every(({bounds:[l,t,r,b]})=>l<r && t<b && l>=0 && b<=10000));
     assert.ok(out.elements.find(e=>e.label==='Close' && e.scope==='Spring Promotion'));
     assert.ok(out.elements.find(e=>e.label==='Paid action' && e.unsafe && !e.enabled));
     assert.ok(out.elements.find(e=>e.label==='Sweeps wallet' && !e.unsafe));

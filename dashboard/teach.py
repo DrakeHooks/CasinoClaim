@@ -201,10 +201,13 @@ class TeachStore:
                 "close_searches": teach_search.public(data),
                 "live_claim_fallback": teach_claim_fallback.state(data),
                 "profiles": data["profiles"],
-                "observations": {site: [{k:v for k,v in capture.items() if k not in {"sample","previous","run","matched_annotations"}}
+                "observations": {site: [{k:v for k,v in capture.items() if k not in {"sample","previous","run","matched_annotations","boxes","matched_elements"}}
                                          | {"has_previous":"previous" in capture, "visual": capture["id"] in visuals,
+                                            "boxes": capture.get("boxes", {}) if capture["id"] in visuals else {},
                                             "can_search_close": teach_search.identity(site,capture) is not None,
                                             "dialog_title": (teach_search.identity(site,capture) or (None,None))[1],
+                                            "matched_elements": {i:e for i,e in capture.get("matched_elements",{}).items()
+                                                                 if i in active_note_ids},
                                             "matched_annotations":[i for i in capture.get("matched_annotations",[]) if i in active_note_ids]}
                                         for capture in captures] for site,captures in data["observations"].items()},
                 "fixture_counts": {site: len(v) for site, v in data["fixtures"].items()},
@@ -511,12 +514,19 @@ class TeachStore:
                               x["stage"] == stage and x["sample"] == observed), None)
             visual_ok = (visual and data["visual_enabled"] and self._visual_epoch == visual[0] and
                          (not observed.get("blocked") or (stage=="popup" and observed.get("review_code")=="paid")))
+            if visual_ok and len(visual) == 3:
+                result["boxes"] = visual[2]
             if duplicate:
                 if visual_ok and teach_visual.get(self._visual_dir, duplicate["id"]) is None:
+                    duplicate["boxes"] = result.get("boxes", {})
+                    self._commit(data)
                     teach_visual.save(self._visual_dir, duplicate["id"], visual[1])
                     self._visual_ids(data)
                 return
-            result["matched_annotations"] = [row["id"] for row in teach_annotations.learn(data, site, result)]
+            matches = teach_annotations.learn(data, site, result)
+            result["matched_annotations"] = [row["id"] for row in matches]
+            result["matched_elements"] = {row["id"]: row["matched_element_id"] for row in matches
+                                          if row.get("matched_element_id")}
             trail.insert(0, result)
             del trail[MAX_SNAPSHOTS:]
             resolve_covered_gap(data, site)
@@ -560,6 +570,9 @@ class TeachStore:
                 if set(body) != {"action","enabled"} or type(body["enabled"]) is not bool:
                     raise ValueError("Choose whether to capture read-only observations.")
                 data["capture_enabled"] = body["enabled"]
+                if body["enabled"] and not data.get("visual_opt_out"):
+                    data["visual_enabled"] = True
+                    self._start_consumer()
                 self._commit(data)
                 self._visual_epoch += 1
                 self._search_seen.clear()
@@ -571,6 +584,7 @@ class TeachStore:
                 if body["enabled"] and not self.capture_enabled:
                     raise ValueError("Enable read-only captures before enabling screenshots.")
                 data["visual_enabled"] = body["enabled"]
+                data["visual_opt_out"] = not body["enabled"]
                 self._commit(data)
                 self._visual_epoch += 1
                 if body["enabled"]:
@@ -615,7 +629,7 @@ class TeachStore:
                 message = ("One fallback is enabled for a later run that misses Collect without clicking."
                            if body["enabled"] else "Collect fallback disabled.")
             elif action == "save_annotation":
-                if set(body) - {"action","site","capture_id","category","note","pin","annotation_id","future_action","confirm"}:
+                if set(body) - {"action","site","capture_id","category","note","pin","annotation_id","future_action","confirm","element_id","intent"}:
                     raise ValueError("Choose a captured screen and an owner label or note.")
                 note_id = body.get("annotation_id")
                 capture_id = body.get("capture_id")
@@ -634,7 +648,9 @@ class TeachStore:
                 if pin is not None and (not existing or pin != existing["pin"]) and self.visual(capture_id) is None:
                     raise ValueError("A new pin requires the original screenshot.")
                 mark = teach_annotations.save(data, site, source, category=body.get("category"),
-                              note=body.get("note"), pin=pin, annotation_id=note_id)
+                              note=body.get("note"), pin=pin, annotation_id=note_id,
+                              element_id=body.get("element_id", existing.get("element_id") if existing else None),
+                              intent=body.get("intent", existing.get("intent") if existing else None))
                 record_notice(data,site,"owner_flag",now=int(time.time()),observation=source,
                               annotation_id=mark["id"])
                 if "future_action" in body or "confirm" in body:
