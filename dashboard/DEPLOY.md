@@ -2,8 +2,8 @@
 
 The dashboard runs in the bot process and uses the same scheduler and TOML
 file as the Discord commands. It is **off by default** and does not expose any
-public endpoint by itself. Settings shows the real Discord connection state
-and the update controls. For a fresh install, follow the [README quick start](../README.md#installation).
+public endpoint by itself. Settings shows whether Discord is connected, disconnected,
+or disabled, along with the update controls. For a fresh install, follow the [README quick start](../README.md#installation).
 
 ## Enable the dashboard on an existing install
 
@@ -12,9 +12,7 @@ repository checkout, .env, and docker-compose.yml. Keep the existing directory
 and Compose project so the deployment uses the same configuration and Chrome
 volume. Run the commands on the bot host, not on your laptop.
 
-1. Update the existing checkout on its current release channel: `main` for
-   stable or `testing` for previews. Confirm you have Docker Compose 2.24.4+.
-   Do not switch tags or Compose project names just to enable the dashboard.
+1. Update the checkout on your current branch (`main` for stable releases or `testing` for previews). Confirm you have Docker Compose 2.24.4+.
 2. Create a private directory and copy your current environment file into it:
 
    ~~~sh
@@ -55,6 +53,48 @@ volume. Run the commands on the bot host, not on your laptop.
    credentials. The dashboard overlay removes the base Compose file’s VNC
    port. Use both Compose files for future bot updates if the dashboard is
    enabled.
+
+## Run without Discord
+
+Fresh installs with neither `DISCORD_TOKEN` nor `DISCORD_CHANNEL` use
+dashboard-only mode. The [setup wizard](../ops/setup-dashboard.py) configures
+the authenticated dashboard locally without Discord values. Existing installs
+with both values continue using Discord unless you opt out.
+
+To disable Discord on an existing dashboard installation, add
+`CASINOCLAIM_DASHBOARD_ONLY=1` to the active `dashboard-secrets/.env` and
+recreate only `casino-bot` with the same Compose files and project. Keep
+`DASHBOARD_PASSWORD` and your exact `DASHBOARD_ORIGIN` configured. Leave the
+Discord credentials in place if you may want them later. To restore Discord,
+remove the override and recreate with both Discord values set.
+
+The scheduler, dashboard controls, logs, and stored data remain available.
+Discord commands and notifications are off, and verification workflows that
+require Discord cannot be completed in this mode.
+
+## Enable the live browser viewer
+
+In the authenticated dashboard, choose **Edit layout → Widgets → Live
+Browser → Apply selection → Save layout**. Saving enables the widget
+immediately and updates the active environment file. No manual edit or
+container restart is needed. Press **Start preview** to see the display.
+The compact viewer stays inside the dashboard. Choose **Open full view** to
+watch the same feed in a separate dashboard tab with more room. Both views
+start paused and are read-only: they never send input to the browser.
+
+Keep the dashboard private: anyone with dashboard access can start the
+preview while enabled and may see unredacted account details. Use SSH
+forwarding or a protected HTTPS route, not public HTTP. The browser does not
+connect to port 5900. Frames are sampled only on request and are not written
+to disk.
+
+To make the inline preview larger, use **Edit layout**, drag the widget’s bottom-right
+corner diagonally, then select **Save layout**. The size controls also work with
+the keyboard. Both views fit the whole browser frame without cropping it.
+
+To disable the preview for all dashboard viewers, remove **Live Browser**
+from the widget list and **Save layout**. Pausing the preview stops it only
+in your tab.
 
 ## Open the dashboard from another computer
 
@@ -109,8 +149,8 @@ locally. Keep the dashboard and VNC ports off the public internet.
   data; leave it off unless you mean to use that feature.
 - **Start** starts or resumes scheduled jobs. **Pause** keeps their next run
   times and lets the current browser job finish. **Stop** stops scheduling.
-  A Selenium job already in its worker can finish normally. Discord stays
-  online. These controls don't power off or restart the container.
+  A Selenium job already in its worker can finish normally. If enabled,
+  Discord stays online. These controls don't power off or restart the container.
   **Restart** uses the same bot restart as Discord's `!restart`; the
   dashboard briefly disconnects and the process supervisor brings the bot
   back. This does not check for a new image, pull one, or reboot the host.
@@ -118,12 +158,11 @@ locally. Keep the dashboard and VNC ports off the public internet.
   private dashboard only. The feed shows selected scheduler, browser, and bot
   events, not raw console output or credentials. Edit the layout to move,
   resize, or pin the panel. Recent events clear when the bot restarts.
-- **Countdowns** reflect confirmed timers the bot records. The scheduler
-  interval isn't used as a site's timer. The existing stable Yay Casino
-  integration is unchanged; its preview-only automatic countdown and wallet
-  collection are not part of this release.
-- **Balances** are checked on supported browser runs, including command-only
-  integrations. Enter Yay Casino balances manually on stable. The
+- **Countdowns** reflect confirmed timers the bot records. After a successful
+  Yay Casino claim, a visible timer can update the dashboard without a second
+  Discord message. The scheduler interval isn't used as a site's timer.
+- **Balances** are checked on existing browser runs for all 38 catalog
+  casinos with a schedule or command, including command-only sites. The
   bot keeps only a sign-in marker during the claim. After claim logic
   and status reporting finish, it returns from a recognized rewards
   view to the same-site lobby if needed. It stops on sign-in, security,
@@ -142,7 +181,7 @@ locally. Keep the dashboard and VNC ports off the public internet.
   currency labels, accessible names and local wallet rows rather than relying
   on generated CSS. Only recognized ordinary promotions can be closed;
   authentication, verification and payment prompts are left alone.
-  Zula, Sportzino, American Luck, Luck Party and Win Bonanza also
+  Zula, Yay Casino, Sportzino, American Luck, Luck Party and Win Bonanza also
   recognize the paired GC/SC lobby switch and its selected-state indicator.
   The scanner waits for the selected SC amount to settle, then restores GC
   if it changed the selection.
@@ -190,21 +229,29 @@ redemption. Keep the ledger in the same private backup as dashboard-state.json.
 Use **Edit layout** on Dashboard or Redemptions to arrange its panels. On
 Dashboard, the edit controls also include **Add chart**. Save the layout to
 keep the chart's placement. Drag a panel by its handle or move it with the
-up/down controls; resize from the lower corner or with the keyboard controls. **Save layout** keeps each page's
-arrangement independently. Pinned charts stay put until unpinned. **Reset**
+up/down controls. Drag the bottom-right resize handle to change width and height
+together; the widget snaps to the grid when you release it. On a single-column
+phone layout, the handle changes height. The size controls are also keyboard
+accessible. **Save layout** keeps each page's arrangement independently. Pinned charts stay put until unpinned. **Reset**
 previews the defaults without changing site data or ledger entries.
 
-The optional [Alpine host updater](../docs/dashboard-updater.md) is for
-`testing` only. For `main`, keep using the normal Compose update workflow
-with the same project and both Compose files.
+For automatic image updates on either branch, follow the [Watchtower setup](../README.md#watchtower).
+The optional [Alpine host updater](../docs/dashboard-updater.md) supports only `testing`.
+Choose one updater per installation to avoid competing restarts.
 
 ### Optional widgets and refresh
 
-On the Dashboard select **Edit layout → Widgets** to add System performance,
-Next recorded unlocks, Balance scan coverage, Social casino news, or Public freebies. New widgets are off by
-default. Changes are previews until you save the layout; removing a widget
-doesn't delete its underlying data. Pin a widget to keep its layout position,
-then unpin before removing it.
+On the Dashboard select **Edit layout → Widgets** to add Recent Claims,
+System performance, Next recorded unlocks, Balance scan coverage, Social casino
+news, or Public freebies. Existing layouts stay as saved. Changes are previews
+until you save the layout; removing a widget doesn't delete its data. Pin a
+widget to keep its position, then unpin before removing it.
+
+Recent Claims shows the casino, time, and outcome: Claimed, Unavailable, or
+Unverified. Live Logs shows the recorded outcome as well as operational events
+like a check starting or finishing. A completed check by itself does not mean
+the reward was collected. Results that weren't previously recorded cannot be
+reconstructed from the live log.
 
 System performance shows CPU, memory, I/O pressure and free space from sources
 available to the bot. A container reading is scoped to the available cgroup;
@@ -216,10 +263,23 @@ changing scheduled runs. It is not a substitute for host monitoring.
 
 ### Persistence and backups
 
+**Settings → Data & backups** covers local persistence. The adjacent
+**Security** section points to the [release trust guide](../SECURITY.md) for
+optional image pinning and encrypted backups. Opening the page changes neither
+the update policy nor your credential storage.
+
+The Settings schedule editor accepts days, hours, or minutes. The scheduler
+still stores the original `interval_minutes` values in TOML, so an existing
+install doesn't need a configuration rewrite or profile migration.
+
 Back up the bot's mounted config directory, including dashboard-state.json and
-the scheduler TOML, to separate storage. Keep the runtime .env backup separate
+the scheduler TOML, to separate storage. Exclude the temporary Teach & Learn
+`teach-screenshots/` directory from backup. Keep the runtime .env backup separate
 and encrypted, and don't include it in support logs. Appearance and dashboard
 behavior live in browser storage; saved widget layouts live in dashboard state.
+Customize the dashboard from **Settings → Appearance**. Presets are a starting
+point; you can tune colors, typography, and the way panels are spaced without
+altering saved layouts or changing the dashboard for other browsers.
 
 **Social casino news** and **Public freebies** are optional RSS panels.
 Sources are curated public feeds. Readers only visit a publisher if they

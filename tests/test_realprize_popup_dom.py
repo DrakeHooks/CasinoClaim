@@ -64,6 +64,12 @@ check('<header><button data-test="top-bar-menu-button">Account</button></header>
 check('<header><button data-test="top-bar-menu-button">Account</button><a href="#!login">Log In</a></header>');
 check('<header><button data-test="top-bar-menu-button">Account</button></header><main aria-busy="true">Loading</main>');
 check('<main>Loading</main>');
+check('<div role="dialog" aria-label="Day 7 Reward"><p>No purchase necessary</p><button id="seventh">Collect</button></div>');
+check('<div role="dialog"><h2>Day Seven Bonus</h2><button id="spin">Spin wheel</button><button id="seventh">Collect</button></div>');
+check('<div role="dialog"><h2>Day 7 Prize</h2><p>Prize was successfully collected</p></div>');
+check('<div role="dialog"><h2>Day 7 Reward</h2><p>Free reward</p><button>Collect</button><button>Claim</button></div>');
+check('<div role="dialog"><h2>Day 7 Reward</h2><p>Free reward</p><form><button>Collect</button></form></div>');
+check('<div role="dialog"><h2>Day 7 Reward</h2><button>Collect</button></div>');
 document.getElementById('result').textContent = JSON.stringify(result);
 </script>""")
             output = subprocess.run(
@@ -94,6 +100,12 @@ document.getElementById('result').textContent = JSON.stringify(result);
             ("lobbyReady", False),
             ("lobbyReady", False),
             ("lobbyReady", False),
+            ("followUp", {"element": "seventh", "ambiguous": False, "confirmed": False}),
+            ("followUp", {"blocked": True}),
+            ("followUp", {"element": None, "ambiguous": False, "confirmed": True}),
+            ("followUp", {"element": None, "ambiguous": True, "confirmed": False}),
+            ("followUp", {"element": None, "ambiguous": False, "confirmed": False}),
+            ("followUp", {"element": None, "ambiguous": False, "confirmed": False}),
         ]
         self.assertEqual(len(data), len(expected))
         for i, (state, (key, value)) in enumerate(zip(data, expected)):

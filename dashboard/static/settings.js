@@ -60,6 +60,36 @@
   }
   function selectField(label, control) { return el('label', { class: 'field' }, label, control); }
 
+  // Keep minutes as the API unit; the selector is only a display/input choice.
+  const intervalUnits = { minutes: 1, hours: 60, days: 1440 };
+  const minimumInterval = 0.000001, maximumInterval = 525600;
+  const intervalRead = new WeakMap();
+  function intervalField(name, label, minutes, context) {
+    const initialUnit = minutes % 1440 === 0 ? 'days' : minutes % 60 === 0 ? 'hours' : 'minutes';
+    const initialValue = minutes / intervalUnits[initialUnit];
+    const input = el('input', { type: 'number', name, value: initialValue, step: 'any', required: true,
+      'aria-label': context + ' ' + label.toLowerCase() });
+    const unit = el('select', { name: name + ':unit', 'aria-label': context + ' interval unit' },
+      Object.keys(intervalUnits).map(value => el('option', { value, selected: value === initialUnit }, value)));
+    function updateLimits() {
+      const multiplier = intervalUnits[unit.value];
+      input.min = minimumInterval / multiplier;
+      input.max = maximumInterval / multiplier;
+    }
+    updateLimits();
+    unit.addEventListener('change', updateLimits);
+    intervalRead.set(input, () => {
+      const amount = input.valueAsNumber;
+      if (amount === initialValue && unit.value === initialUnit) return minutes;
+      const converted = amount * intervalUnits[unit.value];
+      if (!finite(converted) || converted < minimumInterval || converted > maximumInterval)
+        throw new Error(context + ' interval must be positive and no longer than 365 days.');
+      return converted;
+    });
+    return el('div', { class: 'interval-field' }, el('span', { class: 'interval-label' }, label),
+      el('div', { class: 'interval-controls' }, input, unit));
+  }
+
   const configGroups = {
     bot: 'Bot preferences',
     autoauth: 'Automatic authentication',
@@ -78,10 +108,12 @@
         !secretConfig(key) && (typeof value === 'boolean' || typeof value === 'string' || finite(value) ||
         (Array.isArray(value) && value.every(x => x == null || ['string','number','boolean'].includes(typeof x)))));
       if (!collection.length) continue;
+      const valueContext = label;
       const fields = collection.map(([key, value]) => {
         const name = section + ':' + key;
         const label = labelize(key);
         if (typeof value === 'boolean') return el('label', { class: 'field checkbox' }, el('input', { type: 'checkbox', name, checked: value }), label);
+        if (finite(value) && key === 'interval_minutes') return intervalField(name, 'Run every', value, valueContext);
         if (finite(value)) return field(name, label, { type: 'number', step: section === 'bot' ? '1' : 'any',
           min: key === 'loop_stagger_seconds' ? 0 : 1, max: section === 'bot' ? 86400 : 525600, value, required: true });
         if (Array.isArray(value)) return selectField(label, el('textarea', { name, rows: 3 }, JSON.stringify(value)));
@@ -93,7 +125,7 @@
       const rows = config.casinos.map(item => el('div', { class: 'casino-config',
         'data-name': (item.display_name || item.key).toLowerCase() + ' ' + item.key.toLowerCase() },
         el('label', { class: 'field checkbox' }, el('input', { type: 'checkbox', name: 'enabled:' + item.key, checked: !!item.enabled }), item.display_name || item.key),
-        field('interval:' + item.key, 'Check every (minutes)', { type: 'number', min: 0.000001, max: 525600, step: 'any', value: item.interval_minutes ?? 1440, required: true })));
+        intervalField('interval:' + item.key, 'Check every', item.interval_minutes ?? 1440, item.display_name || item.key)));
       const search = el('input', {type:'search', id:'schedule-search', value:scheduleQuery,
         placeholder:'Filter casinos', autocomplete:'off'});
       const count = el('span', {role:'status',class:'schedule-count'});
@@ -131,7 +163,7 @@
           const input = controls.namedItem(section + ':' + key);
           if (!input) continue;
           if (typeof current === 'boolean') group[key] = input.checked;
-          else if (finite(current)) group[key] = input.valueAsNumber;
+          else if (finite(current)) group[key] = intervalRead.has(input) ? intervalRead.get(input)() : input.valueAsNumber;
           else if (Array.isArray(current)) {
             let collection;
             try { collection = JSON.parse(input.value); } catch (_) { throw new Error(labelize(key) + ' must be an array, e.g. ["a", "b"].'); }
@@ -144,17 +176,23 @@
       config.casinos = (state.config?.casinos || []).map(item => ({
         key: item.key, display_name: item.display_name,
         enabled: controls.namedItem('enabled:' + item.key)?.checked ?? item.enabled,
-        interval_minutes: controls.namedItem('interval:' + item.key)?.valueAsNumber ?? item.interval_minutes,
+        interval_minutes: intervalRead.get(controls.namedItem('interval:' + item.key))?.() ?? item.interval_minutes,
       }));
       await save('/api/config', { config }, 'Settings saved to TOML.');
     } catch (error) { setNotice(error.message, true); }
   }
 
+  let discordDisabled = false;
   function updateDiscordStatus(discord) {
+    if (discord !== undefined) discordDisabled = discord?.discord_enabled === false;
+    const lamp = $('discord-light');
+    const link = $('discord-link');
+    lamp.hidden = link.hidden = discordDisabled;
+    $('discord-disabled').hidden = !discordDisabled;
+    if (discordDisabled) return;
     const connected = discord?.connected;
     const label = connected === true ? 'Discord connected' :
       connected === false ? 'Discord disconnected' : 'Discord status unknown';
-    const lamp = $('discord-light');
     if (lamp.title !== label) {
       lamp.title = label;
       lamp.setAttribute('aria-label', label);
@@ -170,7 +208,7 @@
       if (invite.protocol === 'https:' && !invite.username && !invite.password && !invite.port &&
           ['discord.com', 'www.discord.com', 'discord.gg'].includes(invite.hostname)) href = invite.href;
     } catch (_) { /* No Discord invite was configured. */ }
-    $('discord-link').href = href;
+    link.href = href;
   }
 
   async function loadStatus({ initial = false } = {}) {

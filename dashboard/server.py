@@ -1,4 +1,4 @@
-"""Authenticated local dashboard, with private on-disk state and no site traffic."""
+"""Authenticated local dashboard, with private on-disk state and opt-in public assets."""
 
 import base64
 import binascii
@@ -28,9 +28,13 @@ from dotenv.parser import parse_stream
 
 from casino_credentials import MAX_ENV_BYTES, credential_env_path
 
+from .font_library import FontLibraryError, catalog_payload, install_font, parse_font_path, read_cached_font
+from .claim_outcomes import ClaimOutcomeParser, LEGACY_SITE_LABELS, STATUSES, STATUS_LOG_EVENT
 from .live_log import LiveLog
+from .live_view import LiveView
 from .performance import PerformanceMonitor
 from .public_feeds import public_feed_state
+from .teach import store_for as teach_store_for
 from .update_api import UpdateRequestError, queue_update, update_status
 
 
@@ -46,10 +50,15 @@ STATIC = {
     "/rain-glass.css": ("rain-glass.css", "text/css; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/teach.js": ("teach.js", "text/javascript; charset=utf-8"),
+    "/teach.css": ("teach.css", "text/css; charset=utf-8"),
     "/updater.js": ("updater.js", "text/javascript; charset=utf-8"),
     "/settings": ("settings.html", "text/html; charset=utf-8"),
     "/settings.html": ("settings.html", "text/html; charset=utf-8"),
     "/settings.js": ("settings.js", "text/javascript; charset=utf-8"),
+    "/live-view": ("live-view.html", "text/html; charset=utf-8"),
+    "/live-view.css": ("live-view.css", "text/css; charset=utf-8"),
+    "/live-view.js": ("live-view.js", "text/javascript; charset=utf-8"),
     "/live-logs.js": ("live-logs.js", "text/javascript; charset=utf-8"),
     "/redemptions": ("redemptions.html", "text/html; charset=utf-8"),
     "/redemptions.html": ("redemptions.html", "text/html; charset=utf-8"),
@@ -68,19 +77,21 @@ STATIC = {
     "/fonts/jetbrains-mono-latin-wght-normal.woff2": ("fonts/jetbrains-mono-latin-wght-normal.woff2", "font/woff2"),
     "/fonts/ibm-plex-mono-latin.woff2": ("fonts/ibm-plex-mono-latin.woff2", "font/woff2"),
 }
-MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions", "/api/workspace", "/api/update"))
+MUTATIONS = frozenset(("/api/sites", "/api/credentials", "/api/balance", "/api/layout", "/api/control", "/api/config", "/api/redemptions", "/api/workspace", "/api/update", "/api/font-library", "/api/teach"))
 SITE_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 CHART_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
 ENV_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
 MAX_BODY = 65536
 MAX_SITES = 160
 MAX_HISTORY = 366
+MAX_CLAIM_OUTCOMES = 100
+CLAIM_MESSAGE_ID = re.compile(r"[0-9]{1,20}\Z")
 MAX_CHARTS = 24
 MAX_WORKSPACE_WIDGETS = 40
 WORKSPACE_WIDGETS = {
     "home": frozenset((
         "summary", "scheduler", "sites", "balances", "config", "projection", "logs", "balance-movement",
-        "redemptions-summary", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies",
+        "redemptions-summary", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies", "recent-claims", "live-view", "teach-mode",
     )),
     "redemptions": frozenset(("metrics", "trend", "entries", "filters")),
 }
@@ -118,7 +129,7 @@ NATIVE_FC_SITE = "fortunewheelz"
 WHEELZ_FC_MOVEMENT_BASELINE = "_wheelz_fc_movement_baseline"
 BALANCE_FIELDS = {"recorded_balance": "balance", "recorded_redeemable": "redeemable"}
 CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
     "connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
 
@@ -238,7 +249,7 @@ def _workspace_widgets(page, widgets, layout):
     seen = set()
     for widget in widgets:
         expected = {"id", "width", "height"}
-        pinnable = ("logs", "balance-movement", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies")
+        pinnable = ("logs", "balance-movement", "system-performance", "next-claims", "balance-coverage", "social-news", "public-freebies", "recent-claims", "live-view")
         if (isinstance(widget, dict) and page == "home" and widget.get("id") in pinnable
                 and "pinned" in widget and type(widget["pinned"]) is bool):
             expected.add("pinned")
@@ -287,11 +298,18 @@ def _atomic_private_write(path, data):
 def _read_env(path):
     if path.is_symlink():
         raise OSError("Dashboard credential file must not be a symlink")
-    if not path.exists():
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
         return ""
-    if not path.is_file() or path.stat().st_size > MAX_ENV:
-        raise OSError("Dashboard credential file is not a supported regular file")
-    return path.read_bytes().decode("utf-8")
+    with os.fdopen(fd, "rb") as source:
+        metadata = os.fstat(source.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_ENV:
+            raise OSError("Dashboard credential file is not a supported regular file")
+        data = source.read(MAX_ENV + 1)
+    if len(data) > MAX_ENV:
+        raise OSError("Dashboard credential file exceeds the size limit")
+    return data.decode("utf-8")
 
 
 def _replace_env_keys(path, replacements):
@@ -419,10 +437,32 @@ def _origin_and_host(raw):
     return f"{parsed.scheme}://{http_host}", http_host
 
 
+def _live_view_from_dashboard(headers, expected_origin):
+    if (headers.get("X-Dashboard-Request") != "1" or
+            headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
+        return False
+    origin = headers.get("Origin")
+    if origin is not None:
+        return origin == expected_origin
+    # Same-origin GET requests commonly omit Origin. Prefer Fetch Metadata;
+    # older browsers can demonstrate origin with a same-origin Referer.
+    if headers.get("Sec-Fetch-Site") == "same-origin":
+        return True
+    referrer = headers.get("Referer", "")
+    if not referrer or len(referrer) > 4096:
+        return False
+    try:
+        parsed = urlsplit(referrer)
+        origin, _ = _origin_and_host(f"{parsed.scheme}://{parsed.netloc}")
+    except ValueError:
+        return False
+    return origin == expected_origin
+
+
 class Dashboard:
     """Dashboard lifecycle and telemetry; browser state is never a credential source."""
 
-    def __init__(self, config_read, config_write, request_control, *, catalog):
+    def __init__(self, config_read, config_write, request_control, *, catalog, discord_enabled=True):
         self._config_read = config_read
         self._config_write = config_write
         self._request_control = request_control
@@ -450,10 +490,11 @@ class Dashboard:
                 "supported": item.get("supported", mode in ("auto", "command")) is True,
                 "mode": mode, "note": item.get("note"),
             }
-        self._live_log = LiveLog({key: value["name"] for key, value in self._catalog.items()})
+        self._claim_labels = {**LEGACY_SITE_LABELS, **{key: value["name"] for key, value in self._catalog.items()}}
+        self._live_log = LiveLog(self._claim_labels)
+        self._claim_parser = ClaimOutcomeParser(self._claim_labels)
         self._password = os.getenv("DASHBOARD_PASSWORD", "")
         self._username = os.getenv("DASHBOARD_USERNAME", "admin")
-        self._auth_digest = hashlib.sha256(f"{self._username}:{self._password}".encode()).digest()
         self._host = os.getenv("DASHBOARD_HOST", "127.0.0.1")
         self._port = int(os.getenv("DASHBOARD_PORT", "8787"))
         self._origin, self._expected_host = _origin_and_host(
@@ -462,8 +503,10 @@ class Dashboard:
         self._env_path = credential_env_path()
         self._state_path = Path(os.getenv("DASHBOARD_STATE_PATH", "dashboard-state.json"))
         self._performance = PerformanceMonitor(self._state_path.parent)
+        self._live_view = LiveView(enabled=False)
         self._name = os.getenv("DASHBOARD_NAME", "Drake").strip()[:80] or "Drake"
-        invite = os.getenv("DASHBOARD_DISCORD_INVITE", "").strip()
+        self._discord_enabled = discord_enabled
+        invite = os.getenv("DASHBOARD_DISCORD_INVITE", "").strip() if discord_enabled else ""
         self._invite = self._validated_invite(invite)
         self._explicit_invite = self._invite is not None
         try:
@@ -477,6 +520,33 @@ class Dashboard:
         self._server = None
         self._thread = None
         self._state = self._load_state()
+        self._restore_live_view()
+
+    @staticmethod
+    def _layout_has_live_view(state):
+        return any(widget["id"] == "live-view" for widget in state.get("workspace", {}).get("home", ()))
+
+    def _save_live_view_setting(self, enabled):
+        # Only this fixed boolean is GUI-managed here. Use the same atomic
+        # private writer as credentials; never accept client-supplied env keys.
+        key = "DASHBOARD_LIVE_VIEW"
+        value = "1" if enabled else "0"
+        saved = [entry.value for entry in parse_stream(io.StringIO(_read_env(self._env_path)))
+                 if entry.key == key]
+        if saved != [value]:
+            _replace_env_keys(self._env_path, {key: value})
+
+    def _restore_live_view(self):
+        # A saved widget is the opt-in, not a possibly stale container env
+        # captured by Watchtower. It also restores layouts created on v0.6.37.
+        if not self._password or not self._layout_has_live_view(self._state):
+            return
+        try:
+            self._save_live_view_setting(True)
+        except (OSError, UnicodeError, RequestError):
+            LOG.warning("Live Browser could not enable: the dashboard settings file is not writable.")
+        else:
+            self._live_view.set_enabled(True)
 
     @staticmethod
     def _validated_invite(invite):
@@ -501,6 +571,7 @@ class Dashboard:
             ],
             "countdowns_chart_seeded": True,
             "redemptions": [],
+            "claim_outcomes": [],
             "workspace": {},
         }
 
@@ -514,6 +585,7 @@ class Dashboard:
             if (not isinstance(data, dict) or not isinstance(data.get("sites"), list)
                     or not isinstance(data.get("history"), list) or not isinstance(data.get("layout"), list)):
                 raise ValueError
+            data["claim_outcomes"] = self._load_claim_outcomes(data.get("claim_outcomes"))
             ledger = data.setdefault("redemptions", [])
             if (not isinstance(ledger, list) or len(ledger) > MAX_LEDGER or
                     any(not isinstance(row, dict) or not isinstance(row.get("date"), str) for row in ledger) or
@@ -729,11 +801,13 @@ class Dashboard:
                     "credentials_configured": bool(keys) and all(configured.get(key, False) for key in keys),
                 })
             return {
-                "name": self._name, "discord": {"connected": self._connected, "invite": self._invite},
+                "name": self._name, "discord": {"connected": self._connected, "invite": self._invite,
+                                                "discord_enabled": self._discord_enabled},
                 "bot": {"state": self._bot_state}, "catalog": copy.deepcopy(list(self._catalog.values())),
                 "sites": public_sites, "history": copy.deepcopy(self._state["history"]),
                 "layout": copy.deepcopy(self._state["layout"]), "config": config,
                 "workspace": copy.deepcopy(self._state.get("workspace", {})),
+                "live_view": {"enabled": self._live_view.enabled},
                 "redemption_summary": _redemption_summary(self._state["redemptions"]),
             }
 
@@ -751,6 +825,72 @@ class Dashboard:
     def log_event(self, event, site=None):
         """Record an explicitly allowed app event, not a raw log line."""
         self._live_log.record(event, site)
+
+    @staticmethod
+    def _claim_timestamp(value):
+        if not isinstance(value, dt.datetime) or value.tzinfo is None:
+            return None
+        return value.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+
+    def _load_claim_outcomes(self, stored):
+        # History is optional; malformed legacy entries cannot disable the bot.
+        if not isinstance(stored, list):
+            return []
+        records = []
+        seen = set()
+        for row in reversed(stored[-MAX_CLAIM_OUTCOMES:]):
+            if not isinstance(row, dict):
+                continue
+            message_id, site_id, status, timestamp = (
+                row.get("id"), row.get("site_id"), row.get("status"), row.get("timestamp"),
+            )
+            if (not isinstance(message_id, str) or not CLAIM_MESSAGE_ID.fullmatch(message_id)
+                    or message_id in seen or not isinstance(site_id, str) or site_id not in self._claim_labels
+                    or not isinstance(status, str) or status not in STATUSES
+                    or not isinstance(timestamp, str) or len(timestamp) > 32):
+                continue
+            try:
+                utc_timestamp = self._claim_timestamp(dt.datetime.fromisoformat(timestamp))
+            except (ValueError, OverflowError):
+                continue
+            if utc_timestamp is not None:
+                records.append({"id": message_id, "site_id": site_id, "status": status, "timestamp": utc_timestamp})
+                seen.add(message_id)
+        return sorted(records, key=lambda row: (row["timestamp"], int(row["id"])))
+
+    def identify_claim_outcome(self, content):
+        return self._claim_parser.parse(content)
+
+    def record_claim_outcome(self, site_id, status, message_id, timestamp):
+        if (not self._password or not isinstance(site_id, str) or site_id not in self._claim_labels
+                or not isinstance(status, str) or status not in STATUSES):
+            return
+        key = str(message_id)
+        if not CLAIM_MESSAGE_ID.fullmatch(key):
+            return
+        utc_timestamp = self._claim_timestamp(timestamp)
+        if utc_timestamp is None:
+            return
+
+        def update(candidate):
+            rows = candidate["claim_outcomes"]
+            if any(row["id"] == key for row in rows):
+                return
+            rows.append({"id": key, "site_id": site_id, "status": status, "timestamp": utc_timestamp})
+            rows.sort(key=lambda row: (row["timestamp"], int(row["id"])))
+            del rows[:-MAX_CLAIM_OUTCOMES]
+
+        if self._mutate(update):
+            self.log_event(STATUS_LOG_EVENT[status], site_id)
+
+    def recent_claims_snapshot(self):
+        with self._lock:
+            return {
+                "entries": [
+                    {**entry, "site": self._claim_labels[entry["site_id"]]}
+                    for entry in reversed(self._state["claim_outcomes"])
+                ],
+            }
 
     def log_snapshot(self, query):
         try:
@@ -952,12 +1092,36 @@ class Dashboard:
         if set(body) != {"page", "widgets"}:
             raise RequestError("The workspace layout is invalid.")
         page, widgets = body["page"], body["widgets"]
-
-        def update(candidate):
-            clean = _workspace_widgets(page, widgets, candidate["layout"])
+        with self._lock:
+            clean = _workspace_widgets(page, widgets, self._state["layout"])
+            candidate = copy.deepcopy(self._state)
             candidate.setdefault("workspace", {})[page] = clean
+            was_present = self._layout_has_live_view(self._state)
+            will_be_present = self._layout_has_live_view(candidate)
+            turning_on = page == "home" and will_be_present and not self._live_view.enabled
+            turning_off = page == "home" and was_present and not will_be_present
 
-        self._mutate(update)
+            if turning_on:
+                try:
+                    self._save_live_view_setting(True)
+                except (OSError, UnicodeError, RequestError):
+                    raise RequestError(
+                        "Could not enable Live Browser. The dashboard settings file must be writable."
+                    ) from None
+
+            if candidate != self._state:
+                self._write_state(candidate)
+
+            if turning_off:
+                # Removing the widget revokes view access even if an operator
+                # made the settings file read-only after enabling Live Browser.
+                self._live_view.set_enabled(False)
+                try:
+                    self._save_live_view_setting(False)
+                except (OSError, UnicodeError, RequestError):
+                    LOG.warning("Live Browser was disabled, but the dashboard settings file could not be updated.")
+            elif turning_on:
+                self._live_view.set_enabled(True)
 
     def redemption_snapshot(self):
         with self._lock:
@@ -1011,6 +1175,19 @@ class Dashboard:
         return self.redemption_snapshot()
 
     def _dispatch(self, path, body, after_reply=None):
+        if path == "/api/teach":
+            try:
+                return teach_store_for(self._state_path).apply(body)
+            except ValueError as error:
+                raise RequestError(str(error)) from None
+        if path == "/api/font-library":
+            if set(body) != {"id"}:
+                raise RequestError("Choose one font from the library.")
+            try:
+                install_font(self._state_path.parent, body["id"])
+            except FontLibraryError as error:
+                raise RequestError(str(error)) from None
+            return {"installed": body["id"]}
         if path == "/api/update":
             try:
                 return queue_update(self._state_path.parent, body)
@@ -1108,6 +1285,8 @@ class Dashboard:
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "same-origin")
                 self.send_header("X-Frame-Options", "DENY")
+                if kind == "image/jpeg":
+                    self.send_header("Cross-Origin-Resource-Policy", "same-origin")
                 self.send_header("Content-Security-Policy", CSP)
                 if dashboard._origin.startswith("https:"):
                     self.send_header("Strict-Transport-Security", "max-age=31536000")
@@ -1129,8 +1308,12 @@ class Dashboard:
                 verified = False
                 if len(auth) == 2 and auth[0].lower() == "basic" and len(auth[1]) <= 4096:
                     try:
-                        digest = hashlib.sha256(base64.b64decode(auth[1], validate=True)).digest()
-                        verified = hmac.compare_digest(digest, dashboard._auth_digest)
+                        # Basic auth sends credentials on every request. Compare
+                        # directly with the configured secret, without keeping
+                        # a separate, fast password hash on the server.
+                        supplied = base64.b64decode(auth[1], validate=True)
+                        expected = f"{dashboard._username}:{dashboard._password}".encode("utf-8")
+                        verified = hmac.compare_digest(expected, supplied)
                     except (ValueError, binascii.Error):
                         pass
                 if not verified:
@@ -1146,6 +1329,47 @@ class Dashboard:
                         return
                     if self.path == "/api/state":
                         self._json(200, dashboard.snapshot())
+                    elif self.path == "/api/teach":
+                        if not _live_view_from_dashboard(self.headers, dashboard._origin):
+                            self._json(403, {"error": "Request did not originate from this dashboard."})
+                        else:
+                            self._json(200, teach_store_for(dashboard._state_path).snapshot())
+                    elif self.path.startswith("/api/teach/visual?"):
+                        if not _live_view_from_dashboard(self.headers, dashboard._origin):
+                            self._json(403, {"error": "Request did not originate from this dashboard."})
+                        elif self.command != "GET":
+                            self._json(405, {"error": "Teach screenshots require GET."})
+                        else:
+                            match = re.fullmatch(r"/api/teach/visual\?capture_id=([a-f0-9]{32})", self.path)
+                            image = (teach_store_for(dashboard._state_path).visual(match[1]) if match else None)
+                            if image is None:
+                                self._json(404, {"error": "This screenshot is not available."})
+                            else:
+                                self._reply(200, image, "image/jpeg")
+                    elif self.path == "/api/font-library":
+                        self._json(200, catalog_payload())
+                    elif font_slug := parse_font_path(self.path):
+                        font = read_cached_font(dashboard._state_path.parent, font_slug)
+                        if font is None:
+                            self._json(404, {"error": "Install this font from Appearance settings first."})
+                        else:
+                            self._reply(200, font, "font/woff2")
+                    elif self.path == "/api/recent-claims":
+                        self._json(200, dashboard.recent_claims_snapshot())
+                    elif self.path == "/api/live-view/frame":
+                        if not _live_view_from_dashboard(self.headers, dashboard._origin):
+                            self._json(403, {"error": "Request did not originate from this dashboard."})
+                        elif self.command != "GET":
+                            self._json(405, {"error": "Live frames require GET."})
+                        elif not dashboard._live_view.enabled:
+                            self._json(404, {"error": "Live view is disabled on this host."})
+                        elif (frame := dashboard._live_view.frame()) is None:
+                            if not dashboard._live_view.enabled:
+                                self._json(404, {"error": "Live view is disabled on this host."})
+                            else:
+                                self._json(503, {"error": "The bot display is not ready. Retrying is safe."})
+                        else:
+                            self._reply(200, frame, "image/jpeg")
                     elif self.path in ("/api/performance", "/api/public-feeds"):
                         if (self.headers.get("Origin", dashboard._origin) != dashboard._origin or
                                 self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")):

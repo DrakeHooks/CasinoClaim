@@ -18,6 +18,8 @@ from casino_credentials import read_login
 from seleniumbase import SB
 from balance_gatherer import balance_browser, capture_sportzino_header, checkpoint_wallet, emit_casino_event
 from sportzino_rewards import REWARDS_DOM
+from teach_capture import observe as observe_teach
+from teach_hooks import teach_run_id
 
 load_dotenv()
 
@@ -85,8 +87,6 @@ CLAIMED_MARKERS: Tuple[str, ...] = (
     "DAILY BONUS CLAIMED",
     "BONUS IS CLAIMED",
     "ALREADY CLAIMED",
-    "COME BACK TOMORROW",
-    "SEE YOU TOMORROW",
 )
 
 LOGIN_ERROR_MARKERS: Tuple[str, ...] = (
@@ -337,15 +337,19 @@ def _valid_png(image):
     return isinstance(image, bytes) and len(image) > len(_PNG_SIGNATURE) and image.startswith(_PNG_SIGNATURE)
 
 
-def _capture_status_png(sb: SB):
+def _capture_status_png(sb: SB, *, still_valid=None):
     if not _on_screenshot_origin(sb):
         print("[Sportzino] Screenshot skipped: Sportzino page not confirmed")
         return None
     mask = "_ccSportzinoShot" + uuid4().hex
+
+    def safe_frame():
+        return (_on_screenshot_origin(sb) and sb.execute_script(_STATUS_MASK_ACTIVE, mask) is True
+                and (still_valid is None or still_valid()))
+
     try:
-        if (sb.execute_script(_STATUS_MASK, mask) is not True or not _on_screenshot_origin(sb)
-                or sb.execute_script(_STATUS_MASK_ACTIVE, mask) is not True):
-            print("[Sportzino] Screenshot skipped: redaction could not be verified")
+        if sb.execute_script(_STATUS_MASK, mask) is not True or not safe_frame():
+            print("[Sportzino] Screenshot skipped: page, redaction, or confirmation not verified")
             return None
         try:
             image = sb.driver.get_screenshot_as_png()
@@ -353,14 +357,14 @@ def _capture_status_png(sb: SB):
             print(f"[Sportzino] WebDriver screenshot failed: {type(error).__name__}")
             image = None
         if not _valid_png(image):
-            if not _on_screenshot_origin(sb) or sb.execute_script(_STATUS_MASK_ACTIVE, mask) is not True:
+            if not safe_frame():
                 return None
             # SeleniumBase expects the filename and directory separately.
             with tempfile.TemporaryDirectory(prefix="sportzino-shot-") as folder:
                 sb.save_screenshot("status.png", folder=folder)
                 image = (Path(folder) / "status.png").read_bytes()
 
-        if _valid_png(image) and _on_screenshot_origin(sb) and sb.execute_script(_STATUS_MASK_ACTIVE, mask) is True:
+        if _valid_png(image) and safe_frame():
             return image
         print("[Sportzino] Screenshot discarded: invalid image or page/redaction changed during capture")
     except Exception as error:
@@ -381,6 +385,7 @@ async def _send_screenshot(
     discord_message: Optional[str] = None,
     *,
     last_safe: Optional[bytes] = None,
+    verified_frame: Optional[bytes] = None,
     capture_current: bool = True,
 ):
     """Send one concise status with a masked screenshot when available."""
@@ -389,7 +394,7 @@ async def _send_screenshot(
         "Sportzino Login Failed." if "login" in prefix or "session_lost" in prefix
         else "Sportzino Daily Bonus Unverified."
     )
-    image = _capture_status_png(sb) if capture_current else None
+    image = verified_frame or (_capture_status_png(sb) if capture_current else None)
     earlier = image is None and last_safe is not None
     if earlier:
         image = last_safe
@@ -407,24 +412,29 @@ async def _send_screenshot(
                 return
             finally:
                 attachment.close()
-    if status in {"Sportzino Daily Bonus Unverified.", "Sportzino Login Failed."}:
+    if status in {"Sportzino Daily Bonus Unverified.", "Sportzino Login Failed.", "Sportzino Daily Bonus Claimed!"}:
         status += ("\nDiscord rejected the screenshot attachment." if image else
                    "\nNo safe Sportzino screenshot was available.")
     await channel.send(status)
 
 
 class _StatusEvidence:
-    """Keep at most one masked checkpoint, only for this browser run."""
+    """Keep only this run’s masked checkpoint and verified claim frame."""
 
     def __init__(self, sb, channel):
         self.sb, self.channel, self.last_safe = sb, channel, None
         self.login_in_progress = False
+        self.verified_frame = None
 
     def checkpoint(self):
         self.last_safe = _capture_status_png(self.sb) or self.last_safe
 
+    def record_confirmation(self, still_valid):
+        self.verified_frame = _capture_status_png(self.sb, still_valid=still_valid)
+
     async def send(self, *args, **kwargs):
-        await _send_screenshot(self.sb, self.channel, *args, last_safe=self.last_safe, **kwargs)
+        frame = self.verified_frame if kwargs.get("discord_message") == "Sportzino Daily Bonus Claimed!" else None
+        await _send_screenshot(self.sb, self.channel, *args, last_safe=self.last_safe, verified_frame=frame, **kwargs)
         event = {
             "Sportzino Daily Bonus Claimed!": "sport_rewards_claimed",
             "Sportzino Daily Bonus Unavailable.": "sport_rewards_unavailable",
@@ -1083,11 +1093,11 @@ def _log_rewards_stage(sb, stage, previous):
         # No query strings, account routes, rendered page dumps, or form values.
         path = info.get("path", "")
         route = path if re.fullmatch(r"/(?:(?:en/)?(?:lobby|casino|coinstore|coin-store|free-rewards)/?)?", path) else "other"
-        kind = info.get("kind", "") if stage == "promo" else ""
+        kind = info.get("kind", "") if stage in {"promo", "overlay"} else ""
         count = info.get("closeCount") if stage in {"promo", "inbox"} else info.get("storeCount")
-        print(f"[Sportzino] Rewards stage={stage} route={route} popup={kind or '-'} candidates={count}")
+        print(f"[Sportzino] Rewards stage={stage} route={route} popup={kind or '-'} candidates={count} close={info.get('dismissal', '-')}")
         event = {
-            "lobby": "sport_rewards_lobby", "promo": "sport_rewards_promo",
+            "lobby": "sport_rewards_lobby", "promo": "sport_rewards_promo", "overlay": "sport_rewards_overlay",
             "rewards": "sport_rewards_store", "protected": "sport_rewards_blocked",
         }.get(stage)
         if event:
@@ -1131,6 +1141,9 @@ def _open_rewards(sb: SB) -> bool:
     """Wait for the real store and its daily panel, not just a header button."""
     sent = False
     opened_for = 0
+    interrupted = False
+    reopened = False
+    lobby_after_dismissal = 0
     previous = None
     for _ in range(42):
         state = _rewards_stage(sb)
@@ -1141,9 +1154,20 @@ def _open_rewards(sb: SB) -> bool:
             return True
         if state in {"inbox", "promo"} and _click_rewards_control(sb, "dismiss"):
             print(f"[Sportzino] Dismissed {state} during rewards navigation.")
+            emit_casino_event("sport_rewards_dismissed", "sportzino")
             # The transition can mount another promo or reveal the store.
             # Only reset the settling interval, not the overall budget.
             opened_for = 0
+            interrupted = interrupted or sent
+        if sent and interrupted and not reopened:
+            # A known popup can cancel the first opening attempt. Recover
+            # once, only after a stable, independently verified clean lobby.
+            lobby_after_dismissal = lobby_after_dismissal + 1 if state == "lobby" else 0
+            if lobby_after_dismissal >= 4:
+                reopened = True
+                if _click_rewards_control(sb, "store"):
+                    opened_for = 0
+                    print("[Sportzino] Reopened Coin Store after a popup returned to the lobby.")
         if sent:
             opened_for += 1
             # A late-mounted panel is normal. Never reload or click over a
@@ -1170,19 +1194,30 @@ def _wait_for_daily_surface(sb: SB):
     store_idle = 0
     used_daily_tab = False
     scroll_budget = 6
+    focus_budget = 4
+    locked_polls = 0
     for _ in range(40):
         state = _rewards_stage(sb)
         previous = _log_rewards_stage(sb, state, previous)
         if state == "protected":
             return
+        if state != "rewards":
+            locked_polls = 0
         if state in {"promo", "inbox"}:
             if _click_rewards_control(sb, "dismiss"):
                 print(f"[Sportzino] Dismissed {state} over the Daily Bonus view.")
+                emit_casino_event("sport_rewards_dismissed", "sportzino")
         elif state == "rewards":
             pending = _daily_claim_observation(sb)
-            if _daily_unavailable(pending) or (pending.get("dailyRootCount") == 1 and
-                    not pending.get("busy") and pending.get("enabledCollectCount")):
+            locked_polls = locked_polls + 1 if _daily_unavailable(pending) else 0
+            if pending.get("readyCollectCount") == 1 or locked_polls >= 3:
                 return
+            if focus_budget and pending.get("dailyRootCount") == 1:
+                # Bring the proven card into view even while its action is
+                # pending. Some cards finish loading only in the viewport.
+                if _safe_js(sb, REWARDS_DOM, "daily-focus", default=False) is True:
+                    focus_budget -= 1
+                    print("[Sportzino] Daily Bonus scrolled into view; waiting for an unobstructed Collect.")
             if not pending.get("dailyRootCount") and not pending.get("busy"):
                 store_idle += 1
                 if store_idle >= 3:
@@ -1270,18 +1305,48 @@ def _visible_checkout_detected(sb: SB) -> bool:
     )
 
 
-def _click_daily_collect(sb: SB) -> bool:
-    if not _rewards_dialog_open(sb) or _visible_checkout_detected(sb):
-        print("[Sportzino] Claim canceled: Coin Store is not exclusively open.")
+def _click_daily_collect(sb: SB, *, on_no_dispatch=None) -> bool:
+    open_now = _rewards_dialog_open(sb)
+    if _visible_checkout_detected(sb):
+        print("[Sportzino] Claim canceled: checkout is open.")
         return False
-    _safe_js(sb, REWARDS_DOM, "daily-focus", default=False)
-    # Select again on the current DOM, not by XPath or a recycled marker.
-    if not _click_rewards_control(sb, "daily-target"):
-        print("[Sportzino] No unique, unobstructed Progressive Daily Bonus control.")
-        return False
-    print("[Sportzino] Clicked the verified Progressive Daily Bonus control.")
-    emit_casino_event("sport_rewards_clicked", "sportzino")
-    return True
+    if open_now:
+        _safe_js(sb, REWARDS_DOM, "daily-focus", default=False)
+    # A repaint or an ordinary promo can happen between waiting for the card
+    # and capturing a screenshot. Re-find the target when no click has been
+    # attempted; a native dispatch (even one that raises) is never repeated.
+    for attempt in range(6):
+        if attempt:
+            sb.wait(0.25)
+        if attempt or not open_now:
+            state = _rewards_stage(sb)
+            if state == "protected" or _visible_checkout_detected(sb):
+                return False
+            if state in {"promo", "inbox"}:
+                _click_rewards_control(sb, "dismiss")
+                continue
+            if state != "rewards":
+                continue
+        if attempt:
+            _safe_js(sb, REWARDS_DOM, "daily-focus", default=False)
+        target = _safe_js(sb, REWARDS_DOM, "daily-target")
+        if target is None or isinstance(target, dict):
+            continue
+        try:
+            target.click()
+        except Exception as error:
+            print(f"[Sportzino] Daily Collect click did not complete: {type(error).__name__}; not repeating.")
+            return False
+        print("[Sportzino] Clicked the verified Progressive Daily Bonus control.")
+        emit_casino_event("sport_rewards_clicked", "sportzino")
+        return True
+    print("[Sportzino] No unique, unobstructed Progressive Daily Bonus control.")
+    # Only true exhaustion reaches this boundary. An attempted native click,
+    # checkout, or protected state has already returned above.
+    if on_no_dispatch is not None:
+        on_no_dispatch()
+    return False
+
 
 def _daily_claim_observation(sb: SB) -> Dict[str, Any]:
     data = _safe_js(sb, REWARDS_DOM, "daily", default={})
@@ -1298,10 +1363,30 @@ def _daily_unavailable(observation) -> bool:
     if observation.get("dailyRootCount") != 1:
         return False
     daily = observation.get("dailyText", "")
-    return _contains_any(daily, CLAIMED_MARKERS + ("DAILY BONUS UNAVAILABLE", "REWARD UNAVAILABLE")) or bool(
+    return _contains_any(daily, CLAIMED_MARKERS + (
+        "ALREADY COLLECTED", "DAILY BONUS HAS BEEN COLLECTED", "DAILY BONUS UNAVAILABLE", "REWARD UNAVAILABLE",
+    )) or bool(
         re.search(r"(?:available (?:again )?in|next (?:daily )?(?:bonus|reward)(?: in)?)[ :]+"
                   r"(?:\d{1,2}:\d{2}(?::\d{2})?|\d+\s*[hms]\b)", daily, re.I)
     )
+
+
+def _claim_lock_cues(observation) -> set[str]:
+    """Read specific lock cues without treating a generic error as a receipt."""
+    text = _up(observation.get("dailyText", ""))
+    cues = set()
+    if re.search(
+        r"\b(?:(?:ALREADY|SUCCESSFULLY) (?:CLAIMED|COLLECTED)|"
+        r"(?:DAILY |TODAY(?:['’]S|S)? )?(?:BONUS|REWARD|PRIZE) "
+        r"(?:(?:HAS BEEN|IS|WAS) )?(?:CLAIMED|COLLECTED))\b", text
+    ):
+        cues.add("claimed")
+    if re.search(
+        r"\b(?:AVAILABLE (?:AGAIN )?IN|NEXT (?:DAILY )?(?:BONUS|REWARD)(?: IN)?)[ :]+"
+        r"(?:\d{1,2}:\d{2}(?::\d{2})?|\d+\s*[HMS]\b)", text
+    ):
+        cues.add("cooldown")
+    return cues
 
 
 def _current_state(sb: SB) -> Dict[str, str]:
@@ -1322,14 +1407,62 @@ def _current_state(sb: SB) -> Dict[str, str]:
     return {"status":stage, "reason":"No recognizable rewards interface open"}
 
 
+def _teach_receipt_probe(sb):
+    """True only for one explicit daily receipt; False only for a valid empty read."""
+    try:
+        observed = _safe_js(sb, REWARDS_DOM, "teach-explicit-receipts")
+    except Exception:
+        return None
+    if not isinstance(observed, list):
+        return None
+    if not observed:
+        return False
+    return True if observed == ["daily-receipt"] else None
+
+
+def _teach_after_no_legacy_dispatch(sb):
+    try:
+        if _current_state(sb).get("status") != "rewards":
+            return None
+        daily = _daily_claim_observation(sb)
+        if (daily.get("dailyRootCount") != 1 or daily.get("busy") or daily.get("empty")
+                or _daily_unavailable(daily) or _claim_lock_cues(daily)
+                or daily.get("enabledCollectCount", 0) > 1
+                or (not daily.get("enabledCollectCount") and daily.get("disabledCollectCount"))):
+            return None
+        # Preserve the distinction between an empty receipt list and a failed
+        # DOM read. Neither a wallet change nor an unrelated toast is proof.
+        baseline = _safe_js(sb, REWARDS_DOM, "receipts")
+        if not isinstance(baseline, list) or baseline or _teach_receipt_probe(sb) is not False:
+            return None
+        from teach_claim_fallback import fallback_collect
+    except Exception:
+        return None
+    try:
+        result = fallback_collect(sb, "sportzino", verify_receipt=lambda: _teach_receipt_probe(sb))
+    except Exception:
+        return "unverified"
+    return result if result in (None, "claimed") else "unverified"
+
+
 def _wait_for_claim_result(
-    sb: SB, before: Dict[str, Any], timeout: float = 18
+    sb: SB, before: Dict[str, Any], timeout: float = 18, *, on_verified=None
 ) -> Dict[str, str]:
     """Verify one native click; overlays and generic toasts are not success."""
     step = 0.5
     loops = max(1, int(timeout / step))
     stable_locked = 0
     previous = None
+    prior_lock_cues = _claim_lock_cues(before)
+    prior_receipts = before.get("successSignatures", set())
+
+    def record(still_valid):
+        if on_verified is not None:
+            try:
+                on_verified(still_valid)
+            except Exception as error:
+                print(f"[Sportzino] Could not save verified screenshot: {type(error).__name__}")
+
     for _ in range(loops):
         state = _current_state(sb)
         status = state["status"]
@@ -1340,15 +1473,28 @@ def _wait_for_claim_result(
                 print(f"[Sportzino] Dismissed {status} while verifying the one-shot claim.")
             stable_locked = 0
         else:
-            fresh_receipts = _daily_receipts(sb) - before.get("successSignatures", set())
+            fresh_receipts = _daily_receipts(sb) - prior_receipts
             if fresh_receipts:
+                # The Coin Store often closes automatically when the receipt
+                # arrives. Capture now, before leaving this verification poll.
+                record(lambda: bool(_daily_receipts(sb) - prior_receipts))
                 return {"status":"success", "reason":"New scoped Daily Bonus receipt after Coin Store click"}
             obs = _daily_claim_observation(sb) if status in {"rewards", "unavailable"} else {}
             if (status == "unavailable" and before.get("dailyRootCount") == 1 and
                     before.get("enabledCollectCount") == 1 and
-                    obs.get("dailyRootCount") == 1 and _daily_unavailable(obs)):
+                    obs.get("dailyRootCount") == 1 and _daily_unavailable(obs) and
+                    _claim_lock_cues(obs) - prior_lock_cues):
                 stable_locked += 1
                 if stable_locked >= 3:
+                    def still_confirmed():
+                        if _daily_receipts(sb) - prior_receipts:
+                            return True
+                        if _rewards_stage(sb) != "rewards":
+                            return False
+                        current = _daily_claim_observation(sb)
+                        return _daily_unavailable(current) and bool(_claim_lock_cues(current) - prior_lock_cues)
+
+                    record(still_confirmed)
                     return {"status":"success", "reason":"Coin Store daily card changed from available to explicitly claimed or locked"}
             else:
                 stable_locked = 0
@@ -1423,6 +1569,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                 )
                 return
 
+            teach_run = teach_run_id("sportzino", sb)
             # ── Step 2: normalize to lobby and open Coin Store ──
 
             current_url = _page_snapshot(sb)["url"]
@@ -1447,6 +1594,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
             sb.wait(4)
             _handle_cookie_consent(sb)
+            observe_teach(sb, "sportzino", "popup", run=teach_run)
             _close_popups_before_rewards(sb)
 
             if _is_login_page(sb):
@@ -1479,6 +1627,7 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                         "confirmed login."
                     ),
                     "sportzino_rewards_missing",
+                    discord_message="Sportzino Daily Bonus Unverified.",
                     capture_current=state.get("status") not in {"protected", "checkout", "login"},
                 )
                 return
@@ -1496,8 +1645,10 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
             print(f"[Sportzino] Pre-claim state={pre_state['status']} "
                   f"daily_cards={before.get('dailyRootCount', 0)} "
                   f"enabled_collect={before.get('enabledCollectCount', 0)} "
+                  f"ready_collect={before.get('readyCollectCount', 0)} "
                   f"disabled_collect={before.get('disabledCollectCount', 0)} "
-                  f"busy={bool(before.get('busy'))}")
+                  f"busy={bool(before.get('busy'))} "
+                  f"selection={before.get('selection', 'no-daily-scope')}")
 
             if pre_state["status"] == "login":
                 await evidence.send(
@@ -1518,14 +1669,16 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                 return
 
             if pre_state["status"] in {"inbox", "promo", "overlay"}:
+                observe_teach(sb, "sportzino", "popup", "unverified", teach_run)
                 await evidence.send(f'[Sportzino] A popup ({pre_state["status"]}) blocked the Daily Bonus. No claim attempted.',
-                    'sportzino_rewards_popup')
+                    'sportzino_rewards_popup', discord_message='Sportzino Daily Bonus Unverified.')
                 return
 
             # Keep a masked Coin Store checkpoint before reporting or clicking.
             if _rewards_dialog_open(sb):
                 evidence.checkpoint()
             if pre_state["status"] == "unavailable" and _daily_unavailable(before):
+                observe_teach(sb, "sportzino", "locked", "unavailable", teach_run)
                 await evidence.send(
                                         "Sportzino Daily Bonus Unavailable.",
                     "sportzino_already_claimed",
@@ -1536,7 +1689,30 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
             # ── Step 4: scoped daily card and guarded click ──
 
-            if not _click_daily_collect(sb):
+            observe_teach(sb, "sportzino", "before", run=teach_run)
+            fallback_result = None
+
+            def after_no_dispatch():
+                nonlocal fallback_result
+                fallback_result = _teach_after_no_legacy_dispatch(sb)
+
+            if not _click_daily_collect(sb, on_no_dispatch=after_no_dispatch):
+                if fallback_result == "claimed":
+                    # The fallback verified its taught result independently.
+                    # Only use the native receipt as evidence for a screenshot.
+                    try:
+                        evidence.record_confirmation(lambda: _teach_receipt_probe(sb) is True)
+                    except Exception:
+                        pass
+                    observe_teach(sb, "sportzino", "after", "claimed", teach_run)
+                    await evidence.send("[Sportzino] Teach fallback verified the free Daily Bonus claim.",
+                        "sportzino_claimed", discord_message="Sportzino Daily Bonus Claimed!", capture_current=False)
+                    return
+                if fallback_result == "unverified":
+                    observe_teach(sb, "sportzino", "after", "unverified", teach_run)
+                    await evidence.send("[Sportzino] Teach fallback did not verify a claim. No repeat was attempted.",
+                        "sportzino_unverified", discord_message="Sportzino Daily Bonus Unverified.", capture_current=False)
+                    return
                 after_scan = _daily_claim_observation(sb)
 
                 print(
@@ -1549,11 +1725,13 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
 
                 status = _current_state(sb)
                 if status["status"] == "unavailable" and _daily_unavailable(after_scan):
+                    observe_teach(sb, "sportzino", "locked", "unavailable", teach_run)
                     await evidence.send('Sportzino Daily Bonus Unavailable.',
                         'sportzino_no_safe_claim',
                         discord_message='Sportzino Daily Bonus Unavailable.',
                         capture_current=_rewards_dialog_open(sb))
                 else:
+                    observe_teach(sb, "sportzino", "unknown", "unverified", teach_run)
                     await evidence.send('[Sportzino] No verified daily bonus button found; check screenshot.',
                         'sportzino_no_verified_claim')
                 return
@@ -1564,20 +1742,23 @@ async def Sportzino(ctx, driver, channel: discord.abc.Messageable):
                 sb,
                 before=before,
                 timeout=18,
+                on_verified=evidence.record_confirmation,
             )
 
             print(f"[Sportzino] Final claim result: {result}")
 
             if result["status"] in ("success", "claimed"):
+                observe_teach(sb, "sportzino", "after", "claimed", teach_run)
                 await evidence.send(
                                         "Sportzino Daily Bonus Claimed!",
                     "sportzino_claimed",
                     discord_message="Sportzino Daily Bonus Claimed!",
-                    capture_current=_rewards_dialog_open(sb),
+                    capture_current=False,
                 )
                 return
 
             if result["status"] in ('inbox', 'unavailable'):
+                observe_teach(sb, "sportzino", "after", "unverified", teach_run)
                 await evidence.send('[Sportzino] Claim result not confirmed; state: ' + result['status'],
                     'sportzino_post_claim_uncertain')
                 return

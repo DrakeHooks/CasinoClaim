@@ -48,6 +48,20 @@ results.push(call(PASSIVE,'/'));
 results.push(call(COIN,'/'));
 view.innerHTML=markup('SC',true)+'<input type="password">';
 results.push(call(PASSIVE,'/'));
+// On some widths the inactive branch is removed from layout entirely.
+view.innerHTML=markup();
+view.querySelector('.GCoins').hidden=true;
+view.querySelector('.GCoins').innerHTML='<span>8,212,475</span>';
+results.push(call(PASSIVE,'/'));
+results.push(call(PREFLIGHT,'/','/lobby','read',false));
+// The rewards portal can remain mounted after its Daily Bonus card disappears.
+view.innerHTML='<div role="dialog" data-sentry-component="CoinStoreDialog"><h2>Coin Store</h2><button>Buy coins</button></div>';
+results.push(call(PREFLIGHT,'/','/lobby','read',true));
+results.push(call(PREFLIGHT,'/','/lobby','read',false));
+view.querySelector('[role="dialog"]').innerHTML += '<p>Checkout</p>';
+results.push(call(PREFLIGHT,'/','/lobby','read',true));
+view.innerHTML += '<input autocomplete="cc-number">';
+results.push(call(PREFLIGHT,'/','/lobby','read',true));
 document.getElementById('result').textContent=JSON.stringify(results);
 """
         loader = {
@@ -67,7 +81,8 @@ document.getElementById('result').textContent=JSON.stringify(results);
                 capture_output=True, text=True, check=True, timeout=45)
         raw = re.search(r'<pre id="result">(.*?)</pre>', result.stdout, re.S)
         self.assertTrue(raw and raw.group(1), result.stderr)
-        passive, preflight, relocated, toggle, guarded, refused, signed_out = json.loads(raw.group(1))
+        (passive, preflight, relocated, toggle, guarded, refused, signed_out, compact,
+         compact_preflight, store, signed_out_store, checkout_warning, payment) = json.loads(raw.group(1))
         self.assertEqual(passive["values"], {"balance": 1.19})
         self.assertEqual(passive["provenance"], {"balance": "yay-header"})
         self.assertTrue(preflight["account"])
@@ -78,6 +93,13 @@ document.getElementById('result').textContent=JSON.stringify(results);
         self.assertEqual(guarded, {"state": "protected"})
         self.assertIsNone(refused)
         self.assertEqual(signed_out, {"state": "protected"})
+        self.assertEqual(compact["values"], {"balance": 1.19})
+        self.assertEqual(compact["provenance"], {"balance": "yay-header"})
+        self.assertTrue(compact_preflight["account"])
+        self.assertTrue(store["move"])
+        self.assertFalse(signed_out_store["move"])
+        self.assertIsNone(checkout_warning)
+        self.assertIsNone(payment)
 
 
 class YayPostClaimRuntimeTests(unittest.TestCase):

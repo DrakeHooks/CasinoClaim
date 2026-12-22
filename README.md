@@ -2,19 +2,19 @@
 
 A self-hosted Discord bot and private web dashboard for checking and collecting supported social casino bonuses.
 
-[Quick start](#installation) · [Supported casinos](#supported-casinos) · [Discord setup](discordBot.md) · [Deployment guide](dashboard/DEPLOY.md)
+[Quick start](#installation) · [Watchtower](#watchtower) · [Supported casinos](#supported-casinos) · [Discord setup](docs/setup/discord.md) · [Deployment guide](dashboard/DEPLOY.md) · [Repository layout](docs/README.md)
 
 ## Private web dashboard
 
-![CasinoClaim dashboard showing account and redeemable balances, scheduler controls, and upcoming unlocks](docs/dashboard-preview.webp)
+![CasinoClaim dashboard showing account and redeemable balances, scheduler controls, and upcoming unlocks](docs/images/dashboard-preview.webp)
 
 *CasinoClaim running with sample data in the Ocean theme.*
 
 - **Balances and unlocks:** See recorded account and redeemable SC separately. Edit balances manually, or let supported integrations record them. See the next 24 hours of observed unlocks.
 - **Bot controls:** Start, pause, or stop scheduled checks, restart the bot, review recent logs, and edit its schedule from Settings. Discord commands still work.
-- **Your workspace:** Move, resize, and pin panels, choose a theme, and log purchases and redemptions in a separate manual ledger. The dashboard does not submit transactions.
+- **Your workspace:** Move, resize, and pin panels, choose a theme, and log purchases and redemptions in a separate manual ledger. The dashboard does not submit transactions. In **Settings → Appearance → Typography**, set interface, balance, and timer fonts independently.
 
-The dashboard is optional and designed for private access.
+The dashboard is optional and designed for private access. [Teach & Learn](docs/teach-mode.md) is an optional widget for reviewing private screenshots, flagging screens with your own notes, tracking what reappears, and testing reward and popup rules.
 
 <p>
 <img src="https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54"/>
@@ -31,20 +31,29 @@ The dashboard is optional and designed for private access.
 
 ## Installation
 
-**New install:** Install Git and [Docker with Compose](https://docs.docker.com/compose/install/). The published container targets **Linux amd64**; the dashboard needs Compose **2.24.4+**. These steps use the stable `main` branch and image. For preview builds, use the `testing` branch with its matching Compose file. If you already run CasinoClaim, use the [existing-install guide](dashboard/DEPLOY.md#enable-the-dashboard-on-an-existing-install) instead of cloning a second copy.
+**Security:** See the [release trust and credential guide](SECURITY.md) for private dashboard access, optional digest-pinned updates, and encrypted credential backups.
 
-### 1. Clone the project and set up Discord
+**New install:** Install Git and [Docker with Compose](https://docs.docker.com/compose/install/). The published container targets **Linux amd64**; the dashboard needs Compose **2.24.4+**. Use `main` for stable releases or `testing` for previews. Each branch’s Compose file follows the matching image tag. If you already run CasinoClaim, use the [existing-install guide](dashboard/DEPLOY.md#enable-the-dashboard-on-an-existing-install) instead of cloning a second copy.
 
-Run these on the computer that will host the bot:
+### 1. Clone the project
+
+On the computer that will host the bot:
 
 ```sh
 git clone --branch main https://github.com/DrakeHooks/CasinoClaim.git
 cd CasinoClaim
 ```
 
-[Create a Discord bot and invite it to your server](discordBot.md). Keep its token and the target channel ID handy.
+### 2. Set up the private dashboard
 
-### 2. Create your private settings file
+If Python 3 is available on the host, run the local setup wizard. It asks for a dashboard password without displaying it, creates `dashboard-secrets/.env`, and never overwrites an existing environment file.
+
+```sh
+python3 ops/setup-dashboard.py
+```
+
+<details>
+<summary>Set up manually instead</summary>
 
 ```sh
 umask 077
@@ -52,7 +61,7 @@ mkdir -p dashboard-secrets
 test -e dashboard-secrets/.env || cp .env.example dashboard-secrets/.env
 ```
 
-On the host, open **`dashboard-secrets/.env`** in a text editor. Fill in `DISCORD_TOKEN` and `DISCORD_CHANNEL`, then add these dashboard settings:
+Add the following to **`dashboard-secrets/.env`** on the host. Use a unique password of at least 16 characters (20+ recommended), and keep this file private.
 
 ```dotenv
 DASHBOARD_USERNAME=admin
@@ -60,7 +69,13 @@ DASHBOARD_PASSWORD=
 DASHBOARD_ORIGIN=http://127.0.0.1:8787
 ```
 
-Set a unique password of at least 16 characters (20+ recommended). Leave casino logins blank for now, or fill in only the sites you want to use. You can enter supported site credentials later in the dashboard. Never commit or share the secrets file.
+</details>
+
+**Reel Zappy:** Save your email and password in the Reel Zappy row in the dashboard, or set `REELZAPPY=email:password` in the active `.env`. The 24-hour scheduler and `!reelzappy` use the same integration. The SC wallet is read from the signed-in lobby; a countdown is recorded only when labeled on the daily bonus card. If the site asks for human verification, the run stops without claiming.
+
+**Discord is optional.** Leave both Discord fields unset for a dashboard-only install. For Discord commands and notifications, [create a Discord bot](docs/setup/discord.md) and add both `DISCORD_TOKEN` and `DISCORD_CHANNEL` to the same file. An existing install with both values keeps using Discord unless you explicitly opt out. To disable Discord without deleting its settings, set `CASINOCLAIM_DASHBOARD_ONLY=1` and recreate the bot with the same Compose files.
+
+You can add supported casino credentials from the dashboard after signing in. Do not send the password, Discord token, or environment file in chat or commit them to Git.
 
 ### 3. Start the bot and open the dashboard
 
@@ -68,7 +83,7 @@ Set a unique password of at least 16 characters (20+ recommended). Leave casino 
 docker compose -f docker-compose.yml -f docker-compose.dashboard.yml up -d --no-deps casino-bot
 ```
 
-Open [http://127.0.0.1:8787](http://127.0.0.1:8787) **on the bot host** and sign in. This starts only the bot; it does not start Watchtower. The dashboard overlay binds the web UI to loopback and removes the base file’s VNC port. For a remote host, [use an SSH forward](dashboard/DEPLOY.md#open-the-dashboard-from-another-computer) rather than exposing either port.
+Open [http://127.0.0.1:8787](http://127.0.0.1:8787) **on the bot host** and sign in. This starts only the bot; it does not start Watchtower. On a fresh dashboard-only install, open **Settings → Schedule** and enable the sites you want to check. Existing schedules are not changed. The dashboard overlay binds the web UI to loopback and removes the base file’s VNC port. For a remote host, [use an SSH forward](dashboard/DEPLOY.md#open-the-dashboard-from-another-computer) rather than exposing either port.
 
 <details>
 <summary>Discord only, without the dashboard</summary>
@@ -81,9 +96,48 @@ docker compose up -d --no-deps casino-bot
 
 </details>
 
+<a id="watchtower"></a>
+
+### 4. Enable automatic updates with Watchtower (optional)
+
+The Compose file includes `nickfedor/watchtower:latest-dev`. The quick start runs only the bot. To add Watchtower, use the **same directory and Compose project** as your running bot. Compose downloads the image on first use.
+
+**Before you enable it**, back up your configuration and credentials. Updates briefly restart the bot. The bundled service mounts the Docker socket, giving it broad control of the host. It checks **all running containers on this Docker host** with the Watchtower enable label every hour and cleans up old images after updates. Skip this step if another Watchtower instance or the Alpine host updater already manages CasinoClaim, or if you use [digest pinning](SECURITY.md).
+
+**Dashboard installation**
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.dashboard.yml up -d --no-deps watchtower
+```
+
+**Discord-only installation**
+
+```sh
+docker compose up -d --no-deps watchtower
+```
+
+**Verify the update channel and service**
+
+```sh
+docker inspect --format '{{.Config.Image}} {{index .Config.Labels "com.centurylinklabs.watchtower.enable"}}' casino-bot
+docker compose ps watchtower
+docker compose logs --tail 50 watchtower
+```
+
+The first command should show `drakehooks/casinoclaim:main true` for stable releases or `drakehooks/casinoclaim:testing true` for previews. Check that Watchtower is running and its logs show no Docker connection or image pull errors. It follows the running container’s image tag. Update your Git checkout and apply Compose changes separately.
+
+**Disable automatic updates** without stopping the bot. Run the second command only if you also want to remove the stopped Watchtower container.
+
+```sh
+docker compose stop watchtower
+docker compose rm watchtower
+```
+
+For dashboard installs, include `-f docker-compose.yml -f docker-compose.dashboard.yml` after `docker compose` in the status, log, stop and removal commands above. To re-enable updates, repeat the appropriate start command.
+
 ## Usage 🎰🤖
 
-Check **Settings** in the dashboard for Discord connection status and the active schedule. In Discord, use `!help` for commands, `!start` / `!stop` for the scheduler, or a per-site command from the table below. Scheduled intervals vary by site and are not a promise of when the next reward becomes available.
+Use **Dashboard** for scheduler controls and **Settings** to edit the active schedule. Dashboard-only mode keeps scheduled checks, dashboard logs, and recent results, but does not run Discord commands, send Discord alerts, or handle verification that requires Discord. If you enabled Discord, use `!help` for commands, `!start` / `!stop` for the scheduler, or a per-site command from the table below. Scheduled intervals vary by site and are not a promise of when the next reward becomes available.
 
 ## Config File
 
@@ -121,6 +175,7 @@ Commands and aliases come from [`main.py`](main.py); a registered command is not
 | Jolly Sweeps | `!jollysweeps` | Auto · 24h | — | Daily bonus; check the account for the amount | [$100 / $50](https://sweepsgrail.com/casino/jollysweeps)† | Low | #17 · [B](https://sweepsgrail.com/casino/jollysweeps) · normal (145) |
 | Chip’n WIN | `!chipnwin` | Auto · 24h | ✓ | [Daily GC, SC and Crystals](https://chipnwin.com/promotions); Monday streak unlocks day-six reward; separate Crystal Wheel excluded | [$100](https://chipnwin.com/sweepstakes-rules) / [$50](https://sweepsgrail.com/casino/chipnwin)†; rules list a $100 prize floor | Low | #19 · [B](https://sweepsgrail.com/casino/chipnwin) · normal (336) |
 | Dara Casino | `!dara` | Auto · 24h | ✓ | [Free daily login reward](https://daracasino.com/blog/daily-login-bonus-rules-and-eligibility.html); timer and Special Coin wallet when visible. | [$100](https://sweepsgrail.com/casino/dara) / — | Low | #20 · [B](https://sweepsgrail.com/casino/dara) · normal (186) |
+| Reel Zappy | `!reelzappy` | Auto · 24h | ✓ | [Progressive daily GC + SC streak](https://reelzappy.com/promotions/daily-login-bonus); amount varies | [$50](https://sweepsgrail.com/casino/reelzappy)† / —; [rules floor 50 SC](https://reelzappy.com/guide/how-to-redeem-sweeps-coins) | Low | #21 · [B](https://sweepsgrail.com/casino/reelzappy) · normal (182) |
 | Gains | `!gains` | Auto · 24h | — | **Peak #1** · [0.10–2.50 SC / 24h by VIP tier](https://gains.com/vip); Iron+ only; [daily-claim lifetime redemption cap $100](https://help.gains.com/en/articles/15384833-why-is-my-redemption-under-review) | [$100](https://help.gains.com/en/articles/15384834-redemption-limits) / — | — | — |
 | JefeBet | `!jefebet`<br>`!jefe`, `!jb` | Auto · 2h | ✓ | Six-hour bonus; check the account for the amount | [$100](https://blog.jefebet.com/jefebet-promo-code/) / — | — | — |
 | Jumbo88 | `!jumbo` | Auto · 8h | ✓ | [Daily spin](https://jumbo88.com/faq); reward varies. Timer from the [Daily Rewards streak](https://jumbo88.com/challenges). | [$100](https://jumbo88.com/contact-us) / — | — | — |
@@ -135,7 +190,7 @@ These are listed separately for a known access issue, a sourced advisory, missin
 
 | Casino | Discord command / aliases | Claim mode | Timer | Recurring claim | Cash / gift min. | Grail daily | Payout rank · tier · median (n) |
 | --- | --- | --- | :---: | --- | --- | :---: | --- |
-| Yay Casino | `!yaycasino`<br>`!yay` | Auto · 24h<br>Existing stable integration | — | [Daily reset; consecutive logins affect rewards](https://support.yaycasino.com/portal/en/kb/articles/yay-how-to-get-free-bonus-coins); amount not published | [$50](https://sweepsgrail.com/casino/yay)† / — | Med | #8 · [A](https://sweepsgrail.com/casino/yay) · normal (296) |
+| Yay Casino | `!yaycasino`<br>`!yay` | Auto · 24h<br>Stops off-site; login rollback not live-verified | ✓ | [Daily reset; consecutive logins affect rewards](https://support.yaycasino.com/portal/en/kb/articles/yay-how-to-get-free-bonus-coins); amount not published | [$50](https://sweepsgrail.com/casino/yay)† / — | Med | #8 · [A](https://sweepsgrail.com/casino/yay) · normal (296) |
 | Funrize | `!funrize` | Auto · 24h<br>Stops at site block or human check | ✓ | Daily bonus; check the account for the amount | — | — | — |
 | Lone Star Casino | `!lonestar` | Auto · 24h<br>Site block observed; stops without claiming | — | [Daily reward every 24h](https://lonestarcasino.com/pages/ssr); [VIP boosts GC](https://blog.lonestarcasino.com/lonestar-vip-program-guide/); SC tier amounts not published | [$100 / $45](https://lonestarcasino.com/pages/ssr) | High | #9 · [A](https://sweepsgrail.com/casino/lonestar) · normal (509) |
 | SweepJungle | `!sweepjungle` | Auto · 24h<br>[SweepsGrail advisory](https://sweepsgrail.com/casino-reviews/sweepjungle/) | — | [Daily GC + SC at all listed VIP tiers](https://sweepjungle.com/); [variable per SweepsGrail](https://sweepsgrail.com/casino-reviews/sweepjungle/) | [$100](https://sweepsgrail.com/casino-reviews/sweepjungle/)† / — | — | — |
@@ -144,8 +199,8 @@ These are listed separately for a known access issue, a sourced advisory, missin
 | NoLimitCoins | `!nolimitcoins`<br>`!nlc` | Auto · 2h | ✓ | [Daily virtual coins](https://nolimitcoins.com/); no cash value assumed for this claim | — | — | — |
 | Playtana | `!playtana` | Auto · 24h | — | [Daily rewards](https://playtana.com/); no fixed SC amount verified | — | — | — |
 | Scarlet Sands | `!scarletsands` | Auto · 24h | ✓ | [Daily Blaze seven-day track](https://scarletsands.com/page/daily-blaze/); GC varies, no fixed SC amount verified | — | — | — |
-| Stormrush | `!stormrush` | Auto · 24h | — | Daily bonus; check the account for the amount | — | — | — |
-| Sweepico | `!sweepico` | Auto · 24h | — | [Daily rewards](https://sweepico.com/); check the account for the amount | — | — | — |
+| Stormrush | `!stormrush` | Auto · 24h | ✓ | Daily Charger; check the account for the amount | — | — | — |
+| Sweepico | `!sweepico` | Auto · 24h | ✓ | [Daily rewards](https://sweepico.com/); check the account for the amount | — | — | — |
 | Sweepshark | `!sweepshark` | Auto · 24h | — | [Daily SC when eligible](https://sweepshark.com/page/play-through-policy); 24h from last claim | [25 SC prize floor](https://sweepshark.com/page/play-through-policy); no method-specific floor verified | — | — |
 | TaoFortune | `!taofortune` | Auto · 24h | ✓ | Daily bonus; check the account for the amount | — | — | — |
 | Stake.us | `!stake` | Command only; [site prohibits automated claims](https://stake.us/policies/terms) | ✓ | [Daily Stake Cash + GC](https://stake.us/policies/terms); check the account for the amount | [$50](https://sweepsgrail.com/casino/stake)† / —; $50 crypto† | High | [S](https://sweepsgrail.com/casino/stake) · instant (520) |

@@ -26,7 +26,7 @@ const initial = {
   config: {
     bot: {loop_stagger_seconds: 30, per_casino_timeout_seconds: 500, main_tick_sleep_seconds: 5},
     autoauth: {enabled: false, interval_minutes: 720, run_on_start: false},
-    autodataclear: {enabled: false, interval_minutes: 1440, run_on_start: false},
+    autodataclear: {enabled: false, interval_minutes: 0.12345678901234567, run_on_start: false},
     casinos: [{key: 'yaycasino', display_name: 'Yay Casino', enabled: true, interval_minutes: 1440}],
   },
   layout: [],
@@ -37,11 +37,16 @@ const initial = {
   ]},
 };
 const log = (id, level, message) => ({id, level, message, timestamp: '2026-01-01T12:00:00Z', source: 'Scheduler'});
+const sampleJpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAJABADAREAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYI/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AqCCYaAAAf//Z', 'base64');
 const attack = '<img src="/must-not-load" onerror="window.injected=1">';
 
 test('dashboard live activity, migrated layout, restart, search and Settings', async () => {
   const state = structuredClone(initial);
   const mutations = [];
+  let framePolls = 0;
+  const installedFonts = new Set();
+  const fontGets = [];
+  const catalogFonts = require('../dashboard/font_catalog.json').map(([id,name,category,weight])=>({id,name,category,weight}));
   const nowSeconds = Math.floor(Date.now()/1000);
   state.sites[0].available_at = nowSeconds + 3600;
   state.sites.push({id:'funrize', name:'Funrize', reward_expires_at:nowSeconds + 7200});
@@ -49,7 +54,13 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
   state.sites[1].available_at = nowSeconds + 1800;
   state.sites[1].balance_source = 'auto';
   state.sites[1].balance_recorded_at = nowSeconds - 48*3600;
-  let performancePolls = 0, feedPolls = 0;
+  let performancePolls = 0, feedPolls = 0, claimPolls = 0;
+  let claimEntries = [
+    {id:'a',site_id:'yaycasino',site:'Yay Casino',status:'claimed',timestamp:'2026-12-18T03:00:00Z'},
+    {id:'b',site_id:'zula',site:'Zula Casino',status:'unavailable',timestamp:'2026-12-18T02:00:00Z'},
+    {id:'c',site_id:'fixture',site:attack,status:'unverified',timestamp:'2026-12-18T01:00:00Z'},
+    {id:'d',site_id:'fixture',site:'Invalid result',status:'invalid',timestamp:'2026-12-18T01:00:00Z'},
+  ];
   let rows = [log(1, 'INFO', 'Bot ready'), log(2, 'WARNING', attack)];
   let stream = 'first';
   const seenPolls = [];
@@ -60,6 +71,19 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       res.writeHead(code, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'});
       res.end(JSON.stringify(data));
     };
+    if (route === '/api/live-view/frame') {
+      framePolls++;
+      const expectedOrigin = 'http://' + req.headers.host;
+      const initiator = req.headers.origin ?? new URL(req.headers.referer || 'about:blank').origin;
+      if (req.headers['x-dashboard-request'] !== '1' || initiator !== expectedOrigin)
+        return json({},403);
+      if (!state.live_view?.enabled) return json({},404);
+      res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'no-store'}); res.end(sampleJpeg); return;
+    }
+    if (route === '/api/recent-claims') {
+      claimPolls++;
+      return json({entries:claimEntries});
+    }
     if (route === '/api/public-feeds') {
       feedPolls++;
       return json({updated_at:nowSeconds,refreshing:false,
@@ -84,6 +108,14 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       return json({stream, cursor: rows.at(-1)?.id || 0,
         entries: rows.filter(row => previousStream !== stream || row.id > after)});
     }
+    if (req.method === 'GET' && route === '/api/font-library') return json({fonts:catalogFonts});
+    if (route.startsWith('/fonts/library/')) {
+      const id = path.basename(route,'.woff2');
+      fontGets.push(id);
+      if (!installedFonts.has(id)) return json({},404);
+      const body = await fs.readFile(path.join(staticPath,'fonts/inter-latin-wght-normal.woff2'));
+      res.writeHead(200,{'Content-Type':'font/woff2'}); res.end(body); return;
+    }
     if (req.method === 'POST') {
       if (req.headers['x-dashboard-request'] !== '1' ||
           req.headers.origin !== 'http://' + req.headers.host) return json({}, 403);
@@ -91,7 +123,14 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks));
       mutations.push({route, body});
-      if (route === '/api/workspace') state.workspace.home = body.widgets;
+      if (route === '/api/font-library') {
+        installedFonts.add(body.id);
+        return json({installed:body.id});
+      }
+      if (route === '/api/workspace') {
+        state.workspace.home = body.widgets;
+        state.live_view = {enabled:body.widgets.some(row=>row.id==='live-view')};
+      }
       else if (route === '/api/config') state.config = body.config;
       else if (route === '/api/layout') state.layout = body.layout;
       else if (route === '/api/balance') {
@@ -118,7 +157,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     if (route === '/api/state') return json(state);
     if (route === '/api/projection') return json({net_cents_by_day: []});
     if (route === '/api/update') return json({});
-    const file = ({'/': 'index.html', '/settings': 'settings.html', '/redemptions': 'redemptions.html'})[route] || (route.startsWith('/fonts/') ? 'fonts/' : '') + path.basename(route);
+    const file = ({'/': 'index.html', '/settings': 'settings.html', '/redemptions': 'redemptions.html', '/live-view': 'live-view.html'})[route] || (route.startsWith('/fonts/') ? 'fonts/' : '') + path.basename(route);
     try {
       const body = await fs.readFile(path.join(staticPath, file));
       res.writeHead(200, {'Content-Type': ({
@@ -326,6 +365,135 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
     assert.equal(await page.$eval('[data-widget=next-claims]',e=>e.hidden),true);
     assert.equal(state.workspace.home.some(row=>row.id==='next-claims'),false);
+    assert.equal(claimPolls,0,'Hidden claims widget never fetches history for a saved layout');
+    const beforeClaims = state.workspace.home.map(row=>({...row}));
+    await page.click('#layout-edit');
+    await chooseWidgets(['recent-claims']);
+    await page.waitForSelector('.recent-claim-rows li');
+    assert.deepEqual(await page.$$eval('.recent-claim-status', els=>els.map(el=>el.textContent)),
+      ['Claimed','Unavailable','Unverified']);
+    assert.equal(await page.$eval('.recent-claim-rows li:first-child time', el=>el.dateTime),
+      '2026-12-18T03:00:00.000Z');
+    assert.equal(await page.$$eval('#recent-claims-body img', els=>els.length),0);
+    assert.match(await page.$eval('#recent-claims-body', el=>el.textContent),/must-not-load/);
+    await page.click('#layout-save');
+    await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
+    assert.deepEqual(state.workspace.home.filter(row=>row.id!=='recent-claims'),beforeClaims);
+    await page.reload({waitUntil:'networkidle0'});
+    await page.waitForSelector('.recent-claim-rows li');
+    await page.click('#recent-claims-pin');
+    await page.waitForSelector('#recent-claims-pin[aria-pressed=true]');
+    assert.equal(state.workspace.home.find(row=>row.id==='recent-claims').pinned,true);
+
+    assert.equal(framePolls,0);
+    assert.equal(await page.$eval('[data-widget="live-view"]', el=>el.hidden),true);
+    await page.click('#layout-edit');
+    await chooseWidgets(['live-view']);
+    await page.$eval('#live-view-toggle', e=>e.scrollIntoView({block:'center'}));
+    assert.equal(await page.$eval('#live-view-toggle', e=>e.disabled),true);
+    assert.match(await page.$eval('#live-view-status', e=>e.textContent),/Save the layout/);
+    assert.equal(framePolls,0);
+    await page.click('#layout-save');
+    await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
+    assert.equal(state.live_view.enabled,true);
+    assert.equal(await page.$eval('#live-view-toggle', e=>e.disabled),false,'Saving enables and renders preview controls without a reload');
+    assert.equal(await page.$eval('[data-widget="live-view"]', e=>e.dataset.span),'4');
+    assert.equal(await page.$eval('#live-view-status', e=>e.textContent),'Paused');
+    assert.deepEqual(await page.$eval('#live-view-open', e=>[e.getAttribute('href'), e.target,
+      e.relList.contains('noopener'), e.relList.contains('noreferrer')]), ['/live-view','_blank',true,true]);
+    await page.evaluate(() => scrollTo(0,0));
+    await page.$eval('#live-view-toggle', e=>e.click());
+    await page.waitForFunction(() => document.querySelector('#live-view-status').textContent.includes('in view'));
+    assert.equal(framePolls,0,'No frame request until the preview scrolls onscreen');
+    await page.$eval('#live-view-canvas', e=>e.parentElement.scrollIntoView({block:'center'}));
+    await page.waitForSelector('#live-view-canvas:not([hidden])');
+    assert.equal(page.url(),origin+'/');
+    assert.equal(await page.$eval('#live-view-canvas', e=>e.width),16);
+    const pixel = await page.$eval('#live-view-canvas', e=>Array.from(e.getContext('2d').getImageData(2,2,1,1).data));
+    assert(pixel[1]>200 && pixel[1]>pixel[0] && pixel[1]>pixel[2],'Local JPEG is painted under CSP');
+    await page.evaluate(() => scrollTo(0,0));
+    await page.waitForSelector('#live-view-canvas[hidden]');
+    const offscreenPolls = framePolls;
+    await new Promise(resolve=>setTimeout(resolve,1200));
+    assert.equal(framePolls,offscreenPolls);
+    assert.equal(await page.$eval('#live-view-canvas',e=>e.width),1);
+    await page.$eval('#live-view-canvas', e=>e.parentElement.scrollIntoView({block:'center'}));
+    await page.waitForSelector('#live-view-canvas:not([hidden])');
+    await page.click('#live-view-toggle');
+    await page.waitForSelector('#live-view-canvas[hidden]');
+    assert.equal(await page.$eval('#live-view-status', e=>e.textContent),'Paused');
+    await page.reload({waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('#live-view-status', e=>e.textContent),'Paused');
+    assert.equal(await page.$eval('#live-view-canvas', e=>e.hidden),true);
+    const previewSize = () => page.$eval('.live-view-stage', e=>[e.clientWidth,e.clientHeight]);
+    const compact = await previewSize();
+    await page.click('#layout-edit');
+    const dragCorner = '[aria-label="Resize Live Browser"]';
+    await page.$eval(dragCorner, e=>e.scrollIntoView({block:'center'}));
+    const drag = await page.$eval(dragCorner, handle=>{
+      const tile=handle.closest('[data-widget]');
+      const board=tile.parentElement;
+      const corner=handle.getBoundingClientRect();
+      const tileBounds=tile.getBoundingClientRect();
+      const gap=Number.parseFloat(getComputedStyle(board).columnGap)||0;
+      return {x:corner.left+corner.width/2, y:corner.top+corner.height/2,
+        dx:(board.clientWidth+gap)/12, dy:91,
+        width:tileBounds.width, height:tileBounds.height, rows:Number(tile.dataset.rows)};
+    });
+    await page.mouse.move(drag.x,drag.y);
+    await page.mouse.down();
+    await page.mouse.move(drag.x+drag.dx,drag.y+drag.dy,{steps:7});
+    // The in-progress gesture does not change the saved layout on the host.
+    assert.equal(state.workspace.home.find(row=>row.id==='live-view').width,4);
+    const growing = await page.$eval('[data-widget="live-view"]', e=>[e.classList.contains('tile-resizing'),
+      e.getBoundingClientRect().width,e.getBoundingClientRect().height,e.dataset.span,e.dataset.rows]);
+    assert.deepEqual([growing[0],growing[3],Number(growing[4])],[true,'4',drag.rows]);
+    assert(growing[1]>drag.width+10 && growing[2]>drag.height+10, 'The preview tracks both pointer axes');
+    await page.mouse.up();
+    assert.deepEqual(await page.$eval('[data-widget="live-view"]', e=>[Number(e.dataset.span),Number(e.dataset.rows)]),
+      [5,drag.rows+1]);
+    await page.click('#layout-save');
+    await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
+    const larger = await previewSize();
+    assert(larger[0]>compact[0] && larger[1]>compact[1], 'The preview follows both dimensions of the widget');
+    await page.reload({waitUntil:'networkidle0'});
+    assert.deepEqual(await previewSize(),larger,'The resized preview persists on reload');
+    await page.click('#live-view-toggle');
+    await page.waitForSelector('#live-view-canvas:not([hidden])');
+    assert.equal(await page.$eval('#live-view-canvas',e=>getComputedStyle(e).objectFit),'contain');
+    await page.click('#layout-edit');
+    await chooseWidgets(['live-view']);
+    assert.equal(await page.$eval('#live-view-canvas', e=>e.hidden),true);
+    assert.equal(state.live_view.enabled,true,'The layout draft does not change host settings');
+    await page.click('#layout-save');
+    await page.waitForFunction(() => document.getElementById('layout-status').textContent === 'Layout saved.');
+    assert.equal(state.live_view.enabled,false);
+    assert.equal(await page.$eval('[data-widget="live-view"]', e=>e.hidden),true);
+    assert.equal(await page.$eval('#live-view-toggle', e=>e.disabled),true);
+
+    // Standalone view is independent, starts paused and clears frames when the server revokes preview.
+    const fullView = await browser.newPage();
+    try {
+      state.live_view.enabled = true;
+      const beforeFull = framePolls;
+      await fullView.goto(origin+'/live-view', {waitUntil:'networkidle0'});
+      assert.equal(await fullView.$eval('#live-view-canvas', e=>e.hidden),true);
+      assert.equal(framePolls,beforeFull,'Opening the full view does not start capture');
+      await fullView.click('#live-view-toggle');
+      await fullView.waitForFunction(()=> !document.querySelector('#live-view-canvas').hidden &&
+        document.querySelector('#live-view-canvas').width>1);
+      assert.equal(await fullView.$eval('#live-view-canvas', e=>getComputedStyle(e).objectFit),'contain');
+      state.live_view.enabled = false;
+      await fullView.waitForSelector('#live-view-canvas[hidden]');
+      assert.equal(await fullView.$eval('#live-view-canvas', e=>e.width),1);
+    } finally {
+      state.live_view.enabled = false;
+      await fullView.close();
+      await page.bringToFront();
+    }
+
+
+
 
     await page.click('[data-control="restart"]');
     await page.waitForSelector('#dialog[open]');
@@ -339,20 +507,124 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.equal(await page.title(), 'CasinoClaim | Settings');
     await page.waitForSelector('#discord-light.online');
     assert.equal(await page.$eval('#discord-link', e => e.textContent), 'discord');
+    state.discord = {connected: false, discord_enabled: false};
+    await page.reload({waitUntil:'networkidle0'});
+    await page.waitForSelector('#discord-disabled');
+    assert.equal(await page.$eval('#discord-link', e=>e.hidden), true);
+    assert.equal(await page.$eval('#discord-light', e=>e.hidden), true);
+    const game = await browser.newPage();
+    try {
+      await game.goto(origin,{waitUntil:'networkidle0'});
+      assert.equal(await game.$eval('[data-control="pause"]', e=>e.disabled),false);
+      assert.equal(await game.$eval('[data-control="stop"]', e=>e.disabled),false);
+      assert.equal(await game.$eval('[data-control="start"]', e=>e.disabled),true);
+      state.discord = {connected:false, discord_enabled:true};
+      await game.reload({waitUntil:'networkidle0'});
+      assert.equal(await game.$eval('[data-control="pause"]', e=>e.disabled),true);
+      await page.reload({waitUntil:'networkidle0'});
+      assert.equal(await page.$eval('#discord-disabled', e=>e.hidden),true);
+      assert.equal(await page.$eval('#discord-light', e=>e.title),'Discord disconnected');
+    } finally {
+      state.discord = {connected:true, discord_enabled:true};
+      await game.close();
+    }
+
     assert.ok(await page.$('#update-action'));
     await page.type('#schedule-search','not a site');
     assert.equal(await page.$eval('.casino-config',e=>e.hidden),true);
     assert.equal(await page.$eval('.schedule-count',e=>e.textContent),'0 of 1 site');
+    for (const [key, amount, unit] of [
+      ['autoauth:interval_minutes', 12, 'hours'],
+      ['autodataclear:interval_minutes', initial.config.autodataclear.interval_minutes, 'minutes'],
+      ['interval:yaycasino', 1, 'days'],
+    ]) {
+      assert.equal(await page.$eval(`[name="${key}"]`, input => input.valueAsNumber), amount);
+      assert.equal(await page.$eval(`[name="${key}:unit"]`, select => select.value), unit);
+    }
     await page.$eval('[name="bot:loop_stagger_seconds"]', input => { input.value = '47'; });
     await page.click('#config-form [type="submit"]');
     await page.waitForFunction(() => document.getElementById('notice').textContent === 'Settings saved to TOML.');
     assert.equal(state.config.bot.loop_stagger_seconds, 47);
-    assert.equal(state.config.casinos[0].display_name, 'Yay Casino');
+    assert.deepEqual(state.config.casinos, initial.config.casinos);
+    assert.deepEqual(state.config.autodataclear, initial.config.autodataclear);
+    assert.deepEqual(state.config.autoauth, initial.config.autoauth);
+
+    await page.$eval('#schedule-search', input => { input.value = ''; input.dispatchEvent(new Event('input')); });
+    await page.select('[name="interval:yaycasino:unit"]', 'hours');
+    await page.$eval('[name="interval:yaycasino"]', input => { input.value = '1.5'; });
+    await page.select('[name="autoauth:interval_minutes:unit"]', 'days');
+    assert.equal(await page.$eval('[name="autoauth:interval_minutes"]', input => {
+      input.value = '366'; return input.checkValidity();
+    }), false);
+    await page.$eval('[name="autoauth:interval_minutes"]', input => { input.value = '2'; });
+    const previousSaves = mutations.filter(row => row.route === '/api/config').length;
+    await page.click('#config-form [type="submit"]');
+    await page.waitForFunction(() => document.querySelector('[name="interval:yaycasino"]').valueAsNumber === 90);
+    assert.equal(mutations.filter(row => row.route === '/api/config').length, previousSaves + 1);
+    assert.deepEqual(state.config.autoauth, {...initial.config.autoauth, interval_minutes: 2880});
+    assert.deepEqual(state.config.autodataclear, initial.config.autodataclear);
+    assert.deepEqual(state.config.casinos, [{...initial.config.casinos[0], interval_minutes: 90}]);
+
+    assert.equal(await page.$eval('#data-storage + #security h2', e=>e.textContent), 'Security');
+    assert.equal(await page.$eval('#security a', e=>new URL(e.href).pathname),
+      '/DrakeHooks/CasinoClaim/blob/testing/SECURITY.md');
 
     await page.waitForSelector('.appearance-panel:not([hidden])');
+    if(process.env.SETTINGS_SHOT) await page.screenshot({path:process.env.SETTINGS_SHOT});
     assert.equal(await page.$eval('[name=dashboard-theme]:checked', radio => radio.value), 'original');
-    assert.equal((await page.$$('[name=dashboard-theme]')).length, 31);
+    assert.equal((await page.$$('[name=dashboard-theme]')).length, 36);
     assert.equal((await page.$$('#dashboard-font option')).length, 10);
+    const beforeThemeChanges = mutations.length;
+    assert.equal(await page.$eval('#appearance-presets', e=>e.open), false);
+    assert.equal(await page.$eval('#appearance-current-theme', e=>e.textContent), 'Original (default)');
+    assert.match(await page.$eval('#about', e=>e.textContent), /made possible by Drake Hooks/);
+    assert.equal(await page.$eval('#about a', e=>e.href), 'https://github.com/sponsors/DrakeHooks');
+    const openThemePresets = async () => {
+      if (!await page.$eval('#appearance-presets', e=>e.open))
+        await page.click('#appearance-presets summary');
+    };
+    const chooseTheme = async theme => {
+      await openThemePresets();
+      await page.click('label:has([name=dashboard-theme][value=' + theme + '])');
+    };
+    await openThemePresets();
+    await page.type('#appearance-search','rain of april');
+    assert.equal(await page.$eval('#appearance-preset-count',e=>e.textContent),'1 preset');
+    assert.deepEqual(await page.$$eval('.appearance-choice:not([hidden]) input', nodes=>nodes.map(e=>e.value)), ['rain-of-april']);
+    await page.$eval('#appearance-search',input=>{input.value='';input.dispatchEvent(new Event('input'));});
+    await page.select('#appearance-group','appearance-blue');
+    assert.equal(await page.$eval('#appearance-preset-count',e=>e.textContent),'6 presets');
+    await page.select('#appearance-group','all');
+    await page.click('#appearance-custom summary');
+    const customColor = (key,value) => page.$eval('[data-palette-color='+key+']',(input, color)=>{
+      input.value=color; input.dispatchEvent(new Event('change'));
+    },value);
+    await customColor('accent','#224466');
+    await customColor('canvas','#fafafa');
+    await page.select('#appearance-density','compact');
+    await page.select('#appearance-corners','square');
+    await page.goto(origin, {waitUntil:'networkidle0'});
+    assert.deepEqual(await page.$eval('html',e=>[e.dataset.appearanceDensity,e.dataset.appearanceCorners]), ['compact','square']);
+    assert.equal(await page.$eval('body',e=>getComputedStyle(e).backgroundColor),'rgb(250, 250, 250)');
+    assert.equal(await page.$eval('.workbench',e=>getComputedStyle(e).gap),'9px');
+    assert.equal(await page.$eval('.widget',e=>getComputedStyle(e).borderRadius),'3px');
+    await page.goto(origin+'/settings', {waitUntil:'networkidle0'});
+    await chooseTheme('steel-blue');
+    assert.equal(await page.$eval('html',e=>e.style.getPropertyValue('--theme-accent')),'');
+    await chooseTheme('original');
+    assert.equal(await page.$eval('html',e=>e.style.getPropertyValue('--theme-accent')),'#224466');
+    await page.click('#appearance-custom summary');
+    await customColor('ink','#fafafa');
+    assert.equal(await page.$eval('#appearance-contrast',e=>e.hidden),false);
+    await page.click('#appearance-palette-reset');
+    assert.equal(await page.$eval('html',e=>e.dataset.customPalette),'false');
+    assert.equal(await page.$eval('#appearance-density',e=>e.value),'compact');
+    await page.select('#appearance-density','theme');
+    await page.select('#appearance-corners','theme');
+    if (process.env.APPEARANCE_CUSTOM_SHOT)
+      await (await page.$('#appearance')).screenshot({path:process.env.APPEARANCE_CUSTOM_SHOT});
+    assert.equal(mutations.length,beforeThemeChanges);
+
     const paletteIssues = await page.evaluate(() => {
       function luminance(hex) {
         const c = hex.trim().slice(1).match(/../g).map(s => Number.parseInt(s, 16) / 255)
@@ -368,7 +640,7 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
           const raw = style.getPropertyValue('--theme-' + name).trim();
           return luminance(raw.length === 4 ? '#' + [...raw.slice(1)].map(c => c + c).join('') : raw);
         };
-        for (const foreground of ['ink','muted','accent','positive','negative']) {
+        for (const foreground of ['ink','muted','accent','alternate','positive','negative','warning']) {
           for (const background of ['paper','canvas','wash']) {
             if (ratio(value(foreground),value(background)) < 4.5)
               warnings.push([card.dataset.palette,foreground,background]);
@@ -381,7 +653,86 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     });
     assert.deepEqual(paletteIssues, []);
     const apiWrites = mutations.length;
-    await page.click('label:has([value=dracula])');
+    assert.equal(await page.$eval('#dashboard-timer-font', e=>e.value), 'theme');
+    await chooseTheme('rain-of-april');
+    await page.select('#dashboard-font', 'inter');
+    await page.select('#dashboard-timer-font', 'georgia');
+    assert.equal(await page.$eval('#dashboard-balance-font', e=>e.value), 'interface');
+    await page.select('#dashboard-balance-font','system');
+    assert.match(await page.$eval('.balance-font-sample',e=>getComputedStyle(e).fontFamily), /^system-ui/);
+    assert.match(await page.$eval('.balance-font-sample',e=>getComputedStyle(e).fontFeatureSettings), /"zero" 0/);
+    assert.match(await page.$eval('.timer-font-sample', e=>getComputedStyle(e).fontFamily), /^Georgia,/);
+    assert.equal(await page.$eval('body', e=>getComputedStyle(e).backgroundColor), 'rgb(255, 255, 255)');
+    assert.equal(await page.$eval('html', e=>getComputedStyle(e).getPropertyValue('--theme-brand').trim()), '#21abe1');
+    await page.goto(origin, {waitUntil:'networkidle0'});
+    await page.waitForSelector('.row-time [data-deadline]');
+    assert.match(await page.$eval('.row-time [data-deadline]', e=>getComputedStyle(e).fontFamily), /^Georgia,/);
+    assert.match(await page.$eval('body', e=>getComputedStyle(e).fontFamily), /^Inter,/);
+    assert.match(await page.$eval('.widget-summary .metric .value',e=>getComputedStyle(e).fontFamily), /^system-ui/);
+    const donutFonts = await page.evaluate(() => {
+      const chart = CCVisuals.donut([{name:'Fixture',value:107}],{kind:'balance'});
+      document.body.append(chart);
+      const fonts = [...chart.querySelectorAll('.viz-ring-value,.viz-series-value')].map(e=>getComputedStyle(e).fontFamily);
+      chart.remove();
+      return fonts;
+    });
+    assert.equal(donutFonts.length, 2);
+    for (const font of donutFonts) assert.match(font,/^system-ui/);
+    if (process.env.RAIN_APRIL_SHOT) await page.screenshot({path:process.env.RAIN_APRIL_SHOT});
+    assert.equal(mutations.length, apiWrites);
+    await page.click('#layout-edit');
+    await chooseWidgets(['next-claims']);
+    assert.match(await page.$eval('.unlock-queue [data-unlock-ms]', e=>getComputedStyle(e).fontFamily), /^Georgia,/);
+    await page.click('#layout-cancel');
+    // Check SVG/timeline and row durations use the same preference.
+    const chartFont = await page.evaluate(() => {
+      const now = Date.now();
+      const chart = window.CCVisuals.unlock([{site:{name:'Fixture'},time:now+3600000}],now);
+      document.body.append(chart);
+      const font = getComputedStyle(chart.querySelector('.viz-clock')).fontFamily;
+      chart.remove();
+      return font;
+    });
+    assert.match(chartFont, /^Georgia,/);
+    await page.goto(origin+'/settings', {waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('#dashboard-timer-font', e=>e.value),'georgia');
+    assert.equal(await page.$eval('#dashboard-balance-font',e=>e.value),'system');
+    await page.select('#dashboard-balance-font','theme');
+    assert.match(await page.$eval('.balance-font-sample',e=>getComputedStyle(e).fontFamily), /IBM Plex Mono/);
+    await page.select('#dashboard-balance-font','interface');
+    assert.match(await page.$eval('.balance-font-sample',e=>getComputedStyle(e).fontFamily), /^Inter,/);
+    await page.select('#dashboard-timer-font','interface');
+    assert.match(await page.$eval('.timer-font-sample', e=>getComputedStyle(e).fontFamily), /^Inter,/);
+    await page.select('#dashboard-timer-font','theme');
+    await page.select('#dashboard-font','original');
+    const bluePanel = '[aria-labelledby="appearance-blue"]';
+    assert.deepEqual(await page.$$eval(bluePanel + ' [name=dashboard-theme]', radios => radios.map(r => r.value)),
+      ['rain-of-april', 'steel-blue', 'cobalt', 'ocean', 'harbor', 'midnight-navy']);
+    for (const [theme, scheme] of [['steel-blue','light'], ['cobalt','light'], ['harbor','dark'], ['midnight-navy','dark']]) {
+      await chooseTheme(theme);
+      assert.equal(await page.$eval('html', root => root.dataset.theme), theme);
+      assert.equal(await page.$eval('html', root => getComputedStyle(root).colorScheme), scheme);
+      assert.equal(await page.$eval('html', root => root.dataset.topBar), 'classic');
+    }
+    await page.goto(origin + '/', {waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('html', root => root.dataset.theme), 'midnight-navy');
+    assert.equal(await page.$eval('body', root => getComputedStyle(root).backgroundColor), 'rgb(13, 21, 36)');
+    if (process.env.BLUE_SHOTS) await page.screenshot({path:process.env.BLUE_SHOTS+'-midnight.png'});
+    await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
+    await page.goto(origin + '/settings', {waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('[name=dashboard-theme]:checked',radio=>radio.value),'midnight-navy');
+    await openThemePresets();
+    const blueLayouts = await page.$eval(bluePanel, group=>{
+      const grid=group.querySelector('.appearance-themes');
+      return [grid.scrollWidth<=grid.clientWidth, getComputedStyle(grid).gridTemplateColumns.split(' ').length];
+    });
+    assert.deepEqual(blueLayouts,[true,2]);
+    await chooseTheme('steel-blue');
+    if (process.env.BLUE_SHOTS) await (await page.$(bluePanel)).screenshot({path:process.env.BLUE_SHOTS+'-picker-mobile.png'});
+    await page.setViewport({width:1300,height:930,isMobile:false,hasTouch:false});
+    if (process.env.BLUE_SHOTS) await (await page.$(bluePanel)).screenshot({path:process.env.BLUE_SHOTS+'-picker-desktop.png'});
+    assert.equal(mutations.length, apiWrites);
+    await chooseTheme('dracula');
     await page.select('#dashboard-font', 'inter');
     await page.evaluate(() => document.fonts.load('400 14px Inter'));
     assert.equal(await page.$eval('html', e => getComputedStyle(e).colorScheme), 'dark');
@@ -396,16 +747,21 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
       assert.equal(await page.$eval('body', e => getComputedStyle(e).backgroundColor), 'rgb(32, 33, 43)');
     }
     await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'dark'}]);
-    await page.click('label:has([value=system])');
+    await chooseTheme('system');
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
     await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'light'}]);
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'original');
     await page.select('#dashboard-font', 'original');
-    await page.click('label:has([value=cupertino])');
+    await chooseTheme('cupertino');
     assert.match(await page.$eval('body', e=>getComputedStyle(e).fontFamily), /-apple-system.*system-ui/);
     assert.equal(await page.$eval('html',e=>getComputedStyle(e).colorScheme),'light');
     assert.equal(await page.$eval('body',e=>getComputedStyle(e).backgroundColor),'rgb(242, 243, 246)');
     assert.notEqual(await page.$eval('.mast',e=>getComputedStyle(e).backdropFilter),'none');
+    await page.select('#dashboard-timer-font','jetbrains');
+    await page.goto(origin, {waitUntil:'networkidle0'});
+    assert.match(await page.$eval('.row-time [data-deadline]', e=>getComputedStyle(e).fontFamily), /JetBrains Mono/);
+    await page.goto(origin+'/settings', {waitUntil:'networkidle0'});
+    await page.select('#dashboard-timer-font','theme');
     for (const route of ['/', '/redemptions', '/settings']) {
       await page.goto(origin + route, {waitUntil:'networkidle0'});
       assert.equal(await page.$eval('html',e=>e.dataset.theme),'cupertino');
@@ -431,11 +787,11 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     await page.select('#dashboard-font','inter');
     assert.match(await page.$eval('body',e=>getComputedStyle(e).fontFamily),/^Inter,/);
     assert.equal(mutations.length,apiWrites);
-    await page.click('label:has([value=rose])');
-    assert.equal(await page.$eval('body', e => getComputedStyle(e).backgroundColor), 'rgb(253, 243, 247)');
-    await page.click('label:has([value=hot-pink])');
+    await chooseTheme('rose');
+    assert.equal(await page.$eval('body', e => getComputedStyle(e).backgroundColor), 'rgb(248, 243, 245)');
+    await chooseTheme('hot-pink');
     assert.equal(await page.$eval('html',e=>e.dataset.theme),'hot-pink');
-    await page.click('label:has([value=pink-terminal])');
+    await chooseTheme('pink-terminal');
     assert.equal(await page.$eval('html',e=>getComputedStyle(e).colorScheme),'dark');
     await page.select('#dashboard-preferences [name=clock]', '12');
     await page.select('#dashboard-preferences [name=logLevel]', '30');
@@ -453,9 +809,9 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.equal(await page.$eval('#dashboard-preferences [name=refresh]',e=>e.value),'standard');
     // Hand-painted rain must stay behind controls, stop on demand, and leave
     // the existing static Rain on Glass theme untouched.
-    await page.click('label:has([value=rain-on-glass])');
+    await chooseTheme('rain-on-glass');
     assert.equal(await page.$('.rain-glass'),null);
-    await page.click('label:has([value=rain-glass-live])');
+    await chooseTheme('rain-glass-live');
     await page.waitForSelector('.rain-glass[data-motion=playing] [data-rain-moving]');
     await page.waitForSelector('[data-rain-moving][data-rain-visible=true]');
     const renderedRain = await page.evaluate(() => {
@@ -515,6 +871,41 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
     assert.equal(await page.$eval('html', e => e.dataset.theme), 'original');
     assert.equal(await page.$eval('html', e => e.dataset.dashboardFont), 'original');
 
+    await page.setViewport({width: 1280, height: 900, isMobile: false, hasTouch: false});
+    await chooseTheme('lavender');
+    await page.select('#dashboard-top-bar','cupertino');
+    assert.equal(await page.$eval('html',e=>e.dataset.theme),'lavender');
+    assert.equal(await page.$eval('html',e=>e.dataset.topBar),'cupertino');
+    for (const route of ['/', '/redemptions', '/settings']) {
+      await page.goto(origin + route, {waitUntil:'networkidle0'});
+      assert.equal(await page.$eval('html',e=>e.dataset.theme),'lavender');
+      assert.equal(await page.$eval('.mast',e=>getComputedStyle(e).position),'sticky');
+      assert.equal(await page.$eval('body',e=>getComputedStyle(e).backgroundColor),'rgb(244, 239, 251)');
+    }
+    await page.select('#dashboard-top-bar','classic');
+    assert.notEqual(await page.$eval('.mast',e=>getComputedStyle(e).position),'sticky');
+    assert.equal(await page.$eval('html',e=>e.dataset.theme),'lavender');
+    assert.deepEqual(fontGets, []);
+    assert.equal(installedFonts.size, 0);
+    await page.click('#font-library summary');
+    await page.waitForFunction(() => document.querySelector('#font-library-choice').options.length > 200);
+    assert.deepEqual(fontGets, []);
+    assert.equal(installedFonts.size, 0);
+    const candidate = catalogFonts.find(x=>x.name === 'Space Grotesk') || catalogFonts[0];
+    await page.type('#font-library-search', candidate.name);
+    await page.select('#font-library-choice', candidate.id);
+    await page.click('#font-library-apply');
+    await page.waitForFunction(() => [...document.fonts].some(face=>face.family.includes('CasinoClaim Library Selection') && face.status === 'loaded'));
+    assert.deepEqual([...installedFonts],[candidate.id]);
+    assert.deepEqual(fontGets,[candidate.id]);
+    await page.goto(origin, {waitUntil:'networkidle0'});
+    assert.equal(await page.$eval('html',e=>e.dataset.dashboardFont),'library');
+    assert.match(await page.$eval('body',e=>getComputedStyle(e).fontFamily), /CasinoClaim Library Selection/);
+    assert.deepEqual([...installedFonts],[candidate.id]);
+    await page.goto(origin + '/settings', {waitUntil:'networkidle0'});
+    await page.click('#appearance-reset');
+    assert.equal(await page.$eval('html',e=>e.dataset.dashboardFont),'original');
+
     await page.setViewport({width: 300, height: 800, isMobile: true, hasTouch: true});
     for (const url of ['/settings', '/']) {
       await page.goto(origin + url, {waitUntil: 'networkidle0'});
@@ -524,6 +915,11 @@ test('dashboard live activity, migrated layout, restart, search and Settings', a
           box => box.scrollHeight <= box.clientHeight + 1));
       }
     }
+    state.workspace.home = [];
+    claimEntries = [];
+    await page.goto(origin,{waitUntil:'networkidle0'});
+    await page.waitForFunction(() => document.getElementById('recent-claims-body').textContent.includes('No claim results recorded yet.'));
+    assert.equal(await page.$eval('[data-widget="recent-claims"]', el=>el.hidden),false);
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();

@@ -44,6 +44,8 @@ CATALOG = [
     _site("jollysweeps", "Jolly Sweeps", "https://jollysweeps.com/home", "JOLLYSWEEPS"),
     _site("chipnwin", "Chip’n WIN", "https://chipnwin.com/", "CHIPNWIN"),
     _site("dara", "Dara Casino", "https://daracasino.com/", "DARA"),
+    _site("reelzappy", "Reel Zappy", "https://reelzappy.com/lobby", "REELZAPPY",
+          note="Stops for any human verification; the wallet scan never submits a claim."),
     _site("gains", "Gains", "https://gains.com/", "GAINS"),
     _site("jefebet", "JefeBet", "https://www.jefebet.com/", "JEFEBET"),
     _site("jumbo", "Jumbo88", "https://jumbo88.com/games", "JUMBO"),

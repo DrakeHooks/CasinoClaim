@@ -21,22 +21,112 @@
   <header class="shell mast ledger-mast">
   <a class="brand" href="/" aria-label="CasinoClaim dashboard">CasinoClaim</a>
   <nav class="section-nav" aria-label="Primary"><a href="/">Dashboard</a><a href="/redemptions">Redemptions</a><a href="/settings" aria-current="page">Settings</a></nav>
-  <div class="mast-tools"><div class="repo-link"><span class="release">v0.6.30</span><a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.11 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg></a></div></div>
+  <div class="mast-tools"><div class="repo-link"><span class="release">v0.6.46</span><a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.11 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg></a></div></div>
 </header>
   <main id="main" class="shell settings-page" tabindex="-1">
-    <header class="dashboard-head"><div><h1>Settings</h1><p>Appearance, dashboard behavior, and bot controls.</p></div></header>
+    <header class="dashboard-head settings-head">
+      <div><h1>Settings</h1><p>Customize this dashboard and manage your bot.</p></div>
+    </header>
     <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
     <nav class="settings-jumps" aria-label="Settings sections">
       <a href="#appearance">Appearance</a><a href="#dashboard-preferences">Dashboard behavior</a>
       <a href="#maintenance">Status &amp; updates</a><a href="#bot-settings">Bot settings</a>
-      <a href="#data-storage">Data &amp; backups</a>
+      <a href="#data-storage">Data &amp; backups</a><a href="#security">Security</a><a href="#about">About</a>
     </nav>
     <section id="appearance" class="settings-panel appearance-panel" aria-labelledby="appearance-title" hidden>
-      <div class="widget-heading"><h2 id="appearance-title">Appearance</h2></div>
+      <div class="widget-heading"><h2 id="appearance-title">Appearance</h2><span>This browser</span></div>
       <div class="appearance-body">
-        <p class="appearance-intro">Make the dashboard yours. Changes apply as you choose.</p>
+        <p class="appearance-intro">Changes preview instantly and save in this browser.</p>
+        <div class="appearance-section-heading"><h3>Typography</h3></div>
+        <div class="appearance-type">
+          <label for="dashboard-font">Interface font
+            <select id="dashboard-font">
+              <option value="original">Original (Helvetica + IBM Plex Mono)</option>
+              <option value="inter">Inter</option>
+              <option value="plex-sans">IBM Plex Sans</option>
+              <option value="manrope">Manrope</option>
+              <option value="work-sans">Work Sans</option>
+              <option value="source-serif">Source Serif 4</option>
+              <option value="jetbrains">JetBrains Mono</option>
+              <option value="plex-mono">IBM Plex Mono</option>
+              <option value="system">System UI</option>
+              <option value="georgia">Georgia</option>
+            </select>
+          </label>
+          <label for="dashboard-timer-font">Timer font
+            <select id="dashboard-timer-font" aria-describedby="timer-font-help">
+              <option value="theme">Theme default</option>
+              <option value="interface">Follow interface font</option>
+              <option value="inter">Inter</option>
+              <option value="plex-sans">IBM Plex Sans</option>
+              <option value="manrope">Manrope</option>
+              <option value="work-sans">Work Sans</option>
+              <option value="source-serif">Source Serif 4</option>
+              <option value="jetbrains">JetBrains Mono</option>
+              <option value="plex-mono">IBM Plex Mono</option>
+              <option value="system">System UI</option>
+              <option value="georgia">Georgia</option>
+            </select>
+            <span id="timer-font-help">Site timers and unlock countdowns.</span>
+          </label>
+          <label for="dashboard-balance-font">Balance font
+            <select id="dashboard-balance-font" aria-describedby="balance-font-help">
+              <option value="interface">Follow interface font (default)</option>
+              <option value="system">System UI (plain zero)</option>
+              <option value="theme">Theme numbers (legacy)</option>
+              <option value="inter">Inter</option>
+              <option value="plex-sans">IBM Plex Sans</option>
+              <option value="manrope">Manrope</option>
+              <option value="work-sans">Work Sans</option>
+              <option value="source-serif">Source Serif 4</option>
+              <option value="jetbrains">JetBrains Mono</option>
+              <option value="plex-mono">IBM Plex Mono</option>
+              <option value="georgia">Georgia</option>
+            </select>
+            <span id="balance-font-help">Amounts in Overview and Balance distribution.</span>
+          </label>
+        </div>
+        <div class="appearance-samples" aria-label="Font preview">
+          <p class="appearance-sample"><span>Balance</span><b class="balance-font-sample">107.00 SC</b></p>
+          <p class="appearance-sample"><span>Next unlock</span><b class="timer-font-sample">02:17:43</b></p>
+        </div>
+        <p id="font-library-active" class="appearance-caption" hidden></p>
+        <details id="font-library" class="appearance-font-library">
+          <summary>More fonts <span>Optional library</span></summary>
+          <p>Your browser never contacts Google. When you choose a new font, the dashboard host downloads and saves its Latin version from Google Fonts. Browsing the list does not fetch fonts.</p>
+          <form id="font-library-form">
+            <label>Find a font <input id="font-library-search" type="search" autocomplete="off" placeholder="Search font names"></label>
+            <label>Category <select id="font-library-category"><option value="">All categories</option></select></label>
+            <label>Font <select id="font-library-choice" required disabled><option value="">Choose a font…</option></select></label>
+            <button type="submit" class="layout-button" id="font-library-apply" disabled>Get and use font</button>
+          </form>
+          <p id="font-library-status" role="status">Open to browse the catalog.</p>
+        </details>
+        <div class="appearance-section-heading"><h3>Layout</h3></div>
+        <div class="appearance-type">
+          <label for="dashboard-top-bar">Top bar
+            <select id="dashboard-top-bar" aria-describedby="top-bar-help">
+              <option value="theme">Follow theme (default)</option>
+              <option value="classic">Classic</option>
+              <option value="cupertino">Floating</option>
+            </select>
+            <span id="top-bar-help">Use the floating top bar with any palette.</span>
+          </label>
+          <label>Panel spacing<select id="appearance-density"><option value="theme">Theme default</option><option value="compact">Compact</option><option value="roomy">Roomy</option></select></label>
+          <label>Panel corners<select id="appearance-corners"><option value="theme">Theme default</option><option value="square">Square</option><option value="soft">Soft</option><option value="round">Rounded</option></select></label>
+        </div>
+        <div class="appearance-section-heading"><h3>Theme</h3></div>
+        <details id="appearance-presets" class="appearance-disclosure">
+          <summary>Theme presets <small id="appearance-current-theme"></small></summary>
         <fieldset>
-          <legend>Theme</legend>
+          <legend class="visually-hidden">Theme presets</legend>
+          <div class="appearance-preset-controls">
+            <label>Find a preset<input id="appearance-search" type="search" autocomplete="off" placeholder="Search themes"></label>
+            <label>Collection<select id="appearance-group">
+              <option value="all">All collections</option><option value="appearance-essentials">Essentials</option><option value="appearance-blue">Blues</option><option value="appearance-pink">Pink studio</option><option value="appearance-chill">Chill computing</option><option value="appearance-classics">Classics</option>
+            </select></label>
+            <p id="appearance-preset-count" role="status"></p>
+          </div>
           <section class="appearance-collection" aria-labelledby="appearance-essentials">
             <div class="appearance-collection-head"><h3 id="appearance-essentials">Essentials</h3><p>Default, adaptive and high-contrast options.</p></div>
             <div class="appearance-themes">
@@ -46,6 +136,17 @@
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="dark"><span class="appearance-card"><span class="appearance-preview" data-palette="dark" aria-hidden="true"><i></i><b></b></span>Dark</span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="graphite"><span class="appearance-card"><span class="appearance-preview" data-palette="graphite" aria-hidden="true"><i></i><b></b></span>Graphite</span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="high-contrast"><span class="appearance-card"><span class="appearance-preview" data-palette="high-contrast" aria-hidden="true"><i></i><b></b></span>High Contrast</span></label>
+            </div>
+          </section>
+          <section class="appearance-collection" aria-labelledby="appearance-blue">
+            <div class="appearance-collection-head"><h3 id="appearance-blue">Blues</h3><p>Light and dark palettes with restrained blue accents.</p></div>
+            <div class="appearance-themes">
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="rain-of-april"><span class="appearance-card"><span class="appearance-preview" data-palette="rain-of-april" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Rain of April</span><small class="appearance-palette-detail">Pure white · postcard blue</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="steel-blue"><span class="appearance-card"><span class="appearance-preview" data-palette="steel-blue" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Steel Blue</span><small class="appearance-palette-detail">Light · slate and white</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="cobalt"><span class="appearance-card"><span class="appearance-preview" data-palette="cobalt" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Cobalt</span><small class="appearance-palette-detail">Light · crisp royal blue</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="ocean"><span class="appearance-card"><span class="appearance-preview" data-palette="ocean" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Ocean</span><small class="appearance-palette-detail">Light · soft coastal blue</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="harbor"><span class="appearance-card"><span class="appearance-preview" data-palette="harbor" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Harbor</span><small class="appearance-palette-detail">Dark · blue-gray</small></span></label>
+              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="midnight-navy"><span class="appearance-card"><span class="appearance-preview" data-palette="midnight-navy" aria-hidden="true"><i></i><b></b></span><span class="appearance-palette-name">Midnight Navy</span><small class="appearance-palette-detail">Dark · deep ink and ice blue</small></span></label>
             </div>
           </section>
           <section class="appearance-collection" aria-labelledby="appearance-pink">
@@ -84,34 +185,26 @@
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="latte"><span class="appearance-card"><span class="appearance-preview" data-palette="latte" aria-hidden="true"><i></i><b></b></span>Catppuccin Latte</span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="solarized-light"><span class="appearance-card"><span class="appearance-preview" data-palette="solarized-light" aria-hidden="true"><i></i><b></b></span>Solarized Light</span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="paper"><span class="appearance-card"><span class="appearance-preview" data-palette="paper" aria-hidden="true"><i></i><b></b></span>Paper</span></label>
-              <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="ocean"><span class="appearance-card"><span class="appearance-preview" data-palette="ocean" aria-hidden="true"><i></i><b></b></span>Ocean</span></label>
               <label class="appearance-choice"><input type="radio" name="dashboard-theme" value="lavender"><span class="appearance-card"><span class="appearance-preview" data-palette="lavender" aria-hidden="true"><i></i><b></b></span>Lavender</span></label>
             </div>
           </section>
         </fieldset>
-        <div class="appearance-type">
-          <label for="dashboard-font">Interface font
-            <select id="dashboard-font">
-              <option value="original">Original (Helvetica + IBM Plex Mono)</option>
-              <option value="inter">Inter</option>
-              <option value="plex-sans">IBM Plex Sans</option>
-              <option value="manrope">Manrope</option>
-              <option value="work-sans">Work Sans</option>
-              <option value="source-serif">Source Serif 4</option>
-              <option value="jetbrains">JetBrains Mono</option>
-              <option value="plex-mono">IBM Plex Mono</option>
-              <option value="system">System UI</option>
-              <option value="georgia">Georgia</option>
-            </select>
-          </label>
-          <p class="appearance-sample" aria-hidden="true"><span>Balance overview</span><br><b>1,284.50 SC</b></p>
-          <button type="button" id="appearance-reset" class="layout-button">Restore defaults</button>
-        </div>
+        </details>
+        <details class="appearance-custom" id="appearance-custom">
+          <summary>Customize this preset <small id="appearance-custom-status">Base colors</small></summary>
+          <p>Changes apply to this preset and stay in this browser.</p>
+          <div id="appearance-colors"></div>
+          <p id="appearance-contrast" class="appearance-contrast" role="status" hidden></p>
+          <button type="button" id="appearance-palette-reset" class="layout-button">Reset this palette</button>
+        </details>
         <div id="rain-motion" class="rain-motion" hidden>
           <label><input id="rain-pause" type="checkbox" aria-describedby="rain-motion-hint"> Pause rain animation</label>
           <p id="rain-motion-hint">Keeps the glass and still droplets. Device Reduce Motion always takes precedence.</p>
         </div>
-        <p id="appearance-note" class="appearance-caption" role="status">Saved in this browser.</p>
+        <div class="appearance-footer">
+          <p id="appearance-note" class="appearance-caption" role="status">Saved in this browser.</p>
+          <button type="button" id="appearance-reset" class="layout-button">Restore appearance defaults</button>
+        </div>
       </div>
     </section>
     <section id="dashboard-preferences" class="settings-panel" aria-labelledby="preferences-title" hidden>
@@ -131,7 +224,7 @@
         </label>
         <label>Live refresh
           <select name="refresh"><option value="standard">Standard</option><option value="quiet">Quiet</option></select>
-          <small>Quiet checks logs and system performance less often. It does not change the bot’s schedule.</small>
+          <small>Quiet refreshes dashboard activity less often. It does not change the bot’s schedule.</small>
         </label>
       </div>
       <div class="preferences-foot">
@@ -145,6 +238,7 @@
           <h3>Discord connection</h3>
           <div class="header-status">
             <span id="discord-light" class="lamp unknown" role="status" aria-label="Discord status unknown" title="Discord status unknown"></span>
+            <span id="discord-disabled" class="settings-mode" role="status" hidden>Disabled (dashboard only)</span>
             <a id="discord-link" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">discord</a>
           </div>
         </div>
@@ -162,12 +256,35 @@
       <div class="widget-heading"><h2 id="bot-settings-title">Bot settings</h2><span>TOML</span></div>
       <form id="config-form" class="settings-form"><p class="empty">Loading settings…</p></form>
     </section>
-    <section id="data-storage" class="settings-panel" aria-labelledby="storage-title">
-      <div class="widget-heading"><h2 id="storage-title">Data &amp; backups</h2></div>
-      <p class="settings-service-description">Appearance and dashboard behavior are saved in this browser. Layout, balances, and redemptions are stored with the dashboard on the bot host.</p>
-      <p class="settings-service-description storage-backup">Before changing disks or updating the bot, back up its mounted config and dashboard state. Keep any credential backup encrypted. Nothing in this panel exports secrets.</p>
-      <a class="settings-link" href="https://github.com/DrakeHooks/CasinoClaim/blob/testing/dashboard/DEPLOY.md#persistence-and-backups" target="_blank" rel="noopener noreferrer">Dashboard backup guide <span aria-hidden="true">↗</span></a>
-    </section>
+    <div class="settings-care">
+      <section id="data-storage" class="settings-panel care-panel" aria-labelledby="storage-title">
+        <div class="widget-heading"><h2 id="storage-title">Data &amp; backups</h2><span>Storage</span></div>
+        <dl class="care-list">
+          <div><dt>This browser</dt><dd>Appearance, font choice, and dashboard behavior.</dd></div>
+          <div><dt>Bot host</dt><dd>Layout, balances, redemptions, and recorded claim history.</dd></div>
+          <div><dt>Before an update or disk change</dt><dd>Back up mounted config and dashboard state to a separate location. Store any credential backup separately and encrypted.</dd></div>
+        </dl>
+        <div class="care-links">
+          <a class="settings-link" href="https://github.com/DrakeHooks/CasinoClaim/blob/testing/dashboard/DEPLOY.md#persistence-and-backups" target="_blank" rel="noopener noreferrer">Backup guide <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M3 9 9 3M4 3h5v5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        </div>
+      </section>
+      <section id="security" class="settings-panel care-panel" aria-labelledby="security-title">
+        <div class="widget-heading"><h2 id="security-title">Security</h2><span>Host setup</span></div>
+        <dl class="care-list">
+          <div><dt>Private access</dt><dd>Keep this dashboard behind authenticated private access. Use a dedicated bot browser profile and keep secret files and session backups out of Git and support logs.</dd></div>
+          <div><dt>Manually approved images</dt><dd>Digest pinning is optional and configured on the host. The dashboard does not verify whether it is enabled.</dd></div>
+          <div><dt>Credential backups</dt><dd>Encrypt them before copying off the host. Backup encryption does not stop the running bot from reading its sign-in credentials.</dd></div>
+        </dl>
+        <div class="care-links">
+          <a class="settings-link" href="https://github.com/DrakeHooks/CasinoClaim/blob/testing/SECURITY.md" target="_blank" rel="noopener noreferrer">Security guide <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M3 9 9 3M4 3h5v5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+          <a class="settings-link" href="https://github.com/DrakeHooks/CasinoClaim/blob/testing/SECURITY.md#opt-in-to-manually-approved-images" target="_blank" rel="noopener noreferrer">Set up pinned updates <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M3 9 9 3M4 3h5v5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        </div>
+      </section>
+    </div>
+    <footer id="about" class="settings-about" aria-labelledby="about-title">
+      <div><h2 id="about-title">About CasinoClaim</h2><p>This dashboard was made possible by Drake Hooks.</p></div>
+      <a href="https://github.com/sponsors/DrakeHooks" target="_blank" rel="noopener noreferrer">Sponsor on GitHub <span aria-hidden="true">↗</span></a>
+    </footer>
   </main>
 </body>
 </html>

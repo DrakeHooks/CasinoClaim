@@ -33,6 +33,11 @@ const scan=(html,action='streak')=>{
     return new Function('location','return function(){'+SCRIPT+'};')(
       {protocol:'https:',port:'',hostname:'funrize.com',pathname:'/lobby'})(action);
 };
+const fixtureDaySix='<div role="dialog" class="panel"><img alt="Daily Rewards">'+
+        '<div class="decorative">Log in daily — get guaranteed free rewards</div><div class="grid">'+
+        [1,2,3,4,5].map(n=>tile(n,'<b class="decorative">Claimed</b>')).join('')+
+        tile(6,'<div class="decorative"><span>Unlocks</span> <span>in:</span><output>10 H 30 M 22 S</output></div><span>7</span>')+
+        tile(7,'<b>10 Free Plays</b>')+'</div><button>BACK TO THE GAME</button></div>';
 document.querySelector('#result').textContent=JSON.stringify({
     oldClaim:scan(popup,'claim'), locked:scan(popup),
     active:scan(popup.replace('</button>','</button><button>Collect</button>')),
@@ -41,6 +46,13 @@ document.querySelector('#result').textContent=JSON.stringify({
     guarded:scan(popup+'<div role="dialog"><h1>Verify your identity</h1></div>'),
     obscured:scan(popup+'<div style="position:fixed;inset:0;z-index:99;background:black"></div>'),
     marketing:scan(popup.replace('guaranteed free rewards','premium rewards')),
+    daySix:scan(fixtureDaySix),
+    daySixPanel:scan(fixtureDaySix, 'popup'),
+    daySixObscured:scan(fixtureDaySix+'<div style="position:fixed;inset:0;z-index:99;background:black"></div>'),
+    safeNotice:scan('<div class="panel" role="dialog"><h2>What’s new</h2><p>We redesigned the lobby</p>'+
+        '<button aria-label="Dismiss announcement">×</button></div>', 'popup'),
+    deceptive:scan('<div class="panel" role="dialog"><h2>Account notice</h2><span>Special offer</span>'+
+        '<button aria-label="Close">×</button></div>', 'popup'),
 });
 """
         with tempfile.TemporaryDirectory() as folder:
@@ -48,16 +60,24 @@ document.querySelector('#result').textContent=JSON.stringify({
             page.write_text(
                 '<!doctype html><meta charset=utf-8><style>.panel{position:fixed;top:10%;left:22%;width:54%;'
                 'background:#682891;color:white;padding:25px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}'
-                'article{height:72px}.grid output{display:block}.grid output span{display:inline-block}</style>'
+                'article{height:72px}.grid output{display:block}.grid output span{display:inline-block}'
+                '.decorative,[role=dialog] article > span:first-child{pointer-events:none}</style>'
                 '<div id=fixture></div><pre id=result></pre><script>const SCRIPT='
                 + json.dumps(FUNRIZE_SURFACE) + ';' + script + '</script>', encoding="utf-8")
             output = subprocess.run([CHROMIUM, "--headless", "--no-sandbox", "--dump-dom", page.as_uri()],
                                     check=True, capture_output=True, text=True, timeout=30)
         values = json.loads(re.search(r'<pre id="result">(.*?)</pre>', output.stdout, re.S)[1])
-        self.assertIn(values["oldClaim"]["state"], {"idle", "overlay"})
+        self.assertIn(values["oldClaim"]["state"], {"idle", "overlay", "pending"})
         self.assertEqual(values["locked"]["state"], "locked")
         self.assertEqual(pick_funrize_timer(values["locked"]["timers"]), "02:32:16")
         self.assertEqual(values["guarded"]["state"], "protected")
+        self.assertEqual(pick_funrize_timer(values["daySix"].get("timers")), "10:30:22")
+        self.assertEqual(values["daySixPanel"]["state"], "daily")
+        self.assertIsNone(values["daySixPanel"].get("element"))
+        self.assertIsNone(pick_funrize_timer(values["daySixObscured"].get("timers")))
+        self.assertEqual(values["safeNotice"]["state"], "promotion")
+        self.assertIsNotNone(values["safeNotice"].get("element"))
+        self.assertEqual(values["deceptive"]["state"], "overlay")
         for key in ("active", "hidden", "competing", "obscured", "marketing"):
             self.assertIsNone(pick_funrize_timer(values[key].get("timers")), key)
 
@@ -236,6 +256,7 @@ class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
 
         button.click.side_effect = click
         driver.current_url = api.SITE_URL
+        driver.get.side_effect = lambda url: setattr(driver, "current_url", url)
         driver.execute_script.side_effect = execute
         channel.send.side_effect = send
         wallets.configure_balance_gatherer(
@@ -248,8 +269,12 @@ class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
               patch.object(api.time, "monotonic", return_value=42)):
             with wallets.shared_balance_run("funrize",driver):
                 await api.funrize_flow(None,driver,channel)
-        driver.get.assert_not_called()
-        self.assertEqual(countdown_reads,0 if popup_only else 1)
+        if verified or popup_only:
+            driver.get.assert_not_called()
+            self.assertEqual(countdown_reads, 0 if popup_only else 1)
+        else:
+            driver.get.assert_called_once_with(api.STORE_URL)
+            self.assertGreaterEqual(countdown_reads, 1)
         countdown = "02:32:18" if popup_only else "03:50:29"
         self.assertEqual(trace,["click","Funrize Daily Bonus Claimed!" if verified else "unverified",
                                 "timer",f"Next Funrize Bonus Available in: {countdown}","wallet"])
@@ -318,3 +343,66 @@ class FunrizeDailyRewardsRun(unittest.IsolatedAsyncioTestCase):
 
     async def test_popup_countdown_survives_disappearance_before_report(self):
         await self.run_scenario(False, popup_only=True)
+
+
+class FunrizeLastLockProbe(unittest.IsolatedAsyncioTestCase):
+    async def test_promotions_fallback_reports_only_the_locked_daily_card(self):
+        driver = Mock(current_url=api.SITE_URL)
+        driver.get.side_effect = lambda url: setattr(driver, "current_url", url)
+        channel = Mock(send=AsyncMock())
+        def surface(_, mode):
+            if mode == "popup":
+                return {"state": "daily" if driver.current_url == api.SITE_URL else "clear"}
+            if mode == "claim":
+                return {"state": "pending"}
+            if mode == "page":
+                return {"card": "locked", "timers": [{"rank": 10, "text": "Next in 10:30:22"}]}
+            return {}
+        with (patch.object(api, "_surface", side_effect=surface),
+              patch.object(api, "_report_access_stop", new_callable=AsyncMock, return_value=False),
+              patch.object(api, "_remember_screenshot") as remember,
+              patch.object(api, "record_claim_countdown") as saved,
+              patch.object(api.asyncio, "sleep", new_callable=AsyncMock)):
+            self.assertTrue(await api._last_lock_probe(driver, channel))
+        remember.assert_called_once_with(driver)
+        driver.get.assert_called_once_with(api.STORE_URL)
+        saved.assert_called_once_with("funrize", "10:30:22")
+        self.assertEqual([c.args[0] for c in channel.send.await_args_list],
+                         ["Funrize Daily Bonus Unavailable.", "Next Funrize Bonus Available in: 10:30:22"])
+
+    async def test_guard_unknown_popup_and_active_reward_are_left_alone(self):
+        for popup, claim in (("protected", "pending"), ("login", "pending"),
+                             ("overlay", "pending"), ("daily", "collect")):
+            with self.subTest(popup=popup, claim=claim):
+                driver = Mock(current_url=api.SITE_URL)
+                channel = Mock(send=AsyncMock())
+                with patch.object(api, "_surface", side_effect=lambda _, mode:
+                                  {"state": {"popup": popup, "claim": claim}.get(mode, "missing")}):
+                    self.assertFalse(await api._last_lock_probe(driver, channel))
+                driver.get.assert_not_called()
+                channel.send.assert_not_awaited()
+
+    async def test_late_streak_lock_is_read_before_final_unverified(self):
+        driver = Mock(current_url=api.STORE_URL)
+        channel = Mock(send=AsyncMock())
+        streak_probes = 0
+        def surface(_, mode):
+            nonlocal streak_probes
+            if mode == "popup":
+                return {"state": "daily"}
+            if mode == "claim":
+                return {"state": "pending"}
+            if mode == "streak":
+                streak_probes += 1
+                if streak_probes > 7:
+                    return {"state": "locked", "timers": [{"rank": 20, "text": "10H30M22S"}]}
+            return {}
+        with (patch.object(api, "_surface", side_effect=surface),
+              patch.object(api, "_report_access_stop", new_callable=AsyncMock, return_value=False),
+              patch.object(api, "record_claim_countdown") as saved,
+              patch.object(api, "_send_unverified", new_callable=AsyncMock) as unverified,
+              patch.object(api.asyncio, "sleep", new_callable=AsyncMock)):
+            await api._observe_collect_result(driver, channel, set())
+        driver.get.assert_not_called()
+        unverified.assert_not_awaited()
+        saved.assert_called_once_with("funrize", "10:30:22")

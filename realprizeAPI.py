@@ -26,6 +26,7 @@ LOGIN_WAIT = 16
 CLAIM_WAIT = 24
 LOBBY_STABLE_POLLS = 3
 MAX_POPUP_CLICKS = 8
+FOLLOWUP_GRACE_POLLS = 6
 
 CLAIMED = "Real Prize Daily Bonus Claimed!"
 UNAVAILABLE = "Real Prize Daily Bonus Unavailable."
@@ -242,6 +243,26 @@ const dailyRoot = root => {
         });
     if (banner.length) return {popup:{kind:'cookie consent', element:only(banner)}};
 }
+// Only an explicitly named day-seven reward dialog can expose a second action.
+// A normal Collect button, an entire rewards calendar, and "Grand Prize"
+// marketing are not enough. The caller also requires a fresh daily click.
+const daySevenTitle = /^(?:(?:day (?:7|seven)|(?:7|seven)[- ]day)(?: streak)? (?:bonus|reward|prize)|(?:bonus|reward|prize) (?:for )?day (?:7|seven))!?$/;
+const daySevenAction = /^(?:(?:collect|claim)(?: now)?|(?:collect|claim) (?:your |the )?(?:free )?(?:(?:day (?:7|seven)|streak|bonus) )?(?:reward|bonus|prize))!?$/;
+const restrictedFollowup = /\b(?:buy|purchase|pay|checkout|deposit|wager|bet|play|spin|scratch|wheel|facebook|google|connect|link account|verify|grand prize|locked|available (?:in|on)|come back)\b|[$€£]/;
+if (foreground && daySevenTitle.test(heading(foreground))) {
+    const own = text(foreground);
+    const listedControls = all(foreground, controls).filter(e => owner(e) === foreground);
+    const blocked = restrictedFollowup.test(own.replace(/\bno purchase necessary\b/g, '')) ||
+        listedControls.some(e => restrictedFollowup.test(name(e)));
+    if (blocked) return {followUp:{blocked:true}};
+    const explicitFree = /\b(?:free (?:day (?:7|seven) )?(?:reward|bonus|prize)|no purchase necessary)\b/.test(own + ' ' + heading(foreground));
+    const buttons = actionsIn(foreground).filter(e => e.matches('button, [role="button"]') &&
+        !e.matches('a, button[type="submit"], [href]') && !e.closest('form') && daySevenAction.test(name(e)) &&
+        (explicitFree || /\bfree\b/.test(name(e))));
+    const confirmed = !buttons.length && /\b(?:reward|bonus|prize) (?:has been |was )?(?:successfully )?(?:claimed|collected)\b/.test(own) &&
+        !/\b(?:already|not|failed|unable|could not)\b/.test(own);
+    return {followUp:{element:only(buttons), ambiguous:buttons.length > 1, confirmed}};
+}
 if (foreground && !dailyRoot(foreground)) {
     const value = heading(foreground) + ' ' + text(foreground);
     if (payment.test(value)) return {manual:'payment or redemption prompt'};
@@ -320,8 +341,44 @@ const lobbyReady = document.readyState === 'complete' && !foreground &&
     accountVisible(lobbyControls) && !guestEntry(lobbyControls) &&
     !all(document, 'main[aria-busy="true"], [role="main"][aria-busy="true"]').length;
 return {candidate:only(active), opener:only(openers), collected, unavailable, error, receipts, lobbyReady,
-    ambiguous:active.length > 1 || (!active.length && openers.length > 1), modal:unique.length > 0};
+    ambiguous:active.length > 1 || (!active.length && openers.length > 1), modal:unique.length > 0,
+    teachDailySurface:unique.length === 1 && accountVisible(lobbyControls) && !guestEntry(lobbyControls)};
 """
+
+_TEACH_RECEIPTS = _DOM + r"""
+if (!sameSite) return null;
+""" + _POPUP_STATE + r"""
+if (needsHuman || front.length>1 || modalRoots.length && !front.length) return null;
+const primary=front[0];
+if (primary && payment.test(text(primary))) return null;
+const explicit=/\b(?:daily (?:bonus|prize|reward) (?:has been |was |is )?(?:successfully )?(?:claimed|collected)|successfully (?:claimed|collected) (?:your |the )?daily (?:bonus|prize|reward))\b/;
+const nodes=all(document,dialogs+', [role="status"], [role="alert"]').filter(el=>{
+    const value=text(el), r=el.getBoundingClientRect();
+    const under=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+    return !unrelated.test(value) && (!primary || el===primary || primary.contains(el)) &&
+        value.length<=500 && explicit.test(value) && el.contains(under) &&
+        !/[$€£]|\b(?:already|not|failed|unable|could not|pending|will be|grand prize|buy|pay|play|spin|wager)\b/.test(value);
+});
+const receipts=nodes.filter(r=>!nodes.some(o=>o!==r && r.contains(o)));
+return receipts.length<=1 ? receipts.map(()=> 'daily-receipt') : null;
+"""
+
+
+def _teach_after_no_dispatch(driver):
+    from teach_claim_fallback import fallback_available, fallback_collect
+    if not fallback_available(driver,"realprize"):
+        return None
+    state = _observe(driver,_DAILY_SCAN)
+    if (not state or state.get("teachDailySurface") is not True or state.get("candidate") or
+            any(state.get(k) for k in ("ambiguous","unavailable","collected","error","manual","popup","followUp","receipts"))):
+        return None
+    def verify():
+        found = _observe(driver,_TEACH_RECEIPTS)
+        return True if found == ["daily-receipt"] else False if found == [] else None
+    if verify() is not False:
+        return None
+    return fallback_collect(driver,"realprize",verify_receipt=verify)
+
 
 _CONSENT_SCAN = _DOM + r"""
 if (!sameSite) return null;
@@ -483,7 +540,11 @@ async def realprize_casino(ctx, driver, channel):
 
 async def _claim(driver):
     opened = finished = False
+    possible_dispatch = False
     clicked_phase = None
+    daily_confirmed = False
+    quiet_after_confirmation = 0
+    attempted_followup = False
     before = set()
     dismiss_attempts = {}
     popup_clicks = 0
@@ -496,8 +557,28 @@ async def _claim(driver):
             print(f"[Real Prize] {state['manual']}; leaving the page untouched.")
             return UNVERIFIED, None
         receipts = set(state.get("receipts") or [])
-        if clicked_phase and receipts - before:
-            return CLAIMED, "realprize_claimed.png"
+        daily_confirmed |= bool(clicked_phase and (receipts - before))
+        followup = state.get("followUp")
+        if followup is not None:
+            quiet_after_confirmation = 0
+            if clicked_phase == "daily":
+                if attempted_followup and followup.get("confirmed"):
+                    print("[Real Prize] Day-seven reward receipt verified.")
+                    return CLAIMED, "realprize_claimed.png"
+                if not attempted_followup and not followup.get("blocked") and not followup.get("ambiguous") and followup.get("element") is not None:
+                    # Do not repeat a dispatched reward click if its outcome is unclear.
+                    attempted_followup = True
+                    _click(followup["element"], "day-seven reward Collect")
+            if poll < round(CLAIM_WAIT / POLL_INTERVAL):
+                await asyncio.sleep(POLL_INTERVAL)
+            continue
+        if daily_confirmed and not attempted_followup:
+            quiet_after_confirmation += 1
+            if quiet_after_confirmation > FOLLOWUP_GRACE_POLLS:
+                return CLAIMED, "realprize_claimed.png"
+            if poll < round(CLAIM_WAIT / POLL_INTERVAL):
+                await asyncio.sleep(POLL_INTERVAL)
+            continue
         popup = state.get("popup")
         if popup:
             quiet_lobby_polls = 0
@@ -527,7 +608,10 @@ async def _claim(driver):
         else:
             quiet_lobby_polls = 0
         if clicked_phase and state.get("collected"):
-            return CLAIMED, "realprize_claimed.png"
+            daily_confirmed = True
+            if poll < round(CLAIM_WAIT / POLL_INTERVAL):
+                await asyncio.sleep(POLL_INTERVAL)
+            continue
         if state.get("error"):
             break
         if not clicked_phase and (state.get("collected") or state.get("unavailable")):
@@ -535,6 +619,7 @@ async def _claim(driver):
         if not state.get("ambiguous"):
             if not clicked_phase and candidate.get("phase") in ("daily", "legacy"):
                 before = receipts
+                possible_dispatch = True
                 if not _click(candidate["element"], "daily prize Collect"):
                     break
                 clicked_phase = candidate["phase"]
@@ -543,14 +628,29 @@ async def _claim(driver):
                     break
                 finished = True
             elif not clicked_phase and not opened and not state.get("modal") and state.get("opener") is not None:
+                # Entry sometimes collects by itself; even an exception is uncertain.
+                possible_dispatch = True
                 opened = _click(state["opener"], "daily prize entry")
                 if not opened:
                     break
         if poll < round(CLAIM_WAIT / POLL_INTERVAL):
             await asyncio.sleep(POLL_INTERVAL)
+    if daily_confirmed:
+        if attempted_followup:
+            print("[Real Prize] Daily prize verified; day-seven reward not independently verified.")
+        return CLAIMED, "realprize_claimed.png"
     if not clicked_phase and not saw_reward_surface and quiet_lobby_polls >= LOBBY_STABLE_POLLS:
         print("[Real Prize] Authenticated lobby settled with no daily prize to collect.")
         return UNAVAILABLE, "realprize_unavailable.png"
+    if not possible_dispatch and saw_reward_surface:
+        try:
+            result = _teach_after_no_dispatch(driver)
+        except Exception:
+            result = "unverified"
+        if result == "claimed":
+            return CLAIMED, "realprize_claimed.png"
+        if result == "unverified":
+            print("[Real Prize] Teach fallback could not confirm an explicit daily receipt; not retrying.")
     if last_popup:
         print(f"[Real Prize] Daily prize blocked by {last_popup}.")
     return UNVERIFIED, "realprize_unverified.png"

@@ -84,11 +84,11 @@ function greeting() {
   $('dateline').textContent = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' }).format(now);
 }
 function updateStatus() {
-  const connected = !!state.discord?.connected;
+  const controlsAvailable = state.discord?.discord_enabled === false || state.discord?.connected === true;
   const controlState = state.bot?.state || 'unknown';
   $('bot-state').textContent = labelize(controlState);
   for (const btn of $('controls').querySelectorAll('button')) {
-    btn.disabled = !connected || controlState === 'unknown' ||
+    btn.disabled = !controlsAvailable || controlState === 'unknown' ||
       (btn.dataset.control === 'start' && controlState === 'running') ||
       (btn.dataset.control === 'pause' && controlState !== 'running') ||
       (btn.dataset.control === 'stop' && controlState === 'stopped');
@@ -527,6 +527,7 @@ function render(full = false) {
     render.redemptions = nextRedemptions;
   }
   window.CCWidgets.setSites(state.sites || []);
+  window.CCWidgets.setLiveView(state.live_view?.enabled === true);
   workbench.sync(state.workspace);
   updateWidgetPins();
   tick();
@@ -578,10 +579,16 @@ $('site-filter').addEventListener('input', () => { if (state) { renderSites(); t
 $('balance-filter').addEventListener('input', () => { if (state) renderBalances(); });
 
 const workbench = new CCWorkbench('home',{
-  onSaved:data=>{ if(state) state={...state,workspace:data.workspace}; },
+  onSaved:data=>{
+    if (!state) return;
+    state = {...state,workspace:data.workspace,live_view:data.live_view};
+    window.CCWidgets.setLiveView(state.live_view?.enabled === true);
+  },
 });
 const widgetPins = [
   {button: $('logs-pin'), id: 'logs', label: 'live logs'},
+  {button: $('live-view-pin'), id: 'live-view', label: 'live browser'},
+  {button: $('recent-claims-pin'), id: 'recent-claims', label: 'recent claims'},
   {button: $('movement-pin'), id: 'balance-movement', label: 'observed balance change'},
   ...['system-performance','next-claims','balance-coverage','social-news','public-freebies'].map(id => ({
     button:$(id + '-pin'), id, label:$(id + '-title').textContent.toLowerCase(),

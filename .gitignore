@@ -1,22 +1,57 @@
+# Local credentials and environment variants, not the documented template.
 .env
-venv/
-__pycache__
-casino_bonus.db
+.env.*
+!.env.example
+*.pem
+*.p12
+*.pfx
+*.key
+*.age
+secrets/
 
-# .gitignore for chrome data
+# Python tools and caches.
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local runtime artifacts, browser profile, and diagnostic output.
 .runtime/
 chrome-profile/
 **/User Data/
 **/Default/
 **/Cookies
+**/Cookies-journal
 **/Login Data*
 **/Web Data*
 **/History*
+/downloaded_files/*
+/screenshots/
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3-journal
 
-
-# Live bot config, generated/edited by the bot
+# Live bot config, generated/edited by the bot.
 config/*
 !config/.gitkeep
-# Private dashboard state and Compose env mount
+/config.toml
+
+# Private dashboard state, standalone auth state, and updater IPC.
 dashboard-secrets/
 dashboard-state.json
+teach-mode.json
+teach-screenshots/
+modo_auth_state.json
+.casinoclaim-update-request.json
+.casinoclaim-update-status.json

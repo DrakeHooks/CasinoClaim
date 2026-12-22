@@ -10,7 +10,8 @@ import asyncio
 import discord
 from dotenv import load_dotenv
 from casino_credentials import read_login
-from balance_gatherer import checkpoint_wallet
+from balance_gatherer import checkpoint_wallet, record_claim_countdown
+from sweepico_surfaces import read_daily_login_countdown
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
@@ -189,6 +190,17 @@ async def sweepico_casino(ctx, driver, channel):
 # 2) Claim Bonus
 # ───────────────────────────────────────────────────────────
 
+async def _report_daily_login_countdown(driver, channel, *, unavailable=False):
+    countdown = read_daily_login_countdown(driver)
+    if not countdown:
+        return False
+    record_claim_countdown("sweepico", countdown)
+    if unavailable:
+        await channel.send("Sweepico Daily Bonus Unavailable.")
+    await channel.send(f"Next Sweepico Bonus Available in: {countdown}")
+    return True
+
+
 async def claim_sweepico_bonus(ctx, driver, channel):
     checkpoint_wallet("sweepico", driver)
 
@@ -199,6 +211,9 @@ async def claim_sweepico_bonus(ctx, driver, channel):
     except Exception as e:
         print(f"[Sweepico] Promotions navigation error: {e}")
 
+    if await _report_daily_login_countdown(driver, channel, unavailable=True):
+        return
+
     print ("[Sweepico] Attempting to click reward button")
     try:
         reward = _wait_clickable(driver, By.XPATH, REWARD_BUTTON_XPATH, timeout=10)
@@ -206,6 +221,9 @@ async def claim_sweepico_bonus(ctx, driver, channel):
         await asyncio.sleep(10)
     except Exception as e:
         print(f"[Sweepico] Reward failed: {e}")
+
+    if await _report_daily_login_countdown(driver, channel, unavailable=True):
+        return
 
     print("[Sweepico] Attempting to claim daily bonus...")
     try:
@@ -232,3 +250,5 @@ async def claim_sweepico_bonus(ctx, driver, channel):
         await channel.send("Sweepico Daily Bonus Unavailable.",file=discord.File(screenshot))
 
         os.remove(screenshot)
+
+    await _report_daily_login_countdown(driver, channel)

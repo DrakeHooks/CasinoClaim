@@ -14,9 +14,6 @@ ROOT = Path(__file__).resolve().parent.parent
 ACTIVE = {row["id"]: row for row in CATALOG if row["mode"] in {"auto", "command"}}
 INACTIVE = {row["id"] for row in CATALOG if row["mode"] not in {"auto", "command"}}
 MAIN = ast.parse((ROOT / "main.py").read_text())
-# Stable preserves the pre-dashboard Yay module. The reusable wallet reader
-# can still be unit-tested, but no stable Yay run attaches that reader.
-NOT_WIRED_IN_STABLE = frozenset({"yaycasino"})
 
 
 def command_name(node):
@@ -34,7 +31,7 @@ class WalletSiteCoverageTests(unittest.TestCase):
         wallet.configure_balance_gatherer(CATALOG, self.sink)
         self.addCleanup(wallet.configure_balance_gatherer, [], None)
 
-    def test_each_active_site_has_a_run_and_supported_wallets_are_wired(self):
+    def test_each_active_catalog_site_has_a_run_and_wallet_coverage(self):
         configured_loop = next(node.value for node in MAIN.body if isinstance(node, ast.AnnAssign)
                                and isinstance(node.target, ast.Name) and node.target.id == "casino_loop_entries")
         self.assertEqual({ast.literal_eval(item.args[0]) for item in configured_loop.elts},
@@ -57,13 +54,18 @@ class WalletSiteCoverageTests(unittest.TestCase):
                               and isinstance(c.args[0], ast.Constant) and c.args[0].value == key]
                 # Private drivers need an explicit session checkpoint. Shared
                 # drivers also have the central navigation and post-run hooks.
-                wired = key in wallet._PRIVATE_BROWSERS and key not in NOT_WIRED_IN_STABLE
-                if wired:
-                    self.assertTrue(checkpoint)
+                if key in wallet._PRIVATE_BROWSERS:
+                    # Reel Zappy's stronger pre-store reader also checkpoints
+                    # the session (tested via its dedicated wallet fixture).
+                    specialized = key == "reelzappy" and any(
+                        isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+                        and c.func.id == "capture_reelzappy_header" for c in ast.walk(module)
+                    )
+                    self.assertTrue(checkpoint or specialized)
                 wrapper = [c for c in ast.walk(module) if isinstance(c, ast.Call)
                            and isinstance(c.func, ast.Name) and c.func.id == "balance_browser"
                            and isinstance(c.args[1], ast.Constant) and c.args[1].value == key]
-                self.assertEqual(bool(wrapper), wired)
+                self.assertEqual(bool(wrapper), key in wallet._PRIVATE_BROWSERS)
 
     def test_active_sites_capture_once_in_correct_browser_and_tracker_does_not(self):
         shared = Mock()

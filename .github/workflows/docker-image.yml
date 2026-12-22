@@ -4,9 +4,7 @@ on:
   push:
     branches: [ main, testing ]
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 concurrency:
   group: docker-${{ github.ref_name }}
@@ -15,51 +13,92 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # testing publishes only :testing and an immutable commit tag.
-      # main publishes :main (used by production Compose), :latest, and a commit tag.
-      - name: Set Docker image tags
+      - name: Set tags
         id: vars
-        shell: bash
         run: |
-          {
-            echo "TAGS<<EOF"
-            if [[ "${GITHUB_REF_NAME}" == "main" ]]; then
-              echo "drakehooks/casinoclaim:main"
-              echo "drakehooks/casinoclaim:latest"
-            elif [[ "${GITHUB_REF_NAME}" == "testing" ]]; then
-              echo "drakehooks/casinoclaim:testing"
-            else
-              echo "Unexpected branch: ${GITHUB_REF_NAME}" >&2
-              exit 1
-            fi
-            echo "drakehooks/casinoclaim:${GITHUB_SHA::7}"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          case "$GITHUB_REF_NAME" in
+            main|testing) echo "TAG=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image for local verification
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          # If you don't need ARM yet, set to linux/amd64
+          platforms: linux/amd64
+          tags: |
+            drakehooks/casinoclaim:${{ steps.vars.outputs.TAG }}
+            drakehooks/casinoclaim:${{ steps.vars.outputs.SHORT_SHA }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/DrakeHooks/CasinoClaim
+            org.opencontainers.image.revision=${{ github.sha }}
+          # Optional: cache to speed up builds
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke-test site startup and the private live viewer
+        shell: bash
+        timeout-minutes: 3
+        env:
+          IMAGE: drakehooks/casinoclaim:${{ steps.vars.outputs.SHORT_SHA }}
+        run: |
+          set -euo pipefail
+          container=$(docker run -d --network none \
+            -e CASINOCLAIM_DASHBOARD_ONLY=1 \
+            -e DASHBOARD_LIVE_VIEW=0 \
+            -e DASHBOARD_ORIGIN=http://127.0.0.1:8787 \
+            -e DASHBOARD_PASSWORD=fixture-only-private-viewer \
+            "$IMAGE")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          if ! docker exec -i "$container" /venv/bin/python - < tests/smoke_dashboard_live_view.py ||
+             ! docker exec -i "$container" /venv/bin/python - < tests/smoke_site_imports.py; then
+            docker logs --tail 60 "$container"
+            exit 1
+          fi
+          # Tests stay out of the published image. Run the real X11 check
+          # against the isolated display started by the container entrypoint.
+          docker cp tests "$container:/app/tests"
+          docker exec -e CASINO_TEST_X_DISPLAY=:99 -e PYTHONPATH=/app:/app/tests \
+            "$container" /venv/bin/python -m unittest -v \
+            test_dashboard_font_library \
+            test_dashboard_server.DashboardTests.test_basic_auth_requires_the_exact_utf8_credentials_on_every_request \
+            test_dashboard_server.DashboardTests.test_font_library_is_opt_in_authenticated_and_cached \
+            test_dashboard_live_view.CaptureTests.test_real_x11_display_over_the_authenticated_http_route \
+            test_main_release_upgrade
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_PASSWORD }}
 
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          # If you don't need ARM yet, set to linux/amd64
-          platforms: linux/amd64
-          tags: ${{ steps.vars.outputs.TAGS }}
-          # Optional: cache to speed up builds
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Publish the verified image
+        env:
+          RELEASE_TAG: ${{ steps.vars.outputs.TAG }}
+          SHORT_SHA: ${{ steps.vars.outputs.SHORT_SHA }}
+        run: |
+          docker push "drakehooks/casinoclaim:$SHORT_SHA"
+          docker push "drakehooks/casinoclaim:$RELEASE_TAG"
+          if [[ "$RELEASE_TAG" == main ]]; then
+            docker tag "drakehooks/casinoclaim:$SHORT_SHA" drakehooks/casinoclaim:latest
+            docker push drakehooks/casinoclaim:latest
+          fi

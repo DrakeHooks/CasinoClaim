@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live Browser | CasinoClaim</title>
+  <script src="/appearance.js"></script>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/appearance.css">
+  <link rel="stylesheet" href="/cupertino.css">
+  <link rel="stylesheet" href="/live-view.css">
+  <script defer src="/live-view.js"></script>
+</head>
+<body class="full-view-page">
+  <main class="full-view" data-standalone-live-view aria-labelledby="full-view-title">
+    <header class="full-view-toolbar">
+      <div><a class="full-view-back" href="/">← Dashboard</a><h1 id="full-view-title">Live Browser</h1></div>
+      <div class="full-view-controls"><span id="live-view-status" role="status">Paused</span><button id="live-view-toggle" type="button" class="primary" aria-describedby="live-view-privacy" disabled>Start view</button></div>
+    </header>
+    <div class="live-view-stage">
+      <canvas id="live-view-canvas" role="img" aria-label="Latest read-only frame from the bot’s browser" hidden></canvas>
+      <span id="live-view-placeholder">No preview</span>
+    </div>
+    <p id="live-view-privacy">Read-only. Private account details may be visible. The preview pauses when this tab is hidden.</p>
+  </main>
+</body>
+</html>

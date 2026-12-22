@@ -22,6 +22,8 @@ from casino_credentials import read_login_pair
 from seleniumbase import SB
 from balance_gatherer import balance_browser, checkpoint_wallet
 from claim_state import accept_cookie_banner, login_form_visible
+from dashboard.local_runtime import LocalReportChannel
+from teach_hooks import priority_popup_checkpoint, remember_legacy_outcome
 
 
 load_dotenv()
@@ -50,6 +52,8 @@ def _fortunewins_credentials():
 # ─────────────────────────────────────────────────────────────
 
 def send_text(main_loop: asyncio.AbstractEventLoop, channel: discord.abc.Messageable, text: str):
+    if not isinstance(channel, LocalReportChannel):
+        remember_legacy_outcome(text)
     future = asyncio.run_coroutine_threadsafe(channel.send(text), main_loop)
     with contextlib.suppress(Exception):
         future.result(timeout=20)
@@ -61,6 +65,8 @@ def send_file(
     path: str,
     caption: str,
 ):
+    if not isinstance(channel, LocalReportChannel):
+        remember_legacy_outcome(caption)
     async def _send():
         try:
             await channel.send(caption, file=discord.File(path))
@@ -363,6 +369,7 @@ def close_popups(sb):
     Kills normal popups after login.
     """
     sleep(1)
+    priority_popup_checkpoint("fortunecoins", sb)
 
     click_any_xpath(
         sb,

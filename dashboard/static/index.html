@@ -11,12 +11,15 @@
   <link rel="stylesheet" href="/rain-glass.css">
   <script defer src="/rain-glass.js"></script>
   <link rel="stylesheet" href="/performance-widgets.css">
+  <link rel="stylesheet" href="/teach.css">
   <link rel="stylesheet" href="/cupertino.css">
+  <script defer src="/live-view.js"></script>
   <script defer src="/performance-widgets.js"></script>
   <script defer src="/workspace.js"></script>
   <script defer src="/visuals.js"></script>
   <script defer src="/app.js"></script>
   <script defer src="/live-logs.js"></script>
+  <script defer src="/teach.js"></script>
 </head>
 <body class="workspace-page">
   <a class="skip" href="#main">Skip to dashboard</a>
@@ -29,7 +32,7 @@
     </nav>
     <div class="mast-tools">
       <div class="repo-link">
-        <span class="release" aria-label="Dashboard version 0.6.25">v0.6.30</span>
+        <span class="release" aria-label="Dashboard version 0.6.46">v0.6.46</span>
         <a href="https://github.com/DrakeHooks/CasinoClaim" target="_blank" rel="noopener noreferrer" aria-label="CasinoClaim on GitHub" title="CasinoClaim on GitHub">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54l-.02-2.11c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.17 1.73 1.17 1.01 1.72 2.65 1.22 3.29.93.1-.73.4-1.22.72-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .94-.3 3.09 1.15a10.8 10.8 0 0 1 5.63 0c2.14-1.45 3.08-1.15 3.08-1.15.62 1.55.23 2.7.12 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg>
         </a>
@@ -54,7 +57,7 @@
     <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
     <div id="workbench" class="workbench" aria-label="Dashboard panels">
       <section class="widget widget-summary" data-widget="summary" data-label="Overview" data-rank="1" data-width="4" data-height="3" aria-labelledby="summary-title">
-        <div class="widget-heading"><h2 id="summary-title">Overview</h2><span>SC</span></div>
+        <div class="widget-heading"><h2 id="summary-title">Overview</h2></div>
         <div class="widget-scroll"><div class="metrics" id="metrics" aria-label="Balance overview"></div></div>
       </section>
       <section class="widget widget-scheduler" data-widget="scheduler" data-label="Scheduler" data-rank="3" data-width="3" data-height="3" aria-labelledby="scheduler-title">
@@ -92,7 +95,7 @@
         <div class="widget-scroll"><div id="monthly-projection"><p class="empty">Loading cleared cashflow…</p></div></div>
       </section>
       <section class="widget widget-balances" data-widget="balances" data-label="Balances by site" data-rank="8" data-width="7" data-height="4" aria-labelledby="balances-title">
-        <div class="widget-heading"><h2 id="balances-title">Balances by site</h2><span>SC</span></div>
+        <div class="widget-heading"><h2 id="balances-title">Balances by site</h2></div>
         <div class="widget-scroll">
           <label class="site-filter"><span class="visually-hidden">Filter balances by casino</span><input type="search" id="balance-filter" placeholder="Filter by casino" autocomplete="off" spellcheck="false"></label>
           <div id="balance-list" class="data-list">Loading balances…</div>
@@ -153,6 +156,56 @@
           <button id="system-performance-pin" type="button" class="chart-button pin-button" aria-label="Pin system performance" aria-pressed="false"></button>
         </div>
         <div class="widget-scroll" id="system-performance-body"><p class="empty">Waiting for data…</p></div>
+      </section>
+      <section class="widget widget-optional" data-widget="recent-claims" data-label="Recent Claims" data-description="The bot’s latest claimed, unavailable and unverified results." data-rank="9.4" data-width="7" data-height="3" data-optional data-default-optional aria-labelledby="recent-claims-title" hidden>
+        <div class="widget-heading">
+          <h2 id="recent-claims-title">Recent Claims</h2>
+          <button id="recent-claims-pin" type="button" class="chart-button pin-button" aria-label="Pin recent claims" aria-pressed="false"></button>
+        </div>
+        <div class="widget-scroll" id="recent-claims-body"><p class="empty">Waiting for claim history…</p></div>
+      </section>
+      <section class="widget widget-optional" data-widget="live-view" data-label="Live Browser" data-description="A resizable, read-only view. Saving the layout enables it; private account details may be visible." data-rank="10.5" data-width="4" data-height="3" data-optional aria-labelledby="live-view-title" hidden>
+        <div class="widget-heading">
+          <h2 id="live-view-title">Live Browser</h2>
+          <button id="live-view-pin" type="button" class="chart-button pin-button" aria-label="Pin live browser" aria-pressed="false"></button>
+        </div>
+        <div class="widget-scroll live-view-body" id="live-view-body">
+          <div class="live-view-stage"><canvas id="live-view-canvas" role="img" aria-label="Latest read-only frame from the bot’s browser" hidden></canvas><span id="live-view-placeholder">No preview</span></div>
+          <div class="live-view-tools"><span id="live-view-status" role="status" aria-live="polite">Checking availability…</span><div class="live-view-actions"><button id="live-view-toggle" type="button" class="layout-button" aria-describedby="live-view-privacy" disabled>Start preview</button><a id="live-view-open" href="/live-view" target="_blank" rel="noopener noreferrer" aria-describedby="live-view-new-tab" hidden>Open full view <span aria-hidden="true">↗</span></a><span id="live-view-new-tab" class="visually-hidden">Opens in a new tab</span></div></div>
+          <p class="optional-note" id="live-view-privacy">Read-only. Private account details may be visible.</p>
+        </div>
+      </section>
+      <section class="widget widget-optional teach-widget" data-widget="teach-mode" data-label="Teach &amp; Learn" data-description="Review saved visual captures, flag any detail, and learn which notes recur." data-rank="10.6" data-width="7" data-height="6" data-mobile-height="7" data-optional aria-labelledby="teach-title" hidden>
+        <div class="widget-heading">
+          <h2 id="teach-title">Teach &amp; Learn</h2>
+          <div class="teach-header-actions">
+            <button id="teach-settings" type="button" class="layout-button" data-teach-view="settings" aria-pressed="false" aria-controls="teach-contents">Settings</button>
+            <button id="teach-refresh" type="button" class="layout-button" aria-label="Refresh Teach &amp; Learn captures" title="Refresh captures">Refresh</button>
+          </div>
+        </div>
+        <div class="widget-scroll teach-body">
+          <p id="teach-status" class="teach-status" role="status" aria-live="polite"></p>
+          <div class="teach-views" role="group" aria-label="Teach &amp; Learn view">
+            <button type="button" class="layout-button" data-teach-view="review" aria-pressed="true" aria-controls="teach-contents">Review queue</button>
+            <button type="button" class="layout-button" data-teach-view="evidence" aria-pressed="false" aria-controls="teach-contents" aria-label="Capture evidence">Captures</button>
+            <button type="button" class="layout-button" data-teach-view="learn" aria-pressed="false" aria-controls="teach-contents">Learn</button>
+          </div>
+          <div class="teach-selects" id="teach-training-selects" hidden>
+            <label for="teach-site">Site<select id="teach-site" aria-label="Site" disabled></select></label>
+            <label for="teach-capture">Capture<select id="teach-capture" aria-label="Capture" disabled></select></label>
+          </div>
+          <div id="teach-page" class="teach-page"></div>
+          <details class="teach-advanced" id="teach-advanced" hidden>
+            <summary>Advanced training &amp; popup decisions</summary>
+            <div class="teach-advanced-views" role="group" aria-label="Advanced Teach &amp; Learn views">
+              <button type="button" class="layout-button" data-teach-view="popup" aria-pressed="false" aria-controls="teach-contents">Popup decisions</button>
+              <button type="button" class="layout-button" data-teach-view="label" aria-pressed="false" aria-controls="teach-contents">Label elements</button>
+              <button type="button" class="layout-button" data-teach-view="replay" aria-pressed="false" aria-controls="teach-contents">Test recognition</button>
+              <button type="button" class="layout-button" data-teach-view="repair" aria-pressed="false" aria-controls="teach-contents">Review repairs</button>
+            </div>
+          </details>
+          <div id="teach-contents"></div>
+        </div>
       </section>
       <section class="widget widget-optional" data-widget="next-claims" data-label="Next recorded unlocks" data-description="A short queue from your recorded countdowns." data-rank="11" data-width="4" data-height="3" data-optional aria-labelledby="next-claims-title" hidden>
         <div class="widget-heading">

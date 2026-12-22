@@ -8,7 +8,7 @@
     return node;
   };
   const limit = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
-  const pinnable = id => ['logs','balance-movement','system-performance','next-claims','balance-coverage','social-news','public-freebies'].includes(id);
+  const pinnable = id => ['logs','balance-movement','system-performance','next-claims','recent-claims','live-view','balance-coverage','social-news','public-freebies'].includes(id);
   const tidy = (rows) => Array.isArray(rows) ? rows.filter(x => x && typeof x.id === 'string' &&
     Number.isInteger(x.width) && Number.isInteger(x.height)).map(({id,width,height,pinned}) => ({
       id, width:limit(width,3,12), height:limit(height,1,8), ...(pinnable(id) && pinned === true ? {pinned:true} : {}),
@@ -30,13 +30,18 @@
       this.edit.addEventListener('click', () => this.setEditing(true));
       document.querySelector('#layout-cancel').addEventListener('click', () => this.setEditing(false));
       document.querySelector('#layout-reset').addEventListener('click', () => {
-        this.rows = this.defaults();
+        this.rows = this.defaults(false,true);
         this.apply();
         this.announce('Default layout preview. Save layout to keep it.');
       });
       document.querySelector('#layout-save').addEventListener('click', () => this.store());
       this.board.addEventListener('keydown', event => {
-        if (this.editing && event.key === 'Escape' && !this.gesture) {
+        if (!this.editing || event.key !== 'Escape') return;
+        if (this.gesture) {
+          event.preventDefault();
+          this.finish(this.gesture.pointer, false);
+          this.announce('Resize or move canceled.');
+        } else {
           this.setEditing(false);
         }
       });
@@ -45,18 +50,21 @@
 
     tiles() { return [...this.board.querySelectorAll(':scope > [data-widget]')]; }
 
-    defaults(includeOptional = false) {
-      return this.tiles().filter(tile => includeOptional || !tile.hasAttribute('data-optional')).sort((a,b) => Number(a.dataset.rank)-Number(b.dataset.rank))
+    defaults(includeOptional = false, includeDefaultOptional = false) {
+      return this.tiles().filter(tile => includeOptional || !tile.hasAttribute('data-optional') ||
+        (includeDefaultOptional && tile.hasAttribute('data-default-optional'))).sort((a,b) => Number(a.dataset.rank)-Number(b.dataset.rank))
         .map(tile => ({id:tile.dataset.widget, width:limit(Number(tile.dataset.width)||4,3,12),
           height:limit(Number(matchMedia('(max-width: 720px)').matches && tile.dataset.mobileHeight || tile.dataset.height)||3,1,8)}));
     }
 
     sync(workspace) {
+      this.synced = true;
       if (!this.editing) this.saved = tidy(workspace?.[this.page]);
       this.apply();
     }
 
     arrange(rows) {
+      if (this.synced && !rows.length) rows = this.defaults(false,true);
       const defaults = this.defaults();
       const base = new Set(defaults.map(item => item.id));
       const current = new Map(this.defaults(true).map(item => [item.id,item]));
@@ -164,16 +172,23 @@
         this.step(id,['ArrowLeft','ArrowUp'].includes(event.key)?-1:1);
         grip.focus({preventScroll:true});
       });
-      const corner = make('⌟','Resize '+label,null,'tile-corner');
+      const corner = make('','Resize '+label,null,'tile-corner');
+      corner.title = 'Drag to resize, or use the arrow keys';
+      corner.setAttribute('aria-keyshortcuts','ArrowLeft ArrowRight ArrowUp ArrowDown');
       corner.addEventListener('pointerdown', event => this.begin(event,tile,'size'));
       corner.addEventListener('keydown', event => {
         const delta = {ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];
         if (!delta) return;
-        event.preventDefault(); this.resize(id,...delta);
+        event.preventDefault();
+        if (delta[0] && !matchMedia('(min-width: 721px)').matches) return;
+        this.resize(id,...delta);
       });
       for (const handle of [grip,corner]) {
         handle.addEventListener('pointermove',event=>this.track(event));
-        handle.addEventListener('pointerup',event=>this.finish(event.pointerId,true));
+        handle.addEventListener('pointerup',event=>{
+          if (this.gesture?.kind === 'size') this.track(event);
+          this.finish(event.pointerId,true);
+        });
         handle.addEventListener('pointercancel',event=>this.finish(event.pointerId,false));
         handle.addEventListener('lostpointercapture',event=>this.finish(event.pointerId,false));
       }
@@ -227,23 +242,53 @@
     begin(event,tile,kind) {
       if (!this.editing || this.busy || event.button!==0 || this.gesture || !this.movable(tile.dataset.widget)) return;
       const item=this.rows.find(row=>row.id===tile.dataset.widget);
+      if (!item) return;
       event.preventDefault();
-      event.currentTarget.setPointerCapture(event.pointerId);
-      this.gesture={pointer:event.pointerId,kind,tile,x:event.clientX,y:event.clientY,initial:{...item},active:false};
+      const targetHandle=event.currentTarget;
+      targetHandle.setPointerCapture(event.pointerId);
+      const gesture={pointer:event.pointerId,targetHandle,kind,tile,x:event.clientX,y:event.clientY,initial:{...item},active:false};
+      if (kind==='size') {
+        targetHandle.focus({preventScroll:true});
+        const rect=tile.getBoundingClientRect();
+        const grid=getComputedStyle(this.board);
+        const columnGap=parseFloat(grid.columnGap)||0;
+        const rowGap=parseFloat(grid.rowGap)||0;
+        gesture.width=rect.width;
+        gesture.height=rect.height;
+        gesture.columnPitch=matchMedia('(min-width: 721px)').matches ? (this.board.clientWidth+columnGap)/12 : 0;
+        gesture.rowPitch=(rect.height+rowGap)/item.height;
+        gesture.scrollX=window.scrollX;
+        gesture.scrollY=window.scrollY;
+      }
+      this.gesture=gesture;
     }
 
     track(event) {
       const g=this.gesture;
       if (!g || event.pointerId!==g.pointer) return;
-      const dx=event.clientX-g.x, dy=event.clientY-g.y;
-      if (!g.active && Math.max(Math.abs(dx),Math.abs(dy))<6) return;
+      const sizing=g.kind==='size';
+      const dx=event.clientX-g.x+(sizing ? window.scrollX-g.scrollX : 0);
+      const dy=event.clientY-g.y+(sizing ? window.scrollY-g.scrollY : 0);
+      if (!g.active && Math.max(Math.abs(dx),Math.abs(dy))<5) return;
       g.active=true;
-      g.tile.classList.add('tile-moving');
-      if (g.kind==='size') {
-        const cols=matchMedia('(min-width: 721px)').matches ? Math.round(dx/(this.board.clientWidth/12)) : 0;
-        this.resize(g.initial.id,cols,Math.round(dy/91),g.initial);
+      if (sizing) {
+        const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
+        const x=g.columnPitch ? clamp(dx,(3-g.initial.width)*g.columnPitch,(12-g.initial.width)*g.columnPitch) : 0;
+        const y=clamp(dy,(1-g.initial.height)*g.rowPitch,(8-g.initial.height)*g.rowPitch);
+        g.preview={
+          width:limit(g.initial.width+(g.columnPitch ? x/g.columnPitch : 0),3,12),
+          height:limit(g.initial.height+y/g.rowPitch,1,8),
+        };
+        // Let the corner follow the pointer. Grid reflow happens on release.
+        this.board.classList.add('is-resizing');
+        g.tile.classList.add('tile-resizing');
+        g.tile.style.setProperty('--resize-width',g.width+x+'px');
+        g.tile.style.setProperty('--resize-height',g.height+y+'px');
+        const output=g.tile.querySelector(':scope > .tile-tools .tile-size');
+        if (output) output.textContent=g.preview.width+' × '+g.preview.height;
         return;
       }
+      g.tile.classList.add('tile-moving');
       for (const tile of this.tiles()) tile.classList.remove('tile-drop-before','tile-drop-after');
       const tile=document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-widget]');
       g.target=null;
@@ -259,10 +304,20 @@
       const g=this.gesture;
       if (!g || pointer!==g.pointer) return;
       this.gesture=null;
+      if (g.targetHandle?.hasPointerCapture(pointer)) g.targetHandle.releasePointerCapture(pointer);
       for (const tile of this.tiles()) tile.classList.remove('tile-moving','tile-drop-before','tile-drop-after');
       if (!g.active) return;
-      if (g.kind==='move' && commit && g.target) this.move(g.initial.id,g.target,g.after);
-      if (g.kind==='size' && !commit) this.resize(g.initial.id,0,0,g.initial);
+      if (g.kind==='size') {
+        this.board.classList.remove('is-resizing');
+        g.tile.classList.remove('tile-resizing');
+        g.tile.style.removeProperty('--resize-width');
+        g.tile.style.removeProperty('--resize-height');
+        const final=commit ? g.preview : g.initial;
+        this.resize(g.initial.id,final.width-g.initial.width,final.height-g.initial.height);
+        this.board.dispatchEvent(new Event('cc:layout'));
+      } else if (commit && g.target) {
+        this.move(g.initial.id,g.target,g.after);
+      }
     }
 
     async store() {
