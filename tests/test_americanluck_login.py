@@ -129,22 +129,22 @@ def test_allows_a_slow_lobby_without_resubmitting():
 
 
 @pytest.mark.parametrize("first_url", ["about:blank", "chrome-error://chromewebdata/"])
-def test_navigation_uses_connected_driver_and_retries_only_a_browser_error(first_url):
+def test_navigation_uses_uc_reconnect_and_retries_only_a_browser_error(first_url):
     from selenium.common.exceptions import TimeoutException
 
     sb = Mock()
     sb.driver.current_url = first_url
 
-    def landing(_url):
-        if sb.driver.get.call_count == 1:
+    def landing(_url, _delay):
+        if sb.uc_open_with_reconnect.call_count == 1:
             raise TimeoutException()
         sb.driver.current_url = api.LOGIN_URL
 
-    sb.driver.get.side_effect = landing
+    sb.uc_open_with_reconnect.side_effect = landing
     sb.get_current_url.return_value = api.LOGIN_URL
     with patch.object(api, "observe_site_access", return_value=None):
         assert api._navigate_to_native_login(sb) == "login"
-    assert [call.args for call in sb.driver.get.call_args_list] == [(api.LOGIN_URL,), (api.LOGIN_URL,)]
+    assert [call.args for call in sb.uc_open_with_reconnect.call_args_list] == [(api.LOGIN_URL, 8), (api.LOGIN_URL, 8)]
     sb.driver.set_page_load_timeout.assert_called_once_with(14)
     sb.open.assert_not_called()
 
@@ -159,5 +159,43 @@ def test_navigation_never_retries_an_external_redirect_or_access_gate(url, acces
     sb.driver.current_url = url
     with patch.object(api, "observe_site_access", return_value=access):
         assert api._navigate_to_native_login(sb) == result
-    sb.driver.get.assert_called_once_with(api.LOGIN_URL)
+    sb.uc_open_with_reconnect.assert_called_once_with(api.LOGIN_URL, 8)
     sb.wait.assert_not_called()
+
+
+def test_header_position_must_still_be_get_coins():
+    other, coins = Mock(text="Purchase"), Mock(text="GET COINS")
+    for button in (other, coins):
+        button.get_attribute.return_value = None
+    with patch.object(api, "_find_xpath", side_effect=[[other], [other, coins]]):
+        assert api._get_coins_button(Mock()) is coins
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_ready_popup_wallet_and_guarded_daily_reward(locked):
+    sb, button = Mock(), Mock()
+    with (
+        patch.object(api, "_sign_in", return_value="authenticated"),
+        patch.object(api, "checkpoint_wallet") as wallet,
+        patch.object(api, "_store_dialog_open", side_effect=[False, False, True]),
+        patch.object(api, "_handle_cookie_popup", return_value=False),
+        patch.object(api, "_handle_daily_ready_popup", return_value="store_clicked") as ready,
+        patch.object(api, "_scroll_store_to_rewards"),
+        patch.object(api, "_probe", side_effect=[{"store": True}, True]),
+        patch.object(api, "_appears_already_claimed", return_value=locked),
+        patch.object(api, "_daily_bonus_card", return_value=None),
+        patch.object(api, "_exact_collect_xpath_guarded", return_value=button) as find,
+        patch.object(api, "reward_success_signatures", return_value=set()),
+        patch.object(api, "wait_for_daily_confirmation", return_value=True) as verify,
+    ):
+        status, _ = api._run(sb, "fixture", "fixture", Mock())
+    wallet.assert_called_once_with("americanluck", sb)
+    ready.assert_called_once_with(sb)
+    if locked:
+        assert status == api.UNAVAILABLE
+        find.assert_not_called()
+        button.click.assert_not_called()
+    else:
+        assert status == api.CLAIMED
+        button.click.assert_called_once_with()
+        verify.assert_called_once()

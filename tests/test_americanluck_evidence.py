@@ -156,7 +156,7 @@ def test_masks_values_echoed_in_page_text_and_restores_styles(tmp_path):
     assert '<pre id="answer">[true,"0","0","0","1",false,"0.5","1"]</pre>' in result.stdout
 
 
-def test_worker_navigates_on_connected_webdriver_before_checking_the_login_form():
+def test_worker_reconnects_before_checking_the_login_form():
     callback, sent = reporter()
     browser = Mock()
     browser.driver.current_url = api.LOGIN_URL
@@ -167,7 +167,7 @@ def test_worker_navigates_on_connected_webdriver_before_checking_the_login_form(
         yield browser
 
     def login(*_):
-        browser.driver.get.assert_called_once_with(api.LOGIN_URL)
+        browser.uc_open_with_reconnect.assert_called_once_with(api.LOGIN_URL, 8)
         browser.open.assert_not_called()
         return "form test failure"
 
@@ -182,7 +182,7 @@ def test_worker_navigates_on_connected_webdriver_before_checking_the_login_form(
     ):
         asyncio.run(api.americanluck_uc(None, callback))
     browser_manager.assert_called_once_with(
-        browser="chrome", uc=False, headed=True, page_load_strategy="eager",
+        uc=True, headed=True,
     )
     assert sent[-1] == (api.LOGIN_FAILED + "\nSign-in stopped: form test failure.",
                         "americanluck_status.png", PNG)
