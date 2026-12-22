@@ -1170,9 +1170,14 @@ async def americanluck_uc(
             sb.wait(1.5)
             accept_cookie_banner(sb, passes=2)
 
+            # "Login with Google" also matches the login text fallback.
+            exclude_google = (
+                "[not(contains(translate(concat(., ' ', @aria-label, ' ', @title),"
+                f"'{UPPER}','{LOWER}'), 'google'))]"
+            )
             login_clicked = _click_xpath(
                 sb,
-                LOGIN_BUTTON_XP,
+                LOGIN_BUTTON_XP + exclude_google,
                 timeout=10,
             )
 
@@ -1190,7 +1195,7 @@ async def americanluck_uc(
                     "]"
                 )
 
-                _click_xpath(sb, login_xp, timeout=4)
+                _click_xpath(sb, login_xp + exclude_google, timeout=4)
 
             sb.wait(6)
 
