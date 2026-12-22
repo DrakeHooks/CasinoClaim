@@ -14,3 +14,7 @@ Use `dashboard-secrets/.env` if you followed the [dashboard quick start](../../R
 9. To get the Channel ID, go to `Advanced` in Discord settings, then turn on `Developer Mode`. Then right click on the channel for the bot and click `Copy ID`. Paste the ID into your active settings file as `DISCORD_CHANNEL`.
 
 If you need a more visual guide, one user found [this guide](https://www.writebots.com/discord-bot-token/) helpful.
+
+## Casino command aliases
+
+Use `!aliases` for the complete list, or `!aliases reelzappy` for a specific command. For example, `!reelzappy`, `!realzappy`, `!reel-zappy` and `!rz` all resolve to the same existing command. See [the full list](../discord-aliases.md). Aliases do not bypass the existing command checks, and may not be used for manually checking a site while the automatic loop is running.

@@ -162,6 +162,8 @@ def _casino_worker_busy() -> bool:
 # Debug helpers
 # ───────────────────────────────────────────────────────────
 from helperAPI import normalize_casino_key, run_with_periodic_screenshots
+from casino_command_aliases import (CASINO_COMMAND_ALIASES, CONFIG_KEY_BY_ALIAS,
+                                    aliases_for, aliases_help)
 from teach_hooks import remember_legacy_outcome, shared_browser_boundary, shared_popup_checkpoint
 from balance_gatherer import (configure_balance_gatherer, manual_balance_site,
                               shared_balance_run, shared_wallet_navigation)
@@ -1644,6 +1646,7 @@ casino_loop_entries: List[CasinoLoopEntry] = [
 # Aliases
 # ───────────────────────────────────────────────────────────
 CASINO_ALIAS_MAP = {
+    **CONFIG_KEY_BY_ALIAS,
     "nlc": "nolimitcoins",
     "no_limit": "nolimitcoins",
     "no-limit": "nolimitcoins",
@@ -2373,51 +2376,7 @@ async def on_ready():
         await channel.send("🎰 Casino loop is already running.")
 
 
-MANUAL_CASINO_COMMANDS = {
-    "chumba",
-    "rollingriches",
-    "jefebet",
-    "spinpals",
-    "spinquest",
-    "funrize",
-    "fortunewheelz",
-    "stake",
-    "chanced",
-    "globalpoker",
-    "crowncoins",
-    "dingdingding",
-    "modo",
-    "zula",
-    "sportzino",
-    "nolimitcoins",
-    "fortunecoins",
-    "smilescasino",
-    "americanluck",
-    "yaycasino",
-    "reelzappy",
-    "realprize",
-    "dara",
-    "jumbo",
-    "spree",
-    "chipnwin",
-    "wildworld",
-    "lonestar",
-    "gains",
-    "stormrush",
-    "scarletsands",
-    "playtana",
-    "cashoomo",
-    "taofortune",
-    "sweepjungle",
-    "zumo",
-    "jollysweeps",
-    "sweepico",
-    "sweepshark",
-    "luckparty",
-    "luckyparty",
-    "winbonanza",
-    "debug",
-}
+MANUAL_CASINO_COMMANDS = set(CASINO_COMMAND_ALIASES) | {"debug"}
 
 
 @bot.check
@@ -3304,7 +3263,7 @@ async def _manual_fortunecoins_flow(ctx, channel):
         _exec_job_finished()
 
 
-@bot.command(name="realprize", aliases=["real prize", "rp"])
+@bot.command(name="realprize", aliases=aliases_for("realprize"))
 async def realprize_cmd(ctx):
     await ctx.send("Checking Real Prize for bonus…")
     await _run_manual_casino_command(
@@ -3314,7 +3273,7 @@ async def realprize_cmd(ctx):
     )
 
 
-@bot.command(name="zula", aliases=["zula casino", "zulacasino"])
+@bot.command(name="zula", aliases=aliases_for("zula"))
 async def zula_cmd(ctx):
     await ctx.send("Checking Zula Casino for bonus…")
     await _run_manual_casino_command(
@@ -3324,7 +3283,7 @@ async def zula_cmd(ctx):
     )
 
 
-@bot.command(name="sportzino")
+@bot.command(name="sportzino", aliases=aliases_for("sportzino"))
 async def sportzino_cmd(ctx):
     await ctx.send("Checking Sportzino for bonus…")
     await _run_manual_casino_command(
@@ -3334,7 +3293,7 @@ async def sportzino_cmd(ctx):
     )
 
 
-@bot.command(name="nolimitcoins", aliases=["nlc", "no limit", "no limit coins"])
+@bot.command(name="nolimitcoins", aliases=aliases_for("nolimitcoins"))
 async def nolimitcoins_cmd(ctx):
     await ctx.send("Checking NoLimitCoins for bonus…")
     await _run_manual_casino_command(
@@ -3344,7 +3303,7 @@ async def nolimitcoins_cmd(ctx):
     )
 
 
-@bot.command(name="funrize")
+@bot.command(name="funrize", aliases=aliases_for("funrize"))
 async def funrize_cmd(ctx):
     await ctx.send("Checking Funrize for bonus…")
     await _run_manual_casino_command(
@@ -3354,7 +3313,7 @@ async def funrize_cmd(ctx):
     )
 
 
-@bot.command(name="yaycasino", aliases=["yay", "yay casino"])
+@bot.command(name="yaycasino", aliases=aliases_for("yaycasino"))
 async def yaycasino_cmd(ctx):
     await ctx.send("Checking YayCasino for bonus…")
     await _run_manual_casino_command(
@@ -3364,7 +3323,7 @@ async def yaycasino_cmd(ctx):
     )
 
 
-@bot.command(name="reelzappy")
+@bot.command(name="reelzappy", aliases=aliases_for("reelzappy"))
 async def reelzappy_cmd(ctx):
     await ctx.send("Checking Reel Zappy for bonus…")
     await _run_manual_casino_command(
@@ -3374,7 +3333,7 @@ async def reelzappy_cmd(ctx):
     )
 
 
-@bot.command(name="globalpoker", aliases=["gp", "global poker"])
+@bot.command(name="globalpoker", aliases=aliases_for("globalpoker"))
 async def globalpoker_cmd(ctx):
     await ctx.send("Checking GlobalPoker for bonus…")
     await _run_manual_casino_command(
@@ -3384,7 +3343,7 @@ async def globalpoker_cmd(ctx):
     )
 
 
-@bot.command(name="jefebet", aliases=["jefe", "jefebet casino", "jefe bet", "jb"])
+@bot.command(name="jefebet", aliases=aliases_for("jefebet"))
 async def jefebet_cmd(ctx):
     await ctx.send("Checking JefeBet for bonus…")
     await _run_manual_casino_command(
@@ -3394,7 +3353,7 @@ async def jefebet_cmd(ctx):
     )
 
 
-@bot.command(name="smilescasino", aliases=["smiles", "smiles casino"])
+@bot.command(name="smilescasino", aliases=aliases_for("smilescasino"))
 async def smilescasino_cmd(ctx):
     await ctx.send("Checking Smiles Casino for bonus...")
     await _run_manual_casino_command(
@@ -3404,7 +3363,7 @@ async def smilescasino_cmd(ctx):
     )
 
 
-@bot.command(name="dara")
+@bot.command(name="dara", aliases=aliases_for("dara"))
 async def dara_cmd(ctx):
     await ctx.send("Checking Dara for bonus...")
     await _run_manual_casino_command(
@@ -3414,7 +3373,7 @@ async def dara_cmd(ctx):
     )
 
 
-@bot.command(name="jumbo")
+@bot.command(name="jumbo", aliases=aliases_for("jumbo"))
 async def jumbo_cmd(ctx):
     await ctx.send("Checking Jumbo for bonus...")
     await _run_manual_casino_command(
@@ -3424,7 +3383,7 @@ async def jumbo_cmd(ctx):
     )
 
 
-@bot.command(name="spree")
+@bot.command(name="spree", aliases=aliases_for("spree"))
 async def spree_cmd(ctx):
     await ctx.send("Checking Spree for bonus...")
     await _run_manual_casino_command(
@@ -3434,7 +3393,7 @@ async def spree_cmd(ctx):
     )
 
 
-@bot.command(name="wildworld")
+@bot.command(name="wildworld", aliases=aliases_for("wildworld"))
 async def wildworld_cmd(ctx):
     await ctx.send("Checking Wild World Casino for bonus...")
     await _run_manual_casino_command(
@@ -3444,7 +3403,7 @@ async def wildworld_cmd(ctx):
     )
 
 
-@bot.command(name="lonestar")
+@bot.command(name="lonestar", aliases=aliases_for("lonestar"))
 async def lonestar_cmd(ctx):
     await ctx.send("Checking LoneStar Casino for bonus...")
     await _run_manual_casino_command(
@@ -3454,7 +3413,7 @@ async def lonestar_cmd(ctx):
     )
 
 
-@bot.command(name="gains")
+@bot.command(name="gains", aliases=aliases_for("gains"))
 async def gains_cmd(ctx):
     await ctx.send("Checking Gains for bonus...")
     await _run_manual_casino_command(
@@ -3464,7 +3423,7 @@ async def gains_cmd(ctx):
     )
 
 
-@bot.command(name="stormrush")
+@bot.command(name="stormrush", aliases=aliases_for("stormrush"))
 async def stormrush_cmd(ctx):
     await ctx.send("Checking Stormrush for bonus...")
     await _run_manual_casino_command(
@@ -3474,7 +3433,7 @@ async def stormrush_cmd(ctx):
     )
 
 
-@bot.command(name="scarletsands")
+@bot.command(name="scarletsands", aliases=aliases_for("scarletsands"))
 async def scarletsands_cmd(ctx):
     await ctx.send("Checking Scarlet Sands for bonus...")
     await _run_manual_casino_command(
@@ -3484,7 +3443,7 @@ async def scarletsands_cmd(ctx):
     )
 
 
-@bot.command(name="playtana")
+@bot.command(name="playtana", aliases=aliases_for("playtana"))
 async def playtana_cmd(ctx):
     await ctx.send("Checking Playtana for bonus...")
     await _run_manual_casino_command(
@@ -3494,7 +3453,7 @@ async def playtana_cmd(ctx):
     )
 
 
-@bot.command(name="cashoomo")
+@bot.command(name="cashoomo", aliases=aliases_for("cashoomo"))
 async def cashoomo_cmd(ctx):
     await ctx.send("Checking Cashoomo for bonus...")
     await _run_manual_casino_command(
@@ -3504,7 +3463,7 @@ async def cashoomo_cmd(ctx):
     )
 
 
-@bot.command(name="taofortune")
+@bot.command(name="taofortune", aliases=aliases_for("taofortune"))
 async def taofortune_cmd(ctx):
     await ctx.send("Checking TaoFortune for bonus...")
     await _run_manual_casino_command(
@@ -3514,7 +3473,7 @@ async def taofortune_cmd(ctx):
     )
 
 
-@bot.command(name="sweepjungle")
+@bot.command(name="sweepjungle", aliases=aliases_for("sweepjungle"))
 async def sweepjungle_cmd(ctx):
     await ctx.send("Checking SweepJungle for bonus...")
     await _run_manual_casino_command(
@@ -3524,7 +3483,7 @@ async def sweepjungle_cmd(ctx):
     )
 
 
-@bot.command(name="zumo")
+@bot.command(name="zumo", aliases=aliases_for("zumo"))
 async def zumo_cmd(ctx):
     await ctx.send("Checking Zumo for bonus...")
     await _run_manual_casino_command(
@@ -3534,7 +3493,7 @@ async def zumo_cmd(ctx):
     )
 
 
-@bot.command(name="jollysweeps")
+@bot.command(name="jollysweeps", aliases=aliases_for("jollysweeps"))
 async def jollysweeps_cmd(ctx):
     await ctx.send("Checking Jolly Sweeps for bonus...")
     await _run_manual_casino_command(
@@ -3544,7 +3503,7 @@ async def jollysweeps_cmd(ctx):
     )
 
 
-@bot.command(name="sweepico")
+@bot.command(name="sweepico", aliases=aliases_for("sweepico"))
 async def sweepico_cmd(ctx):
     await ctx.send("Checking Sweepico for bonus...")
     await _run_manual_casino_command(
@@ -3554,7 +3513,7 @@ async def sweepico_cmd(ctx):
     )
 
 
-@bot.command(name="sweepshark")
+@bot.command(name="sweepshark", aliases=aliases_for("sweepshark"))
 async def sweepshark_cmd(ctx):
     await ctx.send("Checking Sweepshark for bonus...")
     await _run_manual_casino_command(
@@ -3564,7 +3523,7 @@ async def sweepshark_cmd(ctx):
     )
 
 
-@bot.command(name="chipnwin")
+@bot.command(name="chipnwin", aliases=aliases_for("chipnwin"))
 async def chipnwin_cmd(ctx):
     await ctx.send("Checking Chipnwin for bonus...")
     await _run_manual_casino_command(
@@ -3574,7 +3533,7 @@ async def chipnwin_cmd(ctx):
     )
 
 
-@bot.command(name="crowncoins")
+@bot.command(name="crowncoins", aliases=aliases_for("crowncoins"))
 async def crowncoins_cmd(ctx):
     await ctx.send("Checking Crown Coins Casino for bonus…")
     await _run_manual_casino_command(
@@ -3584,7 +3543,7 @@ async def crowncoins_cmd(ctx):
     )
 
 
-@bot.command(name="americanluck", aliases=["aluck", "a-luck", "american luck"])
+@bot.command(name="americanluck", aliases=aliases_for("americanluck"))
 async def americanluck_cmd(ctx):
     await ctx.send("Checking American Luck for bonus…")
     await _run_manual_casino_command(
@@ -3594,17 +3553,7 @@ async def americanluck_cmd(ctx):
     )
 
 
-@bot.command(
-    name="luckparty",
-    aliases=[
-        "luckyparty",
-        "lp",
-        "luck-party",
-        "lucky-party",
-        "luckpartycasino",
-        "luckypartycasino",
-    ],
-)
+@bot.command(name="luckparty", aliases=aliases_for("luckparty"))
 async def luckparty_cmd(ctx):
     await _run_manual_casino_command(
         ctx,
@@ -3613,15 +3562,7 @@ async def luckparty_cmd(ctx):
     )
 
 
-@bot.command(
-    name="winbonanza",
-    aliases=[
-        "wb",
-        "win-bonanza",
-        "win bonanza",
-        "winbonanzacasino",
-    ],
-)
+@bot.command(name="winbonanza", aliases=aliases_for("winbonanza"))
 async def winbonanza_cmd(ctx):
     await _run_manual_casino_command(
         ctx,
@@ -3630,13 +3571,13 @@ async def winbonanza_cmd(ctx):
     )
 
 
-@bot.command(name="modo")
+@bot.command(name="modo", aliases=aliases_for("modo"))
 async def modo_cmd(ctx):
     await ctx.send("Checking Modo for bonus…")
     await _run_manual_casino_command(ctx, "Modo", _manual_modo_flow)
 
 
-@bot.command(name="rollingriches", aliases=["rr", "rolling riches"])
+@bot.command(name="rollingriches", aliases=aliases_for("rollingriches"))
 async def rollingriches_cmd(ctx):
     await ctx.send("Checking Rolling Riches for bonus…")
     await _run_manual_casino_command(
@@ -3646,7 +3587,7 @@ async def rollingriches_cmd(ctx):
     )
 
 
-@bot.command(name="luckyland", aliases=["lucky land"])
+@bot.command(name="luckyland", aliases=aliases_for("luckyland"))
 async def luckyland_cmd(ctx):
     await ctx.send("Checking LuckyLand for bonus…")
     await _run_manual_casino_command(
@@ -3656,7 +3597,7 @@ async def luckyland_cmd(ctx):
     )
 
 
-@bot.command(name="stake")
+@bot.command(name="stake", aliases=aliases_for("stake"))
 async def stake_cmd(ctx):
     await ctx.send("Checking Stake for bonus…")
     await _run_manual_casino_command(
@@ -3666,7 +3607,7 @@ async def stake_cmd(ctx):
     )
 
 
-@bot.command(name="fortunewheelz", aliases=["fortune wheelz", "fortune-wheelz", "fzw"])
+@bot.command(name="fortunewheelz", aliases=aliases_for("fortunewheelz"))
 async def fortunewheelz_cmd(ctx):
     await ctx.send("Checking Fortune Wheelz for bonus…")
     await _run_manual_casino_command(
@@ -3676,13 +3617,13 @@ async def fortunewheelz_cmd(ctx):
     )
 
 
-@bot.command(name="fortunewins", aliases=["fortune wins", "fw", "fortune coins", "fc", "fortunecoins"])
+@bot.command(name="fortunewins", aliases=aliases_for("fortunewins"))
 async def fortunecoins_cmd(ctx):
     await ctx.send("Checking Fortune Wins for bonus…")
     await _run_manual_casino_command(ctx, "Fortune Coins/Wins", _manual_fortunecoins_flow)
 
 
-@bot.command(name="spinquest")
+@bot.command(name="spinquest", aliases=aliases_for("spinquest"))
 async def spinquest_cmd(ctx):
     await ctx.send("Checking SpinQuest for bonus…")
     await _run_manual_casino_command(
@@ -3692,7 +3633,7 @@ async def spinquest_cmd(ctx):
     )
 
 
-@bot.command(name="spinpals")
+@bot.command(name="spinpals", aliases=aliases_for("spinpals"))
 async def spinpals_cmd(ctx):
     await ctx.send("Checking SpinPals for bonus…")
     await _run_manual_casino_command(
@@ -3702,13 +3643,13 @@ async def spinpals_cmd(ctx):
     )
 
 
-@bot.command(name="chumba")
+@bot.command(name="chumba", aliases=aliases_for("chumba"))
 async def chumba_cmd(ctx):
     await ctx.send("Checking Chumba for bonus…")
     await _run_manual_casino_command(ctx, "Chumba", _manual_chumba_flow)
 
 
-@bot.command(name="chanced")
+@bot.command(name="chanced", aliases=aliases_for("chanced"))
 async def chanced_cmd(ctx):
     await ctx.send("Checking Chanced.com for bonus…")
 
@@ -3719,7 +3660,7 @@ async def chanced_cmd(ctx):
     )
 
 
-@bot.command(name="dingdingding")
+@bot.command(name="dingdingding", aliases=aliases_for("dingdingding"))
 async def dingdingding_cmd(ctx):
     await ctx.send("Checking DingDingDing for bonus…")
     await _run_manual_casino_command(ctx, "DingDingDing", _manual_dingdingding_flow)
@@ -4018,6 +3959,12 @@ async def on_command_error(ctx: commands.Context, error: Exception):
 # ───────────────────────────────────────────────────────────
 # Help command
 # ───────────────────────────────────────────────────────────
+@bot.command(name="aliases")
+async def aliases_cmd(ctx, *, casino: str = ""):
+    for page in aliases_help(casino):
+        await ctx.send(page)
+
+
 @bot.command(name="help")
 async def help_cmd(ctx):
     await ctx.send(
@@ -4032,9 +3979,8 @@ async def help_cmd(ctx):
 !winbonanza, !stormrush, !scarletsands, !playtana, !cashoomo, !taofortune,
 !sweepjungle, !zumo, !jollysweeps, !sweepico, !sweepshark, !reelzappy,
 
-Aliases:
-!luckyparty, !lp
-!wb
+Aliases: `!aliases` lists every spelling. `!aliases reelzappy` shows one site.
+Examples: `!realzappy`, `!rz`, `!lp`, `!wb`, `!fortune-coins`.
 
 ---------------------------------------  
 🧪 **Debug:**  

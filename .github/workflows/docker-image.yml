@@ -83,7 +83,8 @@ jobs:
             test_dashboard_server.DashboardTests.test_basic_auth_requires_the_exact_utf8_credentials_on_every_request \
             test_dashboard_server.DashboardTests.test_font_library_is_opt_in_authenticated_and_cached \
             test_dashboard_live_view.CaptureTests.test_real_x11_display_over_the_authenticated_http_route \
-            test_main_release_upgrade
+            test_main_release_upgrade \
+            test_discord_casino_aliases
 
       - name: Login to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
