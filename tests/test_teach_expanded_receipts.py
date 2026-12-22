@@ -25,7 +25,7 @@ class ExpandedAdapterBoundaries(unittest.TestCase):
     def test_american_luck_failed_native_dispatch_is_not_a_fallback_boundary(self):
         browser, card, button = Mock(), Mock(), Mock()
         with patch.multiple(american,
-                _sign_in=Mock(return_value=True), checkpoint_wallet=Mock(),
+                _sign_in=Mock(return_value="authenticated"), checkpoint_wallet=Mock(),
                 _open_coin_store=Mock(return_value=True), _scroll_store_to_rewards=Mock(),
                 _probe=Mock(side_effect=lambda _, action, *args:
                             True if action == "collect" else {"store": True}),

@@ -39,12 +39,12 @@ def test_final_screenshot_for_every_browser_status(outcome):
         patch.object(api, "read_login", return_value="user@example.invalid:a:b"),
         patch.object(api, "SB"),
         patch.object(api, "balance_browser", open_browser),
-        patch.object(api, "_run_in_browser", return_value=(outcome, "Test outcome.")) as run,
-        patch.object(api, "capture", return_value=PNG) as capture,
+        patch.object(api, "_run", return_value=(outcome, "Test outcome.")) as run,
+        patch.object(evidence.Evidence, "final_frame", return_value=PNG) as capture,
     ):
         asyncio.run(api.americanluck_uc(None, callback))
     capture.assert_called_once_with(browser)
-    assert run.call_args.args[-2:] == ("user@example.invalid", "a:b")
+    assert run.call_args.args[1:3] == ("user@example.invalid", "a:b")
     assert len(sent) == 2
     assert sent[-1] == (outcome + "\nTest outcome.", "americanluck_status.png", PNG)
 
@@ -69,8 +69,8 @@ def test_captures_unexpected_failure_before_browser_closes():
         patch.object(api, "read_login", return_value="user@example.invalid:secret"),
         patch.object(api, "SB"),
         patch.object(api, "balance_browser", open_browser),
-        patch.object(api, "_run_in_browser", side_effect=RuntimeError("private-token")),
-        patch.object(api, "capture", side_effect=capture),
+        patch.object(api, "_run", side_effect=RuntimeError("private-token")),
+        patch.object(evidence.Evidence, "final_frame", side_effect=capture),
     ):
         asyncio.run(api.americanluck_uc(None, callback))
     assert sent[-1][0].startswith(api.UNVERIFIED)
@@ -94,7 +94,7 @@ def test_falls_back_to_last_safe_frame_with_clear_label():
     run = evidence.Evidence()
     run.latest = PNG
     asyncio.run(run.send(callback, api.UNVERIFIED, "No confirmation.", current=None))
-    assert sent[-1] == (api.UNVERIFIED + "\nNo confirmation. Screenshot: earlier in this run.",
+    assert sent[-1] == (api.UNVERIFIED + "\nNo confirmation. Screenshot from earlier in this run.",
                         "americanluck_earlier.png", PNG)
 
 
@@ -178,7 +178,7 @@ def test_worker_navigates_on_connected_webdriver_before_checking_the_login_form(
         patch.object(api, "observe_site_access", return_value=None),
         patch.object(api, "accept_cookie_banner"),
         patch.object(api, "_email_login", side_effect=login),
-        patch.object(api, "capture", return_value=PNG),
+        patch.object(evidence.Evidence, "final_frame", return_value=PNG),
     ):
         asyncio.run(api.americanluck_uc(None, callback))
     browser_manager.assert_called_once_with(

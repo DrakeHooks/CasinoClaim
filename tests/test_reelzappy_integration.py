@@ -51,8 +51,9 @@ document.querySelector('pre').textContent=JSON.stringify([
     render(store(social),'collect'),
     render(store(card()+card()),'collect'),
     render(store(card())+'<div role="dialog"><h2>Checkout</h2></div>','collect')?.blocked,
+    render(receipt.replace('Congratulations!', 'Daily Bonus claimed!'),'receipts')?.length,
     render(receipt,'receipts')?.length,
-    render(receipt.replace('reward coins','Facebook reward coins'),'receipts')?.length,
+    render(receipt.replace('Congratulations!', 'Daily Bonus claimed! Facebook reward'),'receipts')?.length,
     render(store(card()),'collect','/lobby','https://other.example')?.blocked
 ]);
 </script>""",
@@ -63,8 +64,8 @@ document.querySelector('pre').textContent=JSON.stringify([
     values = json.loads(re.search(r"<pre>(.*?)</pre>", p.stdout, re.S)[1])
     assert values == [
         True, None, "verification or protected dialog", "daily", "daily",
-        {"daily": True, "enabled": False, "locked": True, "timer": "12:30:00"},
-        None, None, "verification or protected dialog", 1, 0, "protected or unexpected page",
+        {"store": True, "daily": True, "candidates": 1, "enabled": False, "locked": True, "timer": "12:30:00"},
+        None, None, "verification or protected dialog", 1, 0, 0, "protected or unexpected page",
     ]
 
 
@@ -91,11 +92,22 @@ def test_gate_stops_without_wallet_claim_or_credentials_interaction():
     sb.get_current_url.return_value = api.LOGIN_URL
     with (patch.object(api, "observe_site_access", return_value="human_verification"),
           patch.object(api, "capture_reelzappy_header") as wallet):
-        outcome = api._run(sb, "fake@example.invalid", "fake")
+        outcome = api._run(sb, "fake@example.invalid", "fake", Mock())
     assert outcome == (api.UNVERIFIED, "Sign-in stopped: human verification.", None)
     wallet.assert_not_called()
     sb.driver.get.assert_called_once_with(api.LOGIN_URL)
     sb.execute_script.assert_not_called()
+
+
+def test_redirect_before_password_stops_sign_in():
+    sb, email, password, submit = Mock(), Mock(), Mock(), Mock()
+    sb.get_current_url.side_effect = [api.LOGIN_URL] * 3 + ["https://other.example/login"]
+    sb.execute_script.return_value = {"email": email, "password": password, "submit": submit, "ready": True}
+    with patch.object(api, "observe_site_access", return_value=None):
+        assert api._login(sb, "fake@example.invalid", "fake") == "unexpected page"
+    email.send_keys.assert_called_once_with("fake@example.invalid")
+    password.send_keys.assert_not_called()
+    submit.click.assert_not_called()
 
 
 def test_wallet_precedes_store_and_claim_only_clicks_once_fresh_receipt():
@@ -112,7 +124,7 @@ def test_wallet_precedes_store_and_claim_only_clicks_once_fresh_receipt():
     with (patch.object(api, "_login", return_value=None), patch.object(api, "_wait_signed_in", return_value=None),
           patch.object(api, "capture_reelzappy_header", side_effect=lambda _: calls.append("wallet")),
           patch.object(api, "_probe", side_effect=observe)):
-        status, _, _ = api._run(sb, "fixture@example.invalid", "test")
+        status, _, _ = api._run(sb, "fixture@example.invalid", "test", Mock())
     assert status == api.CLAIMED
     assert calls.index("wallet") < calls.index("store") < calls.index("collect")
     claim.click.assert_called_once_with()
@@ -124,11 +136,11 @@ def test_dashboard_supplied_credentials_are_read_for_each_run():
     with (patch.object(api, "read_login", side_effect=["fixture@example.invalid:a:b", "second@example.invalid:c"]) as creds,
           patch.object(api, "SB") as launch, patch.object(api, "balance_browser", return_value=nullcontext(sb)),
           patch.object(api, "_run", return_value=(api.UNAVAILABLE, "Locked.", None)) as run,
-          patch.object(api, "capture", return_value=None)):
+          patch.object(api.Evidence, "final_frame", return_value=None)):
         asyncio.run(api.reelzappy_uc(None, channel))
         asyncio.run(api.reelzappy_uc(None, channel))
     assert [call.args for call in creds.call_args_list] == [("REELZAPPY",), ("REELZAPPY",)]
-    assert [call.args[-2:] for call in run.call_args_list] == [
+    assert [call.args[1:3] for call in run.call_args_list] == [
         ("fixture@example.invalid", "a:b"), ("second@example.invalid", "c"),
     ]
     assert launch.call_args.kwargs["uc"] is False

@@ -495,7 +495,6 @@ class Dashboard:
         self._claim_parser = ClaimOutcomeParser(self._claim_labels)
         self._password = os.getenv("DASHBOARD_PASSWORD", "")
         self._username = os.getenv("DASHBOARD_USERNAME", "admin")
-        self._auth_digest = hashlib.sha256(f"{self._username}:{self._password}".encode()).digest()
         self._host = os.getenv("DASHBOARD_HOST", "127.0.0.1")
         self._port = int(os.getenv("DASHBOARD_PORT", "8787"))
         self._origin, self._expected_host = _origin_and_host(
@@ -1309,8 +1308,12 @@ class Dashboard:
                 verified = False
                 if len(auth) == 2 and auth[0].lower() == "basic" and len(auth[1]) <= 4096:
                     try:
-                        digest = hashlib.sha256(base64.b64decode(auth[1], validate=True)).digest()
-                        verified = hmac.compare_digest(digest, dashboard._auth_digest)
+                        # Basic auth sends credentials on every request. Compare
+                        # directly with the configured secret, without keeping
+                        # a separate, fast password hash on the server.
+                        supplied = base64.b64decode(auth[1], validate=True)
+                        expected = f"{dashboard._username}:{dashboard._password}".encode("utf-8")
+                        verified = hmac.compare_digest(expected, supplied)
                     except (ValueError, binascii.Error):
                         pass
                 if not verified:

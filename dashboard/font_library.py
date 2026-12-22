@@ -6,13 +6,15 @@ catalog itself, and cached font requests do not require internet access.
 
 import json
 import os
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 import re
+import secrets
 import stat
-import tempfile
 import threading
 import time
+from typing import NamedTuple
 from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -31,6 +33,14 @@ class FontLibraryError(Exception):
     """A selected font is unknown, temporarily unavailable, or not cacheable."""
 
 
+class _Font(NamedTuple):
+    family: str
+    category: str
+    weight: str
+    upstream: str
+    filename: str
+
+
 class _NoRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -38,8 +48,10 @@ class _NoRedirects(HTTPRedirectHandler):
 
 @lru_cache(maxsize=1)
 def _catalog():
+    # Only the packaged catalog supplies filenames and download URLs. The
+    # request ID is a lookup key and never becomes part of a filesystem path.
     return {
-        key: (family, category, weight, upstream)
+        key: _Font(family, category, weight, upstream, key + ".woff2")
         for key, family, category, weight, upstream in json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))
         if _SLUG.fullmatch(key) and _UPSTREAM.fullmatch(upstream) and weight in ("400", "400 700")
     }
@@ -47,8 +59,8 @@ def _catalog():
 
 def catalog_payload():
     return {"fonts": [
-        {"id": slug, "name": family, "category": category, "weight": weight}
-        for slug, (family, category, weight, _) in _catalog().items()
+        {"id": slug, "name": font.family, "category": font.category, "weight": font.weight}
+        for slug, font in _catalog().items()
     ]}
 
 
@@ -62,28 +74,38 @@ def _is_valid_woff2(payload):
             int.from_bytes(payload[8:12], "big") == len(payload))
 
 
-def _file(parent, slug):
-    if not isinstance(slug, str) or slug not in _catalog():
-        return None
-    return Path(parent) / _CACHE_DIR / (slug + ".woff2")
+def _lookup(slug):
+    return _catalog().get(slug) if isinstance(slug, str) and _SLUG.fullmatch(slug) else None
+
+
+@contextmanager
+def _cache_directory(parent, *, create=False):
+    # Keep operations anchored to the same directory even if it is renamed
+    # or swapped for a symlink between opening it and publishing a font.
+    if not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd:
+        raise OSError("Secure font caching requires directory descriptors")
+    cache = Path(parent) / _CACHE_DIR
+    if create:
+        cache.mkdir(mode=0o700, exist_ok=True)
+    directory = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield directory
+    finally:
+        os.close(directory)
 
 
 def read_cached_font(parent, slug):
-    file = _file(parent, slug)
-    if file is None:
+    font = _lookup(slug)
+    if font is None:
         return None
     try:
-        # The cache may be a mounted regular directory, but not a symlink.
-        if file.parent.is_symlink():
-            return None
-        fd = os.open(file, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return None
-            with os.fdopen(fd, "rb", closefd=False) as stream:
+        with _cache_directory(parent) as directory:
+            flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+            fd = os.open(font.filename, flags, dir_fd=directory)
+            with os.fdopen(fd, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return None
                 payload = stream.read(_MAX_FONT_BYTES + 1)
-        finally:
-            os.close(fd)
     except OSError:
         return None
     return payload if _is_valid_woff2(payload) else None
@@ -119,9 +141,22 @@ def _download(upstream):
     return payload
 
 
+def _publish(directory, font, payload):
+    temp = ".font-" + secrets.token_hex(16)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(temp, flags, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "wb") as target:
+            target.write(payload)
+        os.replace(temp, font.filename, src_dir_fd=directory, dst_dir_fd=directory)
+    except BaseException:
+        os.unlink(temp, dir_fd=directory)
+        raise
+
+
 def install_font(parent, slug):
-    file = _file(parent, slug)
-    if file is None:
+    font = _lookup(slug)
+    if font is None:
         raise FontLibraryError("Choose a font from the library.")
     if read_cached_font(parent, slug) is not None:
         return
@@ -130,20 +165,10 @@ def install_font(parent, slug):
     try:
         if read_cached_font(parent, slug) is not None:
             return
-        payload = _download(_catalog()[slug][3])
-        temp = None
         try:
-            file.parent.mkdir(mode=0o700, exist_ok=True)
-            if file.parent.is_symlink():
-                raise OSError("Invalid font cache directory")
-            with tempfile.NamedTemporaryFile(prefix=".font-", dir=file.parent, delete=False) as target:
-                temp = Path(target.name)
-                target.write(payload)
-            os.replace(temp, file)
+            with _cache_directory(parent, create=True) as directory:
+                _publish(directory, font, _download(font.upstream))
         except OSError as error:
             raise FontLibraryError("The dashboard host could not save the font. Built-in fonts are still available.") from error
-        finally:
-            if temp is not None:
-                temp.unlink(missing_ok=True)
     finally:
         _INSTALL_LOCK.release()

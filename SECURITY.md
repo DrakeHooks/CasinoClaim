@@ -4,7 +4,7 @@
 
 CasinoClaim runs a browser on your machine and signs in as you. The running bot can read the credentials, browser session cookies, and files you grant it. A malicious image gets the same access. Encrypting a backup protects the backup, **not** credentials or sessions from code running inside the bot. The project cannot promise that installing arbitrary future maintainer builds is safe.
 
-The base Compose file follows the mutable `:testing` image and can let Watchtower update it automatically. This is convenient for testing, not a strong trust boundary. There is no independent release-signature verification in the current installer. An OCI source or revision label is metadata, not a signature.
+The base Compose file follows a mutable image tag (`:main` for stable releases or `:testing` for previews). [Watchtower](README.md#watchtower) can update that image automatically. There is no independent release-signature verification in the current installer. An OCI source or revision label is metadata, not a signature.
 
 ## Recommended setup for secrets you care about
 

@@ -22,7 +22,7 @@ def test_only_native_submit_for_visible_email_form():
 const e = '<input id="emailAddress" type="text"><input id="password" type="password">';
 const native = '<button id="native">Log In</button>';
 const google = '<button id="google"><span>Login</span><span> with Google</span></button>';
-const form = content => '<form>' + content + '</form>';
+const form = content => '<form action="/login">' + content + '</form>';
 const cases = [
     google + form(e + google + native),
     form(e + '<button type="button">Sign in</button>' + google),
@@ -33,16 +33,16 @@ const cases = [
     form(e + native + '<input type="submit" value="Log In">'),
     form(e + native) + form(e + native),
     form(e + native) + '<div hidden>' + form(e + native) + '</div>',
-    '<form id="credentials">' + e + '</form><button form="credentials" id="native">Sign in</button>',
-    '<form><input autocomplete="username"><input type="password" autocomplete="current-password">'
+    '<form action="/login" id="credentials">' + e + '</form><button form="credentials" id="native">Sign in</button>',
+    '<form action="/login"><input autocomplete="username"><input type="password" autocomplete="current-password">'
         + '<button id="native">Continue with email</button></form>',
     form(e.replace('emailAddress', 'different-field') + native),
-    '<form class="login-v2__form" novalidate><input type="email" id="emailAddress" name="username">' +
+    '<form action="/login" class="login-v2__form" novalidate><input type="email" id="emailAddress" name="username">' +
         '<input type="password" id="password" name="password" autocomplete="off">' +
         '<button type="button" aria-label="Show password"></button>' +
         '<button id="native" disabled class="rag-button login-v2__submit" data-sentry-component="RagButton">Log in</button></form>',
-    '<form class="login-v2__form">' + e + '<button type="button" id="native" class="login-v2__submit">Log in</button></form>',
-    '<form class="login-v2__form">' + e + '<button type="button" id="native" class="login-v2__submit" data-provider="google">Log in</button></form>',
+    '<form action="/login" class="login-v2__form">' + e + '<button type="button" id="native" class="login-v2__submit">Log in</button></form>',
+    '<form action="/login" class="login-v2__form">' + e + '<button type="button" id="native" class="login-v2__submit" data-provider="google">Log in</button></form>',
     form(e + '<button id="native" formaction="?provider=google">Sign in</button>'),
 ];
 document.querySelector('#answer').textContent = JSON.stringify(cases.map(markup => {
@@ -54,8 +54,10 @@ document.querySelector('#answer').textContent = JSON.stringify(cases.map(markup 
     with tempfile.TemporaryDirectory() as folder:
         page = Path(folder) / "fixture.html"
         page.write_text(
-            "<!DOCTYPE html><meta charset=utf-8><div id=surface></div><pre id=answer></pre>"
-            "<script>function selectLogin(){" + api._NATIVE_LOGIN_FORM + "}" + scenarios + "</script>"
+            "<!DOCTYPE html><meta charset=utf-8><base href='https://americanluck.com/login'><div id=surface></div><pre id=answer></pre>"
+            "<script>function selectLogin(){return (function(location){return function(){"
+            + api.AMERICANLUCK_DOM +
+            "}})(new URL('https://americanluck.com/login'))('form')}" + scenarios + "</script>"
         )
         dom = subprocess.run(
             [CHROMIUM, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
@@ -119,6 +121,7 @@ def test_refills_one_control_if_a_render_resets_it():
 
 def test_allows_a_slow_lobby_without_resubmitting():
     sb = Mock()
+    sb.execute_script.return_value = True
     sb.get_current_url.side_effect = [api.LOGIN_URL] * 8 + [api.LOBBY_URL] * 3
     with patch.object(api, "observe_site_access", return_value=None):
         assert api._wait_for_lobby(sb) == "authenticated"

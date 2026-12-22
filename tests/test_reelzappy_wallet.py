@@ -66,7 +66,7 @@ document.querySelector('pre').textContent=JSON.stringify([
     assert matches and matches[1], proc.stderr
     assert json.loads(matches[1]) == [
         ["ready", "sc", 1.25, "gc"], ["ready", "gc", None, "sc"],
-        ["ready", "gc", None, None], ["ready", "sc", 0, "alt-gc"],
+        ["fallback", None, None, None], ["ready", "sc", 0, "alt-gc"],
         ["fallback", None, None, None], ["fallback", None, None, None],
         *[["protected", None, None, None]] * 6,
         ["ready", "sc", 1.25, "gc"], ["ready", "sc", None, "gc"],
@@ -79,10 +79,11 @@ def test_waits_for_stable_sc_and_restores_display_only():
     driver.execute_script.side_effect = [
         {"state": "ready", "active": "gc", "switchable": sc},
         {"state": "ready", "active": "sc", "amount": 2.09, "switchable": gc},
-        *[{"state": "ready", "active": "sc", "amount": 0.0, "switchable": gc}] * 4,
+        # Five stable readings and a final guard before restoring the display.
+        *[{"state": "ready", "active": "sc", "amount": 0.0, "switchable": gc}] * 6,
     ]
     assert read_reelzappy_wallet(driver, allow_display_switch=True, pause=lambda _: None) == (0.0, "ready")
-    assert driver.execute_script.call_args_list == [call(REELZAPPY_WALLET_DOM)] * 6
+    assert driver.execute_script.call_args_list == [call(REELZAPPY_WALLET_DOM)] * 8
     sc.click.assert_called_once_with()
     gc.click.assert_called_once_with()
 

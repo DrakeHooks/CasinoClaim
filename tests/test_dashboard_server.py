@@ -249,6 +249,30 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/control", {"action": "start"}, extra=headers)[0], 403)
         self.assertEqual(self.actions, [])
 
+    def test_basic_auth_requires_the_exact_utf8_credentials_on_every_request(self):
+        self.dashboard.stop()
+        user, password = "café", "a-long-pass:with-🔑"
+        with patch.dict(os.environ, DASHBOARD_USERNAME=user, DASHBOARD_PASSWORD=password):
+            self.dashboard = self.new_dashboard()
+            self.assertTrue(self.dashboard.start())
+            self.addCleanup(self.dashboard.stop)
+
+        def basic(value):
+            return "Basic " + base64.b64encode(value.encode()).decode()
+
+        valid = basic(f"{user}:{password}")
+        for token in (basic(f"admin:{password}"), basic(f"{user}:{password}x"),
+                      basic(f"{user}:{password[:-1]}"), "Basic !!!", "Basic " + "A" * 4100,
+                      "Bearer " + valid.split()[1]):
+            for method in ("GET", "POST", "HEAD"):
+                code, headers, _ = self.request(method, "/api/control", {"action": "start"},
+                                                extra={"Authorization": token})
+                self.assertEqual(code, 401)
+                self.assertIn("Basic", headers["WWW-Authenticate"])
+        self.assertEqual(self.actions, [])
+        self.assertEqual(self.request("GET", "/api/state", extra={"Authorization": valid})[0], 200)
+        self.assertEqual(self.request("GET", "/api/state", header=False)[0], 401)
+
     def test_local_webfont_is_served_with_the_dashboard_auth_policy(self):
         path = "/fonts/ibm-plex-mono-latin.woff2"
         self.assertEqual(self.request("GET", path, header=False)[0], 401)

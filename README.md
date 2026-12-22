@@ -2,7 +2,7 @@
 
 A self-hosted Discord bot and private web dashboard for checking and collecting supported social casino bonuses.
 
-[Quick start](#installation) · [Supported casinos](#supported-casinos) · [Discord setup](docs/setup/discord.md) · [Deployment guide](dashboard/DEPLOY.md) · [Repository layout](docs/README.md)
+[Quick start](#installation) · [Watchtower](#watchtower) · [Supported casinos](#supported-casinos) · [Discord setup](docs/setup/discord.md) · [Deployment guide](dashboard/DEPLOY.md) · [Repository layout](docs/README.md)
 
 ## Private web dashboard
 
@@ -33,7 +33,7 @@ The dashboard is optional and designed for private access. [Teach & Learn](docs/
 
 **Security:** See the [release trust and credential guide](SECURITY.md) for private dashboard access, optional digest-pinned updates, and encrypted credential backups.
 
-**New install:** Install Git and [Docker with Compose](https://docs.docker.com/compose/install/). The published container targets **Linux amd64**; the dashboard needs Compose **2.24.4+**. These steps use the `testing` branch and image intentionally. If you already run CasinoClaim, use the [existing-install guide](dashboard/DEPLOY.md#enable-the-dashboard-on-an-existing-install) instead of cloning a second copy.
+**New install:** Install Git and [Docker with Compose](https://docs.docker.com/compose/install/). The published container targets **Linux amd64**; the dashboard needs Compose **2.24.4+**. Use `main` for stable releases or `testing` for previews. Each branch’s Compose file follows the matching image tag. If you already run CasinoClaim, use the [existing-install guide](dashboard/DEPLOY.md#enable-the-dashboard-on-an-existing-install) instead of cloning a second copy.
 
 ### 1. Clone the project
 
@@ -96,42 +96,44 @@ docker compose up -d --no-deps casino-bot
 
 </details>
 
+<a id="watchtower"></a>
+
 ### 4. Enable automatic updates with Watchtower (optional)
 
-Watchtower is already included in the Docker Compose configuration. No separate installation is required. It is disabled by default when following the quick start above.
+The Compose file includes `nickfedor/watchtower:latest-dev`. The quick start runs only the bot. To add Watchtower, use the **same directory and Compose project** as your running bot. Compose downloads the image on first use.
 
-From the same CasinoClaim directory, start Watchtower alongside your existing installation:
+**Before you enable it**, back up your configuration and credentials. Updates briefly restart the bot. The bundled service mounts the Docker socket, giving it broad control of the host. It checks **all running containers on this Docker host** with the Watchtower enable label every hour and cleans up old images after updates. Skip this step if another Watchtower instance or the Alpine host updater already manages CasinoClaim, or if you use [digest pinning](SECURITY.md).
 
-**Dashboard installation:**
+**Dashboard installation**
 
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.dashboard.yml up -d --no-deps watchtower
 ```
 
-**Discord-only installation:**
+**Discord-only installation**
 
 ```sh
 docker compose up -d --no-deps watchtower
 ```
 
-Watchtower checks for new container images every hour (3,600 seconds), updates running containers with the Watchtower enable label, and removes old images after updates. CasinoClaim's current Compose configuration uses the `testing` image tag. Watchtower does not switch branches, update your Git checkout, or apply changes to Compose files.
-
-Check that Watchtower is running and review its logs:
+**Verify the update channel and service**
 
 ```sh
-docker ps --filter name=watchtower
-docker logs --tail 50 watchtower
+docker inspect --format '{{.Config.Image}} {{index .Config.Labels "com.centurylinklabs.watchtower.enable"}}' casino-bot
+docker compose ps watchtower
+docker compose logs --tail 50 watchtower
 ```
 
-To disable automatic updates without stopping CasinoClaim:
+The first command should show `drakehooks/casinoclaim:main true` for stable releases or `drakehooks/casinoclaim:testing true` for previews. Check that Watchtower is running and its logs show no Docker connection or image pull errors. It follows the running container’s image tag. Update your Git checkout and apply Compose changes separately.
+
+**Disable automatic updates** without stopping the bot. Run the second command only if you also want to remove the stopped Watchtower container.
 
 ```sh
-docker stop watchtower
+docker compose stop watchtower
+docker compose rm watchtower
 ```
 
-To remove Watchtower entirely, use `docker rm watchtower` after stopping it. You can enable it again with the appropriate Compose command above.
-
-**Security and backups:** Watchtower has access to the Docker socket, which grants powerful control over the host. Enable it only on a trusted host. Updates may briefly interrupt the bot; back up your configuration and credentials first. The bundled configuration uses `nickfedor/watchtower:latest-dev`; automatic updates are optional, and manual or digest-pinned updates offer more control. See [SECURITY.md](SECURITY.md) and the [deployment guide](dashboard/DEPLOY.md).
+For dashboard installs, include `-f docker-compose.yml -f docker-compose.dashboard.yml` after `docker compose` in the status, log, stop and removal commands above. To re-enable updates, repeat the appropriate start command.
 
 ## Usage 🎰🤖
 

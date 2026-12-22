@@ -28,7 +28,7 @@ if(layers.some(el=>/\b(?:verify your|verification code|responsible gaming|self.e
    all(document,'input[autocomplete="one-time-code"],input[autocomplete^="cc-"]').some(rendered))
     return {blocked:true};
 const passwords=all(document,'input[type=password]').filter(rendered);
-if(stage==='form' || stage==='submit'){
+if(stage==='form'){
     if(!/^\/login\/?$/i.test(location.pathname)) return null;
     const editable=el=>enabled(el) && !el.readOnly && !el.closest('[data-provider],[data-client_id]');
     const isEmail=el=>['email','text'].includes(el.type) && (
@@ -39,11 +39,10 @@ if(stage==='form' || stage==='submit'){
     );
     const safeAction=url=> {
         const target=new URL(url,document.baseURI);
-        return target.origin===location.origin && !provider.test(target.href) &&
-            !/register|sign-up|signup|forgot|reset|authorize|connect/i.test(target.href);
+        return target.origin===location.origin && !target.username && !target.password && !provider.test(target.href) &&
+            !/register|sign-up|signup|forgot|reset|authorize|connect|checkout|payment|verify|verification/i.test(target.href);
     };
-    // Resolve one credential pair within a single form. Some forms mount
-    // their submit control only after the input values have changed.
+    // Require a unique credential pair and a native submitter on the same form.
     const pairs=[];
     for(const form of document.forms){
         const inputs=[...form.elements].filter(el=>el.tagName==='INPUT' && rendered(el));
@@ -56,14 +55,14 @@ if(stage==='form' || stage==='submit'){
     const pair=unique(pairs);
     if(!pair) return null;
     const {form,email,password}=pair;
-    if(stage==='form') return {email,password};
     const submit=unique([...form.elements].filter(btn=>
-        btn.matches('button,input[type=submit]') && btn.type==='submit' && rendered(btn) &&
-        form.contains(btn) && !btn.closest('a,[data-provider],[data-client_id]') &&
+        (btn.matches('button,input[type=submit]') && btn.type==='submit' ||
+            form.matches('.login-v2__form') && btn.matches('button.login-v2__submit[type=button]')) &&
+        rendered(btn) && !btn.closest('a,[data-provider],[data-client_id]') &&
         (!btn.formTarget || btn.formTarget==='_self') && safeAction(btn.getAttribute('formaction') || form.action) &&
-        !social(btn) && exact(btn,/^(?:log\s*in|sign\s*in)(?: with email| (?:log\s*in|sign\s*in))?$/i)));
+        !social(btn) && exact(btn,/^(?:log\s*in|sign\s*in|continue with email)(?: with email| (?:log\s*in|sign\s*in))?$/i)));
     if(!submit) return null;
-    return email.value && password.value && reachable(submit) ? submit : null;
+    return {email,password,submit,ready:reachable(submit)};
 }
 if(passwords.length || /^\/login\/?$/i.test(location.pathname)) return null;
 const header=all(document,'header button,nav button,[role=banner] button,.app-header button,.header button')

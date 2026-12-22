@@ -1,14 +1,14 @@
 # CasinoClaim / Reel Zappy
 # Original adapter contributed by WaterTrooper.
-# Login flow from Drake Hooks' Reel Zappy API (Casino Claim 3, v1.0.1).
 import re
 from time import monotonic
+from urllib.parse import urlsplit
 
 import discord
 from seleniumbase import SB
 from selenium.common.exceptions import (
     ElementClickInterceptedException, ElementNotInteractableException,
-    StaleElementReferenceException,
+    StaleElementReferenceException, TimeoutException,
 )
 
 from americanluck_evidence import Evidence, first_party
@@ -21,17 +21,10 @@ from teach_hooks import teach_run_id
 
 
 HOSTS = {"reelzappy.com", "www.reelzappy.com"}
-SITE_URL = "https://reelzappy.com"
+LOGIN_URL = "https://reelzappy.com/login"
 CLAIMED = "Reel Zappy Daily Bonus Claimed!"
 UNAVAILABLE = "Reel Zappy Daily Bonus Unavailable."
 UNVERIFIED = "Reel Zappy Daily Bonus Unverified."
-
-# Login flow selectors, kept under their original names (all CSS; the two input
-# values are <input type="..."> attributes).
-LOGIN_BUTTON_XPATH = "button.rz-btn--quiet"
-EMAIL_INPUT_XPATH = "email"
-PASSWORD_INPUT_XPATH = "password"
-SUBMIT_LOGIN_XPATH = "button.rz-auth-form__submit"
 
 
 def _probe(sb, action):
@@ -57,56 +50,39 @@ def _click(target):
     return True
 
 
-def _login(sb, username, password, evidence):
-    """Drake Hooks login flow: open the site in UC mode, click Log In, fill the form,
-    click the captcha, submit. Steps fail soft and are only logged; _wait_signed_in()
-    decides whether sign-in worked. Returns an issue string, or None to carry on."""
-    print("[Reel Zappy] Navigating to site...")
-    try:
-        sb.maximize()
-        sb.uc_open_with_reconnect(SITE_URL, 4)
-        sb.wait_for_ready_state_complete()
-        evidence.checkpoint(sb)
-        print("[Reel Zappy] Site loaded.")
-    except Exception as e:
-        print(f"[Reel Zappy] Site navigation error: {e}")
-
-    print("[Reel Zappy] Attempting to login...")
-    try:
-        sb.click(LOGIN_BUTTON_XPATH)
-        sb.wait(10)
-    except Exception as e:
-        print(f"[Reel Zappy] Login button failed: {e}")
-
-    # Credentials only ever get typed into a reelzappy.com page.
-    if not first_party(sb.get_current_url(), hosts=HOSTS):
-        return "the login page is not on reelzappy.com"
-
-    try:
-        sb.type(f"input[type='{EMAIL_INPUT_XPATH}']", username)
-        sb.wait(5)
-    except Exception as e:
-        print(f"[Reel Zappy] Email input failed: {e}")
-
-    try:
-        sb.type(f"input[type='{PASSWORD_INPUT_XPATH}']", password)
-        sb.wait(5)
-    except Exception as e:
-        print(f"[Reel Zappy] Password input failed: {e}")
-
-    try:
-        sb.uc_gui_click_captcha()
-        sb.wait(5)
-    except Exception as e:
-        print(f"[Reel Zappy] Captcha failed: {e}")
-
-    try:
-        sb.click(SUBMIT_LOGIN_XPATH)
-        print("[Reel Zappy] Submitted credentials.")
-        sb.wait(10)
-    except Exception as e:
-        print(f"[Reel Zappy] Submit login failed: {e}")
-    return None
+def _login(sb, username, password, timeout=16):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        if urlsplit(sb.get_current_url()).path.rstrip("/").lower() not in {"/login", "/sign-in", "/signin"}:
+            state = _probe(sb, "signed-in")
+            return None if state is True else (_blocked(state) or "the login page did not load")
+        try:
+            form = _probe(sb, "login")
+            if _blocked(form):
+                return _blocked(form)
+            if form:
+                changed = False
+                for name, expected in (("email", username), ("password", password)):
+                    field = form[name]
+                    if field.get_property("value") != expected:
+                        # Recheck the exact form and site before every sensitive write.
+                        current = _probe(sb, "login")
+                        if not current or _blocked(current) or field != current.get(name):
+                            return _blocked(current) or "the login form changed"
+                        field.clear()
+                        field.send_keys(expected)
+                        changed = True
+                if not changed and form["ready"]:
+                    current = _probe(sb, "login")
+                    if _blocked(current):
+                        return _blocked(current)
+                    if current and current["ready"] and current["submit"] == form["submit"]:
+                        current["submit"].click()
+                        return None
+        except (StaleElementReferenceException, ElementClickInterceptedException, ElementNotInteractableException):
+            pass
+        sb.wait(0.35)
+    return "the native email/password form was not ready"
 
 
 def _wait_signed_in(sb, timeout=20):
@@ -189,7 +165,12 @@ def _teach_after_no_legacy_dispatch(sb):
 
 
 def _run(sb, username, password, evidence):
-    issue = _login(sb, username, password, evidence) or _wait_signed_in(sb)
+    sb.driver.set_page_load_timeout(16)
+    try:
+        sb.driver.get(LOGIN_URL)
+    except TimeoutException:
+        pass  # Inspect the resulting first-party page, never click through a gate.
+    issue = _login(sb, username, password) or _wait_signed_in(sb)
     if issue:
         return UNVERIFIED, f"Sign-in stopped: {issue}.", None
     evidence.checkpoint(sb)
@@ -336,7 +317,7 @@ async def reelzappy_uc(ctx, channel: discord.abc.Messageable):
         if not (sep and username.strip() and password):
             reason = "Save Reel Zappy email and password in Dashboard → Credentials or set REELZAPPY."
         else:
-            with balance_browser(SB(browser="chrome", uc=True, headed=True, page_load_strategy="eager"), "reelzappy") as sb:
+            with balance_browser(SB(browser="chrome", uc=False, headed=True, page_load_strategy="eager"), "reelzappy") as sb:
                 try:
                     status, reason, timer = _run(sb, username, password, evidence)
                 except Exception as error:

@@ -12,7 +12,7 @@ repository checkout, .env, and docker-compose.yml. Keep the existing directory
 and Compose project so the deployment uses the same configuration and Chrome
 volume. Run the commands on the bot host, not on your laptop.
 
-1. Update that checkout to testing. Confirm you have Docker Compose 2.24.4+.
+1. Update the checkout on your current branch (`main` for stable releases or `testing` for previews). Confirm you have Docker Compose 2.24.4+.
 2. Create a private directory and copy your current environment file into it:
 
    ~~~sh
@@ -235,7 +235,9 @@ phone layout, the handle changes height. The size controls are also keyboard
 accessible. **Save layout** keeps each page's arrangement independently. Pinned charts stay put until unpinned. **Reset**
 previews the defaults without changing site data or ledger entries.
 
-For optional in-dashboard updates on an Alpine host, see the [host updater setup](../docs/dashboard-updater.md).
+For automatic image updates on either branch, follow the [Watchtower setup](../README.md#watchtower).
+The optional [Alpine host updater](../docs/dashboard-updater.md) supports only `testing`.
+Choose one updater per installation to avoid competing restarts.
 
 ### Optional widgets and refresh
 
