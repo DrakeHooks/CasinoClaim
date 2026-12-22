@@ -6,6 +6,7 @@
 !LICENSE
 !config.example.toml
 !main.py
+!casino_command_aliases.py
 
 # Casino API modules, shared wallet/claim helpers, and site-specific observers.
 !*API.py
