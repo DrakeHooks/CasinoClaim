@@ -23,26 +23,24 @@
 # - Purchase buttons
 # - A random global Collect button
 
+import os
 from time import monotonic
 from typing import List, Optional
 from urllib.parse import urlsplit
 
 import discord
 from dotenv import load_dotenv
-from americanluck_dom import AMERICANLUCK_DOM
-from americanluck_evidence import Evidence, first_party
 from casino_credentials import read_login
 from seleniumbase import SB
-from site_access import observe_site_access
-from balance_gatherer import _PAGE_GUARD, balance_browser, checkpoint_wallet
+from balance_gatherer import balance_browser, checkpoint_wallet
 from claim_state import accept_cookie_banner, reward_success_signatures, wait_for_daily_confirmation
+from site_access import observe_site_access
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.common.exceptions import (
     ElementClickInterceptedException,
     ElementNotInteractableException,
     StaleElementReferenceException,
-    TimeoutException,
     WebDriverException,
 )
 
@@ -54,12 +52,7 @@ from selenium.common.exceptions import (
 load_dotenv()
 
 LOGIN_URL = "https://americanluck.com/login"
-
 LOBBY_URL = "https://americanluck.com/lobby"
-CLAIMED = "American Luck Daily Bonus Claimed!"
-UNAVAILABLE = "American Luck Daily Bonus Unavailable."
-UNVERIFIED = "American Luck Daily Bonus Unverified."
-LOGIN_FAILED = "American Luck Login Failed."
 
 # Keep the inspected header XPath, but also use text-based fallbacks.
 GET_COINS_BTN_XP = "/html/body/div[1]/div[2]/header/div[2]/button[1]"
@@ -125,6 +118,48 @@ CLAIMED_MARKERS = (
     "todays bonus is claimed",
 )
 
+
+# ─────────────────────────────────────────────────────────────
+# Discord and screenshot helpers
+# ─────────────────────────────────────────────────────────────
+
+async def _send_shot(
+    sb: SB,
+    channel: discord.abc.Messageable,
+    path: str,
+    caption: str,
+) -> None:
+    """Print diagnostics locally and send one concise status with the screenshot."""
+    print(caption)
+    if caption == "American Luck Daily Bonus Claimed!":
+        status = caption
+    elif path == "americanluck_already_claimed.png":
+        status = "American Luck Daily Bonus Unavailable."
+    elif path == "americanluck_login_failed.png":
+        status = "American Luck Login Failed."
+    else:
+        status = "American Luck Daily Bonus Unverified."
+
+    try:
+        sb.save_screenshot(path)
+        await channel.send(status, file=discord.File(path))
+    except Exception as error:
+        print(f"[American Luck][SCREENSHOT ERROR] {error}")
+        await channel.send(status)
+    finally:
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except Exception as cleanup_error:
+            print(
+                "[American Luck][SCREENSHOT CLEANUP ERROR] "
+                f"{cleanup_error}"
+            )
+
+
+# ─────────────────────────────────────────────────────────────
+# Generic DOM helpers
+# ─────────────────────────────────────────────────────────────
 
 def _norm(value: str) -> str:
     return " ".join((value or "").lower().split())
@@ -291,7 +326,9 @@ def _hard_click(sb: SB, element: WebElement) -> bool:
         return True
     except (
         ElementClickInterceptedException,
+    ElementNotInteractableException,
         StaleElementReferenceException,
+    WebDriverException,
     ):
         pass
     except Exception:
@@ -676,12 +713,59 @@ def _store_dialog_open(sb: SB) -> bool:
 
 
 def _get_coins_button(sb: SB) -> Optional[WebElement]:
-    # The inspected header position may move to another action.
-    for xpath in (GET_COINS_BTN_XP, "//header//button", "//button"):
-        for element in _find_xpath(sb, xpath):
-            if (_is_visible(element) and _is_enabled(element) and not _is_disabled(element)
-                    and _norm(_safe_text(sb, element)) in {"get coins", "coin store"}):
+    # First use the inspected XPath.
+    for element in _find_xpath(sb, GET_COINS_BTN_XP):
+        try:
+            if (
+                _is_visible(element)
+                and _is_enabled(element)
+                and not _is_disabled(element)
+            ):
                 return element
+        except Exception:
+            continue
+
+    # Stable text-anchored header selector.
+    xpath = (
+        "//header//button["
+        "contains("
+        f"translate(normalize-space(.),'{UPPER}','{LOWER}'),"
+        "'get coins'"
+        ")"
+        "]"
+    )
+
+    for element in _find_xpath(sb, xpath):
+        try:
+            if (
+                _is_visible(element)
+                and _is_enabled(element)
+                and not _is_disabled(element)
+            ):
+                return element
+        except Exception:
+            continue
+
+    # Last text-based fallback outside the header.
+    xpath = (
+        "//button["
+        "translate("
+        f"normalize-space(.),'{UPPER}','{LOWER}'"
+        ")='get coins'"
+        "]"
+    )
+
+    for element in _find_xpath(sb, xpath):
+        try:
+            if (
+                _is_visible(element)
+                and _is_enabled(element)
+                and not _is_disabled(element)
+            ):
+                return element
+        except Exception:
+            continue
+
     return None
 
 
@@ -968,6 +1052,73 @@ def _exact_collect_xpath_guarded(sb: SB) -> Optional[WebElement]:
     return None
 
 
+def _click_daily_bonus_collect(sb: SB) -> bool:
+    if not _store_dialog_open(sb):
+        return False
+
+    _scroll_store_to_rewards(sb)
+
+    # Preferred approach: locate card title first.
+    card = _daily_bonus_card(sb)
+
+    if card is not None:
+        button = _collect_button_inside_card(sb, card)
+
+        if button is not None:
+            return _hard_click(sb, button)
+
+    # Guarded inspected XPath fallback.
+    button = _exact_collect_xpath_guarded(sb)
+
+    if button is not None:
+        return _hard_click(sb, button)
+
+    return False
+
+
+# ─────────────────────────────────────────────────────────────
+# Debugging
+# ─────────────────────────────────────────────────────────────
+
+def _debug_state(sb: SB) -> str:
+    lines: List[str] = []
+
+    try:
+        lines.append(f"url: {sb.get_current_url()}")
+    except Exception:
+        pass
+
+    lines.append(f"store_dialog_open: {_store_dialog_open(sb)}")
+
+    cookie_popup = _find_matching_popup(sb, COOKIE_MARKERS)
+    ready_popup = _find_matching_popup(sb, DAILY_READY_MARKERS)
+    google_popup = _find_matching_popup(sb, GOOGLE_POPUP_MARKERS)
+
+    lines.append(f"cookie_popup: {cookie_popup is not None}")
+    lines.append(f"daily_ready_popup: {ready_popup is not None}")
+    lines.append(f"google_popup: {google_popup is not None}")
+    lines.append(f"get_coins_button: {_get_coins_button(sb) is not None}")
+
+    cards = _find_css(sb, REWARD_CARD_CSS)
+    lines.append(f"reward_cards: {len(cards)}")
+
+    for index, card in enumerate(cards[:6], start=1):
+        try:
+            title = _reward_card_title(sb, card)
+            button_texts = []
+
+            for button in card.find_elements(By.TAG_NAME, "button"):
+                button_texts.append(_norm(_safe_text(sb, button)))
+
+            lines.append(
+                f"card_{index}: title={title!r}, buttons={button_texts!r}"
+            )
+        except Exception as error:
+            lines.append(f"card_{index}: debug_error={error}")
+
+    return "\n".join(lines)
+
+
 def _appears_already_claimed(sb: SB) -> bool:
     card = _daily_bonus_card(sb)
     if card is None:
@@ -979,289 +1130,255 @@ def _appears_already_claimed(sb: SB) -> bool:
     )) and _collect_button_inside_card(sb, card) is None
 
 
-def _probe(sb, stage, *args):
-    if not first_party(sb.get_current_url()):
-        raise RuntimeError("Left American Luck")
-    result = sb.execute_script(AMERICANLUCK_DOM, stage, *args)
-    if isinstance(result, dict) and result.get("blocked"):
-        raise RuntimeError("Protected page")
-    return result
+# Find only a native login submit associated with both credential fields.
+# Return elements, never page content or credential values.
+_NATIVE_LOGIN_FORM = r"""
+const visible = node => node.getClientRects().length > 0 &&
+    getComputedStyle(node).visibility === 'visible' &&
+    !node.closest('[hidden],[inert],[aria-hidden="true"]');
+const actionable = node => !node.matches(':disabled') &&
+    !node.closest('[aria-disabled="true"]');
+const providers = /google|facebook|apple|social|oauth|sso|discord|microsoft|passkey|connect/i;
+const surfaces = [];
+for (const form of document.forms) {
+    const inputs = Array.from(form.elements).filter(el => el.tagName === 'INPUT' && visible(el));
+    const emails = inputs.filter(el =>
+        (el.id === 'emailAddress' || el.type === 'email' || el.autocomplete === 'username')
+        && ['email','text'].includes(el.type));
+    const passwords = inputs.filter(el => el.type === 'password' &&
+        el.autocomplete !== 'new-password');
+    if (emails.length !== 1 || passwords.length !== 1) continue;
+    const submitters = Array.from(form.elements).filter(el => {
+        if (!['BUTTON','INPUT'].includes(el.tagName) || el.type !== 'submit' || !visible(el))
+            return false;
+        const labels = [el.getAttribute('aria-label'),el.innerText,
+                        el.tagName === 'INPUT' ? el.value : null,el.title];
+        const markers = [...labels, el.id, el.className, el.name,
+            ...Array.from(el.attributes).filter(attr => attr.name.startsWith('data-')).map(attr => attr.value),
+            ...Array.from(el.querySelectorAll('img,svg,use,[aria-label]')).flatMap(icon =>
+                ['alt','aria-label','class','src','href'].map(attr=>icon.getAttribute(attr))),
+        ].filter(Boolean).join(' ');
+        if (providers.test(markers) || (el.getAttribute('formtarget') && el.formTarget !== '_self') ||
+            (form.target && form.target !== '_self')) return false;
+        let action;
+        try { action = new URL(el.getAttribute('formaction') || form.action || location.href, document.baseURI); }
+        catch (_) { return false; }
+        if (action.origin !== location.origin || providers.test(action.pathname)) return false;
+        return labels.some(label => /^(?:log\s*in|sign\s*in|continue with email)$/i.test((label || '').trim()));
+    });
+    surfaces.push({email:emails[0], password:passwords[0], submitters});
+}
+if (surfaces.length !== 1 || surfaces[0].submitters.length !== 1) return null;
+const {email,password,submitters:[submit]} = surfaces[0];
+if (!actionable(email) || email.readOnly || !actionable(password) || password.readOnly) return null;
+return {email,password,submit,ready:actionable(submit)};
+"""
 
 
-def _click(button):
-    if button is None:
-        return False
+def _first_party(sb: SB) -> bool:
     try:
-        button.click()
-        return True
-    except (ElementClickInterceptedException, StaleElementReferenceException):
-        return False
-
-
-def _retry_login_cookie(sb, attempt):
-    # The consent panel can reappear after hydration or intercept submit.
-    # Only retry the existing consent handler on the first-party login page.
-    if attempt not in (2, 7, 14):
-        return False
-    url = sb.get_current_url()
-    if first_party(url) and url.split("?", 1)[0].split("#", 1)[0].rstrip("/").endswith("/login"):
-        return accept_cookie_banner(sb, passes=1)
-    return False
-
-
-_STARTUP_TRANSIENT_ERRORS = (
-    "ERR_CONNECTION_TIMED_OUT", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_RESET",
-    "ERR_NAME_NOT_RESOLVED", "ERR_NETWORK_CHANGED",
-)
-
-
-def _navigate_to_native_login(sb):
-    """Reconnect before checking the destination and filling the native form."""
-    driver = sb.driver
-    driver.set_page_load_timeout(14)
-    for attempt in range(2):
-        print(f"[American Luck] Opening the native login page (attempt {attempt + 1}).")
-        retryable = False
-        try:
-            sb.uc_open_with_reconnect(LOGIN_URL, 8)
-            sb.wait_for_ready_state_complete()
-        except TimeoutException:
-            retryable = True
-        except WebDriverException as exc:
-            msg = (exc.msg or "").upper()
-            if not any(signal in msg for signal in _STARTUP_TRANSIENT_ERRORS):
-                return "browser navigation failed"
-            retryable = True
-
-        try:
-            url = driver.current_url
-        except WebDriverException:
-            return "browser session became unavailable before login"
-        if first_party(url):
-            gate = observe_site_access(driver)
-            if gate:
-                return gate
-            if _on_login_page(sb):
-                return "login"
-            # A previously authenticated site can send the browser straight to
-            # its lobby. The caller still checks the lobby before touching it.
-            if urlsplit(url).path.rstrip("/") in {urlsplit(LOBBY_URL).path, "", "/casino"}:
-                return "lobby"
-            return "American Luck opened an unexpected sign-in page"
-        # Never retry over access or sign-in redirects to another host. The
-        # only retry is a read-only GET after a blank/native network error.
-        if url not in {"about:blank", "data:,", "chrome-error://chromewebdata/"}:
-            return "American Luck opened an unexpected sign-in page"
-        if not retryable or attempt:
-            return "the American Luck login page did not load"
-        sb.wait(0.6)
-    return "the American Luck login page did not load"
-
-
-def _on_login_page(sb: SB) -> bool:
-    try:
-        url = sb.get_current_url()
-        return first_party(url) and urlsplit(url).path.rstrip("/").lower() == "/login"
+        url = urlsplit(sb.get_current_url())
+        return (url.scheme == "https" and url.hostname in {"americanluck.com", "www.americanluck.com"}
+                and url.port in {None, 443} and not url.username and not url.password)
     except (WebDriverException, ValueError, TypeError):
         return False
 
 
-def _email_login(sb: SB, username: str, password: str, timeout: float = 16) -> str:
-    """Use only the native credential form, including after a React re-render."""
+def _email_login(sb: SB, username: str, password: str, timeout: float = 10) -> str:
+    """Use the uniquely verified form only. Never choose OAuth or solve a challenge."""
     deadline = monotonic() + timeout
+    filled = None
     driver = sb.driver
-    attempt = 0
     while True:
-        changed = False
-        if not _on_login_page(sb):
+        if not _first_party(sb):
             return "unexpected sign-in page"
         access = observe_site_access(driver)
         if access:
             return access
-        try:
-            surface = driver.execute_script(AMERICANLUCK_DOM, "form")
-            if surface and surface.get("blocked"):
-                return "protected sign-in page"
-            if surface:
-                fields = ((surface["email"], username), (surface["password"], password))
-                for field, expected in fields:
-                    if field.get_property("value") == expected:
-                        continue
-                    if not _on_login_page(sb) or observe_site_access(driver):
-                        return "sign-in page changed while filling"
-                    field.clear()
-                    field.send_keys(expected)
-                    changed = True
-                if surface["ready"] and not changed:
-                    # Re-scan on the next iteration whenever field updates can
-                    # replace or enable the button. Never fall back to OAuth.
-                    if not _on_login_page(sb) or observe_site_access(driver):
-                        return "sign-in page changed before submit"
+        surface = driver.execute_script(_NATIVE_LOGIN_FORM)
+        if surface:
+            email, password_field = surface["email"], surface["password"]
+            try:
+                if filled != (email, password_field):
+                    # A prefilled browser field isn't proof that these are the right credentials.
+                    email.clear()
+                    email.send_keys(username)
+                    password_field.clear()
+                    password_field.send_keys(password)
+                    filled = (email, password_field)
+                    # Re-evaluate against the current DOM before clicking anything.
+                    if monotonic() >= deadline:
+                        return "email sign-in changed while filling"
+                    continue
+                if surface["ready"]:
                     surface["submit"].click()
                     return "submitted"
-        except (ElementClickInterceptedException, ElementNotInteractableException, StaleElementReferenceException):
-            if monotonic() >= deadline:
-                return "native sign-in form was obscured or replaced"
+            except (ElementClickInterceptedException, ElementNotInteractableException, StaleElementReferenceException):
+                if monotonic() >= deadline:
+                    return "email sign-in is obscured or changed"
         if monotonic() >= deadline:
-            return "no enabled, unambiguous native sign-in button"
-        _retry_login_cookie(sb, attempt)
-        attempt += 1
+            return "no enabled, unambiguous email sign-in button"
         sb.wait(0.25)
 
 
-def _wait_for_lobby(sb, timeout=24):
-    deadline = monotonic() + timeout
-    while True:
-        if not first_party(sb.get_current_url()):
-            return "sign-in left American Luck"
-        access = observe_site_access(sb.driver)
-        if access:
-            return access
-        if not _on_login_page(sb) and _probe(sb, "signed-in") is True:
-            return "authenticated"
-        if monotonic() >= deadline:
-            return "native sign-in did not reach the lobby"
-        sb.wait(0.5)
+# ─────────────────────────────────────────────────────────────
+# Main American Luck flow
+# ─────────────────────────────────────────────────────────────
 
+async def americanluck_uc(
+    ctx,
+    channel: discord.abc.Messageable,
+) -> None:
+    await channel.send("Launching **American Luck (UC)**…")
 
-def _sign_in(sb, username, password, evidence):
-    landing = _navigate_to_native_login(sb)
-    if landing not in {"login", "lobby"}:
-        return landing
-    evidence.checkpoint(sb)
-    if landing == "login":
-        accept_cookie_banner(sb, passes=2)
-        result = _email_login(sb, username, password)
-        if result != "submitted":
-            return result
-    return _wait_for_lobby(sb)
+    creds = read_login("AMERICANLUCK")
 
+    if not creds or ":" not in creds:
+        print(
+            "[American Luck][ERROR] AMERICANLUCK is missing from .env. "
+            "Expected email:password."
+        )
+        return
 
-_TEACH_RECEIPT_DOM = _PAGE_GUARD + r"""
-if (!signedIn || signedOut) return null;
-const first=(selector,cap)=>nodes(document,selector).slice(0,cap);
-const scope='dialog[open],[role="dialog"],[aria-modal="true"],[role="status"],[role="alert"],[class*="toast" i]';
-const allScopes=first(scope,81);
-if(allScopes.length>80) return null;
-const safeCopy=/\b(?:already|not|unable|failed|pending|will be|try again|pay|payment|buy|purchase|checkout|spin|bet|wager|google|facebook|social)\b|[$€£]/i;
-const explicit=/^(?:your )?daily (?:login )?(?:bonus|reward) (?:(?:has been|was|is) )?(?:successfully )?(?:claimed|collected)[.!]?$/i;
-const reverse=/^(?:you (?:have )?)?(?:successfully )?(?:claimed|collected) (?:your |the )?daily (?:login )?(?:bonus|reward)[.!]?$/i;
-const hits=allScopes.filter(el=>{
-    if(!visible(el)) return false;
-    const words=text(el), r=el.getBoundingClientRect();
-    if(!words || words.length>650 || safeCopy.test(words)) return false;
-    const found=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
-    if(!found || !el.contains(found)) return false;
-    const lines=[words,...nodes(el,'h1,h2,h3,[role="heading"],p,[role="status"]').slice(0,30)
-        .filter(visible).map(text)];
-    return lines.some(line=>explicit.test(line)||reverse.test(line));
-});
-const unique=hits.filter(el=>!hits.some(other=>el!==other && el.contains(other)));
-return unique.length<=1 ? unique.map(()=> 'daily-receipt') : null;
-"""
+    username, password = creds.split(":", 1)
 
+    sb: Optional[SB] = None
 
-def _teach_receipt_probe(sb):
     try:
-        observed = sb.execute_script(_TEACH_RECEIPT_DOM, "americanluck.com")
-    except Exception:
-        return None
-    if not isinstance(observed, list):
-        return None
-    if not observed:
-        return False
-    return True if observed == ["daily-receipt"] else None
+        with balance_browser(SB(uc=True, headed=True), "americanluck") as sb:
+            # ── Step 1: login ──
 
+            sb.open(LOGIN_URL)
+            sb.wait_for_ready_state_complete()
+            accept_cookie_banner(sb, passes=2)
 
-def _teach_after_no_legacy_dispatch(sb):
-    try:
-        from teach_claim_fallback import fallback_available, fallback_collect
-        if not fallback_available(sb, "americanluck"):
-            return None
-        page = _probe(sb, "navigate")
-        if (not isinstance(page, dict) or page.get("store") is not True
-                or page.get("popup") is not None or _probe(sb, "signed-in") is not True
-                or _daily_bonus_card(sb) is None or _appears_already_claimed(sb)
-                or _teach_receipt_probe(sb) is not False):
-            return None
-    except Exception:
-        return None
-    try:
-        outcome = fallback_collect(sb, "americanluck", verify_receipt=lambda: _teach_receipt_probe(sb))
-    except Exception:
-        return "unverified"
-    return outcome if outcome in (None, "claimed") else "unverified"
+            login_result = _email_login(sb, username, password)
+            if login_result != "submitted":
+                await _send_shot(
+                    sb, channel, "americanluck_login_failed.png",
+                    f"[American Luck] Stopped at sign-in: {login_result}.",
+                )
+                return
 
+            sb.wait(6)
 
-def _run(sb, username, password, evidence):
-    result = _sign_in(sb, username, password, evidence)
-    if result != "authenticated":
-        return LOGIN_FAILED, f"Sign-in stopped: {result.replace('_', ' ')}."
-    print("[American Luck] Signed in.")
-    evidence.checkpoint(sb)
-    try:
-        checkpoint_wallet("americanluck", sb)
-    except Exception as error:
-        print(f"[American Luck] Wallet unavailable ({type(error).__name__}).")
-    if not _open_coin_store(sb):
-        return UNVERIFIED, "Could not reach the Coin Store."
+            try:
+                sb.wait_for_ready_state_complete()
+            except Exception:
+                pass
 
-    _scroll_store_to_rewards(sb)
-    for _ in range(12):
-        state = _probe(sb, "navigate") or {}
-        if state.get("popup") is not None:
-            _click(state["popup"])
-        elif state.get("store"):
+            # ── Step 2: verify lobby ──
+
+            login_ok = False
+
+            try:
+                current_url = sb.get_current_url()
+                login_ok = _first_party(sb) and urlsplit(current_url).path.rstrip("/") == urlsplit(LOBBY_URL).path
+            except Exception:
+                pass
+
+            if not login_ok and _first_party(sb) and _get_coins_button(sb) is not None:
+                login_ok = True
+
+            if not login_ok:
+                await _send_shot(
+                    sb,
+                    channel,
+                    "americanluck_login_failed.png",
+                    "[American Luck] Login failed or the lobby did not load.",
+                )
+                return
+
+            # Refreshable wallet evidence can disappear behind the store modal.
+            checkpoint_wallet("americanluck", sb)
+
+            # ── Step 3: enter store intelligently ──
+
+            store_opened = _open_coin_store(sb)
+
+            if not store_opened:
+                debug = _debug_state(sb)
+
+                await _send_shot(
+                    sb,
+                    channel,
+                    "americanluck_store_blocked.png",
+                    "[American Luck] Could not enter the Coin Store after "
+                    "handling the cookie panel, Daily Bonus popup, Google popup, "
+                    "GET COINS button, and refresh fallbacks.\n\n"
+                    f"```text\n{debug[:1700]}\n```",
+                )
+                return
+
+            sb.wait(2)
+
+            # ── Step 4: claim only Daily Bonus ──
+
+            before_signatures = reward_success_signatures(sb, allow_congratulations=True)
+            before_unavailable = _appears_already_claimed(sb)
+            collected = False
+            if not before_unavailable:
+                collected = _click_daily_bonus_collect(sb)
+                if not collected:
+                    sb.wait(2)
+                    collected = _click_daily_bonus_collect(sb)
+                if not collected:
+                    _scroll_store_to_rewards(sb)
+                    sb.wait(1)
+                    collected = _click_daily_bonus_collect(sb)
+
+            if collected:
+                verified = wait_for_daily_confirmation(
+                    sb, before_signatures,
+                    lambda: not before_unavailable and _appears_already_claimed(sb),
+                    allow_congratulations=True,
+                )
+                await _send_shot(
+                    sb,
+                    channel,
+                    "americanluck_claimed.png" if verified else "americanluck_unverified.png",
+                    "American Luck Daily Bonus Claimed!" if verified else
+                    "[American Luck] Collect clicked, but no new confirmation observed.",
+                )
+                return
+
             if _appears_already_claimed(sb):
-                return UNAVAILABLE, "Daily Bonus is locked."
-            card = _daily_bonus_card(sb)
-            button = _collect_button_inside_card(sb, card) if card is not None else None
-            if button is None:
-                button = _exact_collect_xpath_guarded(sb)
-            if button is not None:
-                sb.execute_script("arguments[0].scrollIntoView({block:'center'})", button)
-                evidence.checkpoint(sb)
-                before = reward_success_signatures(sb, allow_congratulations=True)
-                if _probe(sb, "collect", button) is True:
-                    # A stale element may have already received the click.
-                    if not _click(button):
-                        return UNVERIFIED, "Could not verify the Collect click."
-                    if wait_for_daily_confirmation(
-                        sb, before, lambda: _appears_already_claimed(sb),
-                        allow_congratulations=True,
-                    ):
-                        return CLAIMED, "Daily Bonus confirmed."
-                    return UNVERIFIED, "Collect clicked once without confirmation."
-        sb.wait(0.5)
-    fallback = _teach_after_no_legacy_dispatch(sb)
-    if fallback == "claimed":
-        return CLAIMED, "Teach fallback verified the free Daily Bonus receipt."
-    if fallback == "unverified":
-        return UNVERIFIED, "Teach fallback did not verify a claim. No fallback repeat attempted."
-    return UNVERIFIED, "No reachable Daily Bonus Collect button."
+                await _send_shot(
+                    sb,
+                    channel,
+                    "americanluck_already_claimed.png",
+                    "[American Luck] The Daily Bonus appears to already be claimed.",
+                )
+                return
 
+            debug = _debug_state(sb)
 
-async def americanluck_uc(ctx, channel: discord.abc.Messageable) -> None:
-    await channel.send("Launching **American Luck**…")
-    evidence = Evidence()
-    status, reason, image = UNVERIFIED, "The browser did not start.", None
-    try:
-        username, sep, password = (read_login("AMERICANLUCK") or "").partition(":")
-        if not sep or not username.strip() or not password or any(
-            c in username + password for c in "\r\n"
-        ):
-            status, reason = LOGIN_FAILED, "Check the saved American Luck credentials."
-        else:
-            with balance_browser(
-                SB(uc=True, headed=True),
-                "americanluck",
-            ) as sb:
-                try:
-                    status, reason = _run(sb, username, password, evidence)
-                except Exception as error:
-                    reason = f"The browser run stopped ({type(error).__name__})."
-                finally:
-                    image = evidence.final_frame(sb)
+            await _send_shot(
+                sb,
+                channel,
+                "americanluck_collect_failed.png",
+                "[American Luck] The Coin Store opened, but I could not click "
+                "**Daily Bonus → Collect**. I refused all non-Daily Bonus "
+                "buttons.\n\n"
+                f"```text\n{debug[:1700]}\n```",
+            )
+
     except Exception as error:
-        print(f"[American Luck] Browser error ({type(error).__name__}).")
-    await evidence.send(channel, status, reason, current=image)
+        try:
+            if sb is not None:
+                await _send_shot(
+                    sb,
+                    channel,
+                    "americanluck_error.png",
+                    f"⚠️ American Luck crashed: `{error}`",
+                )
+            else:
+                print(
+                    "[American Luck][ERROR] Crashed before the browser "
+                    f"started: {error}"
+                )
+        except Exception as reporting_error:
+            print(
+                "[American Luck][ERROR] Failed while reporting crash: "
+                f"{reporting_error}"
+            )
